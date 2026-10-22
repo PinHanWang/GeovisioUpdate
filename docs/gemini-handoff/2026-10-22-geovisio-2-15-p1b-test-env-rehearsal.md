@@ -247,6 +247,8 @@ Gemini 從自己的機器驗證（唯讀）：
 1. （已由 Gemini 確認）`src/config/settings.py` 以 `load_dotenv()` 載入、不覆蓋已存在的環境變數；`get_csv_files()` 以 `CSV_FOLDER_PATH` 優先於 `CSV_FILE_PATH`。所以**覆蓋時一律設定非空值，不可移除變數**。原本的檢查：先讀 `src/config/settings.py`，確認 `.env` 載入方式（`load_dotenv` 是否 `override=False`），確認**已存在的環境變數會優先於 `.env`**。若不是，停下來回報，不要執行。
 2. 請 Peter 挑選 2 個小序列（各 ≤ 20 張，有對應 CSV）。
    **必須是尚未上傳到正式環境的資料。** 測試資料庫是正式庫的副本，已上傳過的 KeyName 會被去重跳過，程式會判定「已完成」而什麼都不傳，測試就沒有意義。
+   **資料格式（Peter 確認）：** 測試資料符合交工案 TMS CSV 上傳格式，並以 **MOTORCYCLE** 處理程序進行（序列分割閾值 300 秒／20 公尺）。
+   **機車的 20 公尺距離閾值很小，只有 ≤ 20 張的資料也可能被切成多個序列。** 上傳前先用 `GPSDataPreprocessor`（或 dry-run）確認每個 CSV 分出幾個 `group_id`，並向 Peter 說明預期的序列數；上傳後的序列數必須與此一致。Task 9 的「中斷續傳產生重複序列」檢查，也以這個預期序列數為準。
    若手上沒有尚未上傳的資料：由 Gemini 提出合成方案（複製少量照片到暫存資料夾，改 KeyName 與檔案內容使 MD5 不同，避免被 KeyName 與 MD5 去重擋下），**先經 Peter 同意再做**。Task 9 的 legacy 迴歸測試同樣需要一組全新資料。
 3. 在 PowerShell 設定臨時環境變數（只在當前視窗有效）：
    ```powershell
@@ -257,6 +259,7 @@ Gemini 從自己的機器驗證（唯讀）：
    $env:CSV_FOLDER_PATH  = "<只放這 2 個小序列 CSV 的獨立暫存資料夾>"   # 必須非空。移除或清空變數會讓 python-dotenv 把 .env 的值載入進來
    $env:IMAGE_BASE_PATH  = "<測試照片根目錄>"                         # 同上，必須非空
    $env:DOCKER_CONTAINER_NAME = "geovisio_test-api-gunicorn-1"       # 避免 Docker 監控去輪詢正式的 geovisio_dev-api-1
+   $env:VEHICLE_TYPE     = "MOTORCYCLE"                              # 測試資料依機車處理程序（序列分割閾值 300 秒／20 公尺），不依賴 .env 的值
    ```
 4. **安全檢查（不通過不得執行）：** `.venv\Scripts\python.exe -m src.config.settings`，輸出中的 API URL 必須是 `:13000`、資料庫必須是 `:15446`。**只要看到 `:3000`、`:5000`、`:5001`、`:5446` 任何一個（冒號後的完整數字相同才算，`:13000` 不算 `:3000`），立刻停止並回報。** 若設定輸出會顯示 token，請 Peter 遮蔽後再貼。
 5. 確認 `USE_UPLOAD_SET_API` 尚不存在或為 `false`（現階段是 legacy 流程）。
@@ -339,6 +342,10 @@ docker compose -f docker-compose.test.yml -p geovisio_test restart nginx
 **現行引擎對 2.15.1 的相容性（最重要，決定 P2 能否先做）：**
 - 重複 Task 6，用**同一份現行 legacy 引擎**再上傳 1 個 ≤ 20 張的新序列到 `:13000`（2.15.1，帶同一個 token、`ENABLE_AUTH=true`）。
 - **現有 token 在 2.15.1 是否仍有效：** 上傳是否被 401 拒絕？同時記錄 2.15.1 是否有 `POST /api/users/me/tokens`（官方可直接產生 token，可取代容器內 `_generate_jwt_token()`）。**token 失效是阻擋性發現。**
+- **靜態審查發現的三個風險**（61.2 現行版本推測是 `main` 的 `e72b865`，2026-08-24，Peter 說是「昨天改動之前」；hash 待 Peter 確認）。以下都要**實測**，不要只憑推論下結論：
+  1. 舊版 `create_collection` 送 `title`、`description`、`license`、`keywords`、`extent`；2.15.1 公開規格的 `POST /api/collections` 只收 `title` 與 `id`。確認多餘欄位是**被忽略**還是**被拒絕（400）**。若被拒絕，今天的正式上傳程式在升級後完全無法使用，**P2 不可先做**。
+  2. 舊版續傳靠 `find_collection_by_sequence` 比對 `keywords`。若 2.15.1 不保留 `keywords`（用 `GET /api/collections/{id}` 檢查回應有沒有這個欄位），中斷後重跑會**另建新的 Collection**。實測：上傳到一半手動中斷，再重跑，檢查是否產生重複的 Collection（同一段路出現兩個序列）。這種情況上傳不會失敗，但會悄悄產生重複資料，比失敗更危險。
+  3. 舊版 `get_all_collections` 只打一次 `GET /api/collections`，預設只回 100 筆；正式環境有 4,811 個序列，所以這個限制在 2.9.0 就存在，不是升級造成的。只需記錄，並在報告中註明分支版本已由 P1 修正。
 - 記錄：是否成功、HTTP 錯誤、`keywords` 被忽略的影響、semantics／annotations 是否正確寫入、heading 是否正確。
 - **若 legacy 上傳在 2.15.1 失敗或結果錯誤：這是阻擋性發現。** 在報告最上方明確標示「P2 不可先做，必須先完成 P3」。
 
