@@ -79,6 +79,9 @@ DEFAULT_SHORT_CASE_YEAR = 2025
 # 案號寫在哪一層：photo＝照片、annotation＝辨識框、both＝兩者
 CASE_LEVELS = ("photo", "annotation", "both")
 
+# 去重換算像素用的影像尺寸。正式庫副本 452,080 張照片全是 1920x1080；寫入端實際以資料庫尺寸換算
+DEFAULT_IMAGE_SIZE = (1920, 1080)
+
 # 檔名時間為台北時間（與交工格式一致）
 TAIPEI_OFFSET = "+08:00"
 
@@ -123,6 +126,25 @@ def parse_bbox(row: Dict[str, Any]) -> Optional[Tuple[float, float, float, float
     if not (0.0 < w <= 1.0 and 0.0 < h <= 1.0):
         return None
     return xc, yc, w, h
+
+
+def box_pixel_key(
+    bbox: Tuple[float, float, float, float], image_size: Optional[Tuple[int, int]]
+) -> Tuple[Any, ...]:
+    """
+    去重用的外框鍵。有影像尺寸時，與寫入端 `StandardAnnotation.resolve_shape_px` 相同的
+    四捨五入與邊界裁切換算成像素：換算後相同的框，GeoVisio 會合併成一個，必須在這裡先去重。
+    沒有影像尺寸時退回正規化座標四捨五入到小數 4 位。
+    """
+    xc, yc, w, h = bbox
+    if image_size is None:
+        return tuple(round(v, 4) for v in bbox)
+    width, height = image_size
+    minx = max(0, min(width, int(round((xc - w / 2.0) * width))))
+    miny = max(0, min(height, int(round((yc - h / 2.0) * height))))
+    maxx = max(0, min(width, int(round((xc + w / 2.0) * width))))
+    maxy = max(0, min(height, int(round((yc + h / 2.0) * height))))
+    return minx, miny, maxx, maxy
 
 
 def split_marking_name(name: Any) -> Tuple[str, Optional[str]]:
@@ -177,6 +199,7 @@ def convert_rows(
     excluded_cases: Iterable[str] = DEFAULT_EXCLUDED_CASES,
     case_level: str = "photo",
     short_case_year: int = DEFAULT_SHORT_CASE_YEAR,
+    image_size: Optional[Tuple[int, int]] = DEFAULT_IMAGE_SIZE,
 ) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
     """
     將匯出列轉成標準 JSONL 的記錄清單，並回傳處理報告
@@ -192,6 +215,7 @@ def convert_rows(
         excluded_cases: 這些案號的列直接排除
         case_level: 案號寫在哪一層（photo／annotation／both）
         short_case_year: 短碼案號（1~99）所屬年份
+        image_size: 去重換算像素用的影像尺寸 (寬, 高)。None 表示改用正規化座標四捨五入
 
     Returns:
         `(records, report)`，records 依拍攝時間與 keyname 排序（確定性）
@@ -239,7 +263,7 @@ def convert_rows(
             continue
         condition = explicit_condition or default_condition
 
-        dedup_key = (keyname, category, condition, tuple(round(v, 4) for v in bbox))
+        dedup_key = (keyname, category, condition, box_pixel_key(bbox, image_size))
         if dedup_key in seen:
             duplicates.append({"keyname": keyname, "facility_id": facility_id, "kept_facility_id": seen[dedup_key]})
             continue

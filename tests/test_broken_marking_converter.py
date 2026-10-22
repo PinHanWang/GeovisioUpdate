@@ -176,6 +176,39 @@ class TestConvertRows(unittest.TestCase):
         ])
         self.assertEqual(extras_of(records[0]["annotations"][0])[FACILITY_KEY], "F1")  # 保留第一筆
 
+    def test_boxes_with_same_pixels_are_duplicates_even_if_floats_differ(self):
+        """正規化座標不同，但換算成 1920x1080 像素後相同：GeoVisio 會合併，必須先去重"""
+        rows = [make_row(KEY_A, "F1", box=("0.50004", "0.5", "0.2", "0.2")),
+                make_row(KEY_A, "F2", box=("0.50006", "0.5", "0.2", "0.2"))]
+        records, report = convert_rows(rows)
+        self.assertEqual(report["output_annotations"], 1)
+        self.assertEqual(report["duplicate_boxes_dropped"],
+                         [{"keyname": KEY_A, "facility_id": "F2", "kept_facility_id": "F1"}])
+
+    def test_boxes_one_pixel_apart_are_kept(self):
+        rows = [make_row(KEY_A, "F1", box=("0.5", "0.5", "0.2", "0.2")),
+                make_row(KEY_A, "F2", box=("0.5005", "0.5", "0.2", "0.2"))]  # 左右邊各差約 1 像素
+        _, report = convert_rows(rows)
+        self.assertEqual(report["output_annotations"], 2)
+
+    def test_boxes_clipped_to_same_edge_pixels_are_duplicates(self):
+        """兩個都超出右下邊界的框，裁切後座標相同"""
+        rows = [make_row(KEY_A, "F1", box=("0.99", "0.99", "0.1", "0.1")),
+                make_row(KEY_A, "F2", box=("0.995", "0.995", "0.1", "0.1"))]
+        _, report = convert_rows(rows)
+        self.assertEqual(report["output_annotations"], 2)  # 左上角不同，仍是不同的框
+
+        rows = [make_row(KEY_A, "F1", box=("1.0", "1.0", "0.2", "0.2")),
+                make_row(KEY_A, "F2", box=("1.0", "1.0", "0.2", "0.2002"))]
+        _, report = convert_rows(rows)
+        self.assertEqual(report["output_annotations"], 1)
+
+    def test_image_size_none_falls_back_to_normalized_rounding(self):
+        rows = [make_row(KEY_A, "F1", box=("0.50004", "0.5", "0.2", "0.2")),
+                make_row(KEY_A, "F2", box=("0.50006", "0.5", "0.2", "0.2"))]
+        _, report = convert_rows(rows, image_size=None)
+        self.assertEqual(report["output_annotations"], 2)
+
     def test_same_box_with_different_label_is_not_a_duplicate(self):
         rows = [make_row(KEY_A, "F1", "左轉箭頭"), make_row(KEY_A, "F2", "停止線")]
         _, report = convert_rows(rows)
