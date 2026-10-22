@@ -6,6 +6,8 @@
 
 **目標版本：2.16.0**（官方最新，2026-10-01 發布）；**備案 2.15.1**。若 2.16.0 演練失敗或驗證不通過，改以 2.15.1 在**測試環境**重新演練，通過後才可用於正式機。compose 的映像標籤一律鎖定明確版本，**不得使用 `latest`**（它現在指向 2.16.0）。
 
+**第一階段演練的實測數據**（測試環境與正式機是同一台機器，資料為正式庫副本）：快照 16 秒（124 MB）、**正向遷移 89 秒**（22 個遷移，版本 81 → 103，Exit 0）、**回滾 24 秒**。最終數字與維護視窗建議以 `docs/TEST_ENV_REHEARSAL_2_15.md` 為準。
+
 **演練結果如何影響這份文件：**
 - 維護視窗長度、備份／遷移／回滾的預估耗時，一律以演練的實測數據為準。
 - 演練中若發現「現行 legacy 引擎上傳到 2.16.0 失敗」，**不得進 P2**，先完成 P3。
@@ -211,11 +213,35 @@ docker cp geovisio_dev-db-pg-geovisio-1:/tmp/geovisio_pre_2_15_1.dump D:\geovisi
 
 **先通知 Peter，再執行。**
 
+> [!CAUTION]
+> **禁止用 `pg_restore --clean` 回滾，也禁止 `DROP SCHEMA public CASCADE`。** P1b 演練已證實兩者都會出事：
+> - 新版本新增了帶外鍵約束的關聯表（例如 `upload_sets_semantics` 參照 `upload_sets`、`pictures_aggregate_grid`）。`pg_restore --clean` 刪舊表時被外鍵擋下，舊表沒被清空，資料被二次追加寫入（`pictures` 筆數翻倍）。
+> - PostGIS 在 `public` schema 內有大量互相依賴的函式與運算子，`CASCADE` 會觸發 `cache lookup failed for function`，整個交易回滾。
+>
+> **唯一驗證過的回滾方式：強制刪除並重建資料庫，再還原。** 演練實測還原約 24 秒。
+
 ```powershell
 cd D:\geovisio_dev
+# 1. 停止會連資料庫的 API（只停這兩個，不要碰資料庫、前端、auth）
 docker compose -f docker-compose-new.yml stop api api-gunicorn
-docker exec geovisio_dev-db-pg-geovisio-1 pg_restore -U gvs -d geovisio --clean --if-exists /tmp/geovisio_pre_2_15_1.dump
-# 若容器內 /tmp 的 dump 已不存在，先 docker cp 把 D:\geovisio_backup\ 內的備份複製回容器
+
+# 2. 若容器內 /tmp 的 dump 已不存在，先從 host 的備份複製回去
+docker cp D:\geovisio_backup\geovisio_pre_2_15_1.dump geovisio_dev-db-pg-geovisio-1:/tmp/geovisio_pre_2_15_1.dump
+
+# 3. 連到 postgres 管理資料庫，以「獨立語句」強制刪除並重建 geovisio（不可合併成同一個 -c）
+docker exec geovisio_dev-db-pg-geovisio-1 psql -U gvs -d postgres -c "DROP DATABASE IF EXISTS geovisio WITH (FORCE);"
+docker exec geovisio_dev-db-pg-geovisio-1 psql -U gvs -d postgres -c "CREATE DATABASE geovisio OWNER gvs;"
+
+# 4. 啟用 PostGIS（逐字指令以 docs/TEST_ENV_REHEARSAL_2_15.md 記錄的演練實際用法為準；與此不同時以演練的為準）
+docker exec geovisio_dev-db-pg-geovisio-1 psql -U gvs -d geovisio -c "CREATE EXTENSION IF NOT EXISTS postgis;"
+
+# 5. 還原（不可加 --clean）
+docker exec geovisio_dev-db-pg-geovisio-1 pg_restore -U gvs -d geovisio --no-owner /tmp/geovisio_pre_2_15_1.dump
+
+# 6. 筆數必須等於升級前基準（pictures 452,080、sequences 4,811）；翻倍就是用錯了方式
+docker exec geovisio_dev-db-pg-geovisio-1 psql -U gvs -d geovisio -c "SELECT (SELECT count(*) FROM pictures) p, (SELECT count(*) FROM sequences) s, (SELECT count(*) FROM job_queue) q;"
+
+# 7. 映像改回舊版並重啟
 $env:GEOVISIO_IMAGE_TAG = "2.9.0-backup"
 docker compose -f docker-compose-new.yml up -d --no-build --no-deps api api-gunicorn
 ```

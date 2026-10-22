@@ -370,8 +370,14 @@ docker compose -f docker-compose.test.yml -p geovisio_test restart nginx
 cd D:\geovisio_test
 docker compose -f docker-compose.test.yml -p geovisio_test stop api api-gunicorn
 
+# ⚠️ 不可用 pg_restore --clean（新版新增的外鍵約束會擋住 DROP，資料被二次追加，pictures 翻倍）；
+# 也不可用 DROP SCHEMA public CASCADE（PostGIS 函式相依，會 cache lookup failed）。
+# 第一階段演練實測可行的方式：強制刪除並重建資料庫，再還原（約 24 秒）。
+docker exec geovisio_test-db-pg-geovisio-1 psql -U gvs -d postgres -c "DROP DATABASE IF EXISTS geovisio WITH (FORCE);"
+docker exec geovisio_test-db-pg-geovisio-1 psql -U gvs -d postgres -c "CREATE DATABASE geovisio OWNER gvs;"
+docker exec geovisio_test-db-pg-geovisio-1 psql -U gvs -d geovisio -c "CREATE EXTENSION IF NOT EXISTS postgis;"
 Measure-Command {
-  docker exec geovisio_test-db-pg-geovisio-1 pg_restore -U gvs -d geovisio --clean --if-exists --no-owner /tmp/test_pre_2_15_1.dump
+  docker exec geovisio_test-db-pg-geovisio-1 pg_restore -U gvs -d geovisio --no-owner /tmp/test_pre_2_15_1.dump
 }
 # 若容器內 /tmp 的 dump 已不存在，先用 docker cp 從 D:\geovisio_backup\test\ 複製回去
 
