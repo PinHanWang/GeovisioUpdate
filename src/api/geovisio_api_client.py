@@ -165,24 +165,87 @@ class GeoVisioAPIClient:
         except Exception as e:
             logger.warning("無法儲存 API 快取檔案: %s", str(e))
 
-    async def get_all_collections(self, use_cache: bool = False) -> Optional[Dict]:
+    async def get_all_collections(
+        self,
+        use_cache: bool = False,
+        max_pages: int = 100,
+    ) -> Optional[Dict]:
         """
-        取得所有 Collection
+        取得所有 Collection（跟隨 STAC `links` 中的 `rel="next"` 分頁）
 
         Args:
             use_cache: True 時若本次執行已快取過，直接回傳快取結果，
                 不再重新拉取。適用於同一次執行內只需要「已存在的 Collection 清單」
                 的場景 (例如續傳搜尋)，本次執行才建立的 Collection 不會出現在快取中，
                 但那些 Collection 本來就不會被續傳搜尋用到。
+            max_pages: 最大分頁拉取上限，防止異常連結造成無窮迴圈。
         """
         if use_cache and self._collections_cache is not None:
             return self._collections_cache
 
-        data = await self._request("GET", "/api/collections")
-        if data:
-            await self._save_json_output(data, 'all_collections.json')
-            self._collections_cache = data
-        return data
+        from urllib.parse import parse_qs, urlparse
+
+        all_collections: List[Dict[str, Any]] = []
+        seen_ids: set = set()
+        first_page_data: Optional[Dict[str, Any]] = None
+        last_links: List[Dict[str, Any]] = []
+        params: Optional[Dict[str, str]] = None
+        visited_next_urls: set = set()
+        page_count = 0
+
+        while True:
+            page_count += 1
+            if params:
+                data = await self._request("GET", "/api/collections", params=params)
+            else:
+                data = await self._request("GET", "/api/collections")
+
+            if not data:
+                if first_page_data is None:
+                    return None
+                break
+
+            if first_page_data is None:
+                first_page_data = dict(data)
+
+            for col in data.get("collections", []):
+                col_id = col.get("id")
+                if col_id is not None:
+                    if col_id in seen_ids:
+                        continue
+                    seen_ids.add(col_id)
+                all_collections.append(col)
+
+            links = data.get("links", [])
+            last_links = links
+            next_link = next((l for l in links if l.get("rel") == "next"), None)
+            if not next_link:
+                break
+
+            next_url = next_link.get("href", "")
+            if not next_url or next_url in visited_next_urls:
+                break
+
+            if page_count >= max_pages:
+                logger.warning(
+                    "API 查詢 - get_all_collections 已達最大頁數上限 (%d 頁，累計 %d 筆)，停止繼續分頁拉取",
+                    max_pages,
+                    len(all_collections),
+                )
+                break
+
+            visited_next_urls.add(next_url)
+            parsed = urlparse(next_url)
+            params = {k: v[0] for k, v in parse_qs(parsed.query).items()}
+            if not params:
+                break
+
+        result = dict(first_page_data)
+        result["collections"] = all_collections
+        result["links"] = last_links
+        await self._save_json_output(result, 'all_collections.json')
+        self._collections_cache = result
+        return result
     
     async def get_collection_by_id(self, collection_id: str) -> Optional[Dict]:
         """取得指定 Collection 的詳細資訊"""
