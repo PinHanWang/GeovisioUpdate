@@ -143,6 +143,9 @@ class StandardSchemaAdapter(BaseUploadAdapter):
     4. 輸出標準契約之 [(collection_date, [SequenceBatch])]
     """
 
+    # 資料夾掃描時收 JSONL（每行一張照片）與 JSON 陣列
+    input_extensions: Tuple[str, ...] = (".jsonl", ".json")
+
     def __init__(
         self,
         project_name: Optional[str] = None,

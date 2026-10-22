@@ -188,6 +188,9 @@ class TmsLegacyCsvAdapter(BaseUploadAdapter):
     3. 依日期與 `group_id` 轉換為固定格式的 `SequenceBatch`
     """
 
+    # 資料夾掃描只收 CSV
+    input_extensions: Tuple[str, ...] = (".csv",)
+
     def __init__(
         self,
         project_name: Optional[str] = None,

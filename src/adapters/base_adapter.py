@@ -27,6 +27,10 @@ class BaseUploadAdapter(ABC):
     只要繼承此類別並轉出標準 `SequenceBatch`，即可直接使用核心上傳與回填管線。
     """
 
+    # 此 Adapter 能處理的輸入檔副檔名（小寫，含點）。
+    # 管線以 `CSV_FOLDER_PATH` 掃描資料夾時，只收這些副檔名；單檔模式（`CSV_FILE_PATH`）不受限。
+    input_extensions: Tuple[str, ...] = (".csv",)
+
     @abstractmethod
     def preprocess_to_dataframe(self, file_path: Path) -> pd.DataFrame:
         """將原始檔案讀取並預處理為標準化 DataFrame"""

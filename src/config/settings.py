@@ -10,7 +10,7 @@ import os
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional
+from typing import Optional, Sequence
 from urllib.parse import urlparse
 from dotenv import load_dotenv
 
@@ -272,22 +272,30 @@ class Settings:
         return sorted(set(dates))
 
     @classmethod
-    def get_csv_files(cls) -> list:
+    def get_csv_files(cls, extensions: Sequence[str] = (".csv",)) -> list:
         """
-        取得要處理的 CSV 檔案列表
+        取得要處理的輸入檔案列表
 
         優先順序:
-        1. CSV_FOLDER_PATH — 掃描資料夾內所有 .csv 檔案
-        2. CSV_FILE_PATH   — 單一檔案（向下相容）
+        1. CSV_FOLDER_PATH — 掃描資料夾內符合 `extensions` 的檔案（不遞迴、不分大小寫、依檔名排序）
+        2. CSV_FILE_PATH   — 單一檔案（不限副檔名）
+
+        Args:
+            extensions: 資料夾掃描要收的副檔名。預設只收 `.csv`（向下相容，交工案不受影響）；
+                由管線依目前 Adapter 的 `input_extensions` 傳入，例如標準格式為 `.jsonl`、`.json`。
         """
         if cls.CSV_FOLDER_PATH:
             folder = Path(cls.CSV_FOLDER_PATH)
             if not folder.exists():
-                print(f"錯誤: CSV 資料夾不存在: {folder}")
+                print(f"錯誤: 輸入資料夾不存在: {folder}")
                 return []
-            csv_files = sorted(folder.glob("*.csv"))
+            wanted = {ext.lower() for ext in extensions}
+            csv_files = sorted(
+                (p for p in folder.iterdir() if p.is_file() and p.suffix.lower() in wanted),
+                key=lambda p: p.name,
+            )
             if not csv_files:
-                print(f"警告: CSV 資料夾內無 .csv 檔案: {folder}")
+                print(f"警告: 輸入資料夾內無 {'、'.join(sorted(wanted))} 檔案: {folder}")
             return csv_files
 
         if cls.CSV_FILE_PATH:

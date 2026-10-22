@@ -634,14 +634,16 @@ class GeoVisioUploadPipeline:
             self.validate_env()
             await self.initialize_modules()
 
-            csv_files = Settings.get_csv_files()
+            # 資料夾掃描的副檔名由目前的 Adapter 決定（交工為 .csv，標準格式為 .jsonl／.json）
+            input_extensions = tuple(getattr(self.adapter, "input_extensions", (".csv",)))
+            csv_files = Settings.get_csv_files(extensions=input_extensions)
             if not csv_files:
-                logger.error("流程管理 - 找不到任何 CSV 檔案")
+                logger.error("流程管理 - 找不到任何輸入檔案 (副檔名: %s)", "、".join(input_extensions))
                 return
 
             csv_total = len(csv_files)
             self.stats['total_csv'] = csv_total
-            logger.info("流程管理 - 共找到 %d 個 CSV 檔案待處理", csv_total)
+            logger.info("流程管理 - 共找到 %d 個輸入檔案待處理", csv_total)
             for i, f in enumerate(csv_files, 1):
                 logger.info("  [%d] %s", i, f.name)
 
