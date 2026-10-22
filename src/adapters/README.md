@@ -81,6 +81,39 @@
 
 ---
 
+### 3. 輸入檔案探索與執行範例
+
+資料夾掃描的副檔名由 Adapter 宣告（`input_extensions`）：`tms_csv` 收 `.csv`；`standard` 收 `.jsonl` 與 `.json`。
+掃描不遞迴、不分大小寫、依檔名排序；單檔模式（`CSV_FILE_PATH`）不限副檔名。
+
+**方式 A：資料夾模式**（資料夾內放多個 `.jsonl`／`.json`）
+
+```powershell
+$env:CSV_FOLDER_PATH = "D:\data\ai_output"     # 變數名稱雖叫 CSV_，對標準格式指的是 .jsonl／.json 資料夾
+$env:IMAGE_BASE_PATH = "D:\data\images"        # 上傳模式需要；回填模式必須非空但不會讀取照片
+python -m src.main --adapter standard
+```
+
+**方式 B：單檔模式**
+
+```powershell
+# .env：CSV_FOLDER_PATH 要「留空白」（寫成 CSV_FOLDER_PATH=），不是移除整行
+#       CSV_FILE_PATH=D:\data\ai_output.jsonl
+python -m src.main --adapter standard
+```
+
+**回填既有照片：**
+
+```powershell
+python -m src.main --mode backfill --adapter standard
+python -m src.main --mode backfill --adapter standard --dry-run   # 預覽，不寫入
+```
+
+> **已知限制：** 標準 Adapter 在**讀檔階段**就把 `bbox_norm`（正規化外框）換算成像素，需要影像寬高。
+> 寬高來源是 `IMAGE_BASE_PATH/{keyname}.jpg` 的檔案標頭，或 `config.toml` 的 `[adapter.standard] fallback_image_size`。
+> 兩者都沒有時，該辨識框會被略過並記錄警告。**回填模式通常沒有照片檔**，所以只有 `bbox_norm` 的資料在回填時會被略過；
+> 改用 `shape_px`（像素外框或多邊形），或設定 `fallback_image_size`，可避免。
+
 ## 四、預期處理規模與記憶體特性
 
 > [!NOTE]

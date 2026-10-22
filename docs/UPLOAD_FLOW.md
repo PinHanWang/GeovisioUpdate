@@ -1,7 +1,7 @@
 # 上傳流程說明：前後差異與使用方式
 
 > **撰寫日期：** 2026-10-22
-> **依據：** 分支 `upgrade/geovisio-2.15`，commit `8891c02`（已合併 B2 拆分；B1 的 `--dry-run` 當時尚在 `upgrade/geovisio-2.15-b1-backfill`，未併入）。
+> **依據：** 分支 `upgrade/geovisio-2.15`，commit `5e5bf92`（已合併 B2 拆分與 B1 的 `--dry-run`，並已讓資料夾掃描依 Adapter 決定副檔名）。
 > **舊版對照：** `main` 的 `e72b865`（2026-08-24），也就是 `192.168.61.2` 目前實際在跑的版本。
 >
 > **重要：** 下面描述的「現行」新行為，目前只通過 mock 單元測試，**尚未對真實的 GeoVisio 伺服器實跑驗證**。驗證計畫見 `docs/gemini-handoff/README.md`。
@@ -21,7 +21,7 @@
 | 既有照片補屬性 | 沒有 | 回填模式 `--mode backfill` |
 | 資料來源 | 只有交工 CSV | Adapter：交工 CSV（`tms_csv`）或標準 JSONL（`standard`） |
 | 屬性有變更時 | — | 智慧覆寫：先刪舊值再加新值，不會重複 |
-| 預覽 | 沒有 | `--dry-run`（只限回填模式，目前在 B1 分支） |
+| 預覽 | 沒有 | `--dry-run`（只限回填模式） |
 | 管線與交工欄位 | 管線直接讀 `GPSTime`、`group_id` 等欄位 | 管線只認標準序列，交工欄位全收進 `TmsLegacyCsvAdapter` |
 
 **沒變的部分：** 分批、並發限制、重試、去重三層、資源感知降速、記憶體回收。這些在先前的效能優化就已存在。
@@ -55,7 +55,7 @@ python -m src.main
 
 | 步驟 | 內容 |
 |---|---|
-| 找檔案 | `CSV_FOLDER_PATH` 掃描資料夾內的 `*.csv`；或 `CSV_FILE_PATH` 指定單一檔案 |
+| 找檔案 | `CSV_FOLDER_PATH` 掃描資料夾，**副檔名由 Adapter 決定**（`tms_csv` 收 `.csv`；`standard` 收 `.jsonl`、`.json`）；或 `CSV_FILE_PATH` 指定單一檔案（不限副檔名） |
 | 讀檔 | 自動偵測 UTF-8／CP950，不覆寫原檔 |
 | 時間 | 從 `KeyName`（`YYYYMMDDHHMMSSMMM_XXXXXXXXX`）解析拍攝時間 |
 | 切序列 | 算相鄰照片的時間差與距離差，超過閾值就切開。**汽車 500 秒／200 公尺；機車 300 秒／20 公尺** |
@@ -172,7 +172,7 @@ python -m src.main
 
 ```powershell
 python -m src.main --mode backfill
-python -m src.main --mode backfill --dry-run   # 預覽，不寫入（B1 分支，合併後可用）
+python -m src.main --mode backfill --dry-run   # 預覽，不寫入
 ```
 
 回填只需要交工 CSV 與資料庫連線，不需要照片檔。
@@ -183,6 +183,8 @@ python -m src.main --mode backfill --dry-run   # 預覽，不寫入（B1 分支�
 python -m src.main --adapter standard
 ```
 
+資料夾模式：`CSV_FOLDER_PATH` 指向放 `.jsonl`／`.json` 的資料夾；單檔模式：`CSV_FILE_PATH` 指定檔案，且 `CSV_FOLDER_PATH` 在 `.env` 留空白。完整範例見 `src/adapters/README.md`。
+
 格式範例在 `docs/examples/standard_records.jsonl`，欄位說明在 `src/adapters/README.md`。
 
 ---
@@ -191,14 +193,15 @@ python -m src.main --adapter standard
 
 | # | 項目 | 說明 |
 |---|---|---|
-| 1 | **`--dry-run` 尚未併入主線** | 目前在 B1 分支（`upgrade/geovisio-2.15-b1-backfill`） |
-| 2 | **標準 JSONL 用資料夾掃描會抓不到檔案** | `CSV_FOLDER_PATH` 只掃描 `*.csv`。要改用 `CSV_FILE_PATH` 指定單一檔案，並讓 `CSV_FOLDER_PATH` 在 `.env` 留空白 |
-| 3 | 缺少完整的執行範例 | `src/adapters/README.md` 沒有 `python -m src.main --adapter standard` 的實際用法 |
+| 1 | ~~`--dry-run` 尚未併入主線~~ | **已解決**：已合併進 `upgrade/geovisio-2.15`（`0b5d4ad`） |
+| 2 | ~~標準 JSONL 用資料夾掃描會抓不到檔案~~ | **已解決**（`5e5bf92`）：資料夾掃描依 Adapter 宣告的副檔名；順帶修正舊 glob 會把名為 `xxx.csv` 的資料夾也算進去 |
+| 3 | ~~缺少完整的執行範例~~ | **已解決**：`src/adapters/README.md` 新增資料夾、單檔、回填三種執行範例 |
 | 4 | 照片必須放在同一層 | `IMAGE_BASE_PATH/{KeyName}.jpg`，不支援子資料夾 |
 | 5 | 影像寬高回退 | 上傳時取不到寬高就用 1920×1080；標準 Adapter 則是缺寬高就不寫該辨識框 |
 | 6 | 機車的 20 公尺閾值很小 | 小資料也可能被切成多個序列 |
 | 7 | 屬性寫入佔用並發額度 | 寫屬性會讓整體上傳變慢，可在 `config.toml` 關掉辨識框或屬性寫入 |
 | 8 | 標題不保證唯一 | 交工格式 `{專案} Date: {日期}; Sequence ID: {編號}` 在同一天多個檔案時會重複。測試庫（正式庫副本）中有 776 個重複標題，多出 784 個序列，部分可能來自同日不同車次 |
+| 9 | **標準 JSONL 的 `bbox_norm` 需要影像寬高** | 標準 Adapter 在讀檔階段就用影像檔標頭（或 `fallback_image_size`）換算像素，兩者都沒有時該辨識框會被略過。回填模式通常沒有照片檔，所以只有 `bbox_norm` 的資料在回填時會被略過；改用 `shape_px` 或設定 `fallback_image_size` 可避免。合理的修正是延後到寫入時，用伺服器回應或資料庫的寬高換算，**待決定** |
 
 ## 八、尚未驗證的事項
 
