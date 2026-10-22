@@ -109,10 +109,11 @@ python -m src.main --mode backfill --adapter standard
 python -m src.main --mode backfill --adapter standard --dry-run   # 預覽，不寫入
 ```
 
-> **已知限制：** 標準 Adapter 在**讀檔階段**就把 `bbox_norm`（正規化外框）換算成像素，需要影像寬高。
-> 寬高來源是 `IMAGE_BASE_PATH/{keyname}.jpg` 的檔案標頭，或 `config.toml` 的 `[adapter.standard] fallback_image_size`。
-> 兩者都沒有時，該辨識框會被略過並記錄警告。**回填模式通常沒有照片檔**，所以只有 `bbox_norm` 的資料在回填時會被略過；
-> 改用 `shape_px`（像素外框或多邊形），或設定 `fallback_image_size`，可避免。
+> **`bbox_norm`（正規化外框）如何換算成像素：**
+> - 讀檔時若能取得影像寬高（`IMAGE_BASE_PATH/{keyname}.jpg` 的檔案標頭，或 `[adapter.standard] fallback_image_size`），立刻換算。
+> - 取不到時**不會丟棄**，會保留 `bbox_norm`，等寫入時再用實際寬高換算：上傳模式用伺服器回應的影像尺寸，回填模式用資料庫 `pictures.metadata` 的寬高（所以回填不需要照片檔）。
+> - 只有寫入時兩邊都取不到寬高，才會套用 `config.toml` 的 `default_image_width`／`default_image_height`（預設 1920×1080）。
+> - `shape_px`（像素外框或多邊形）本來就不需要寬高。
 
 ## 四、預期處理規模與記憶體特性
 
