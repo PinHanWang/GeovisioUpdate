@@ -10,7 +10,7 @@ from __future__ import annotations
 import datetime
 import logging
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple, Union
 import pandas as pd
 
 try:
@@ -60,6 +60,25 @@ class TmsLegacyCsvAdapter(BaseUploadAdapter):
         params = TMS_VEHICLE_THRESHOLDS.get(self.vehicle_type, {})
         return data_preprocessing(file_path, **params)
 
+    def dataframe_to_batch(
+        self,
+        df: pd.DataFrame,
+        seq_id: Union[str, int],
+        collection_date: datetime.date,
+        subproject_name: str = "",
+    ) -> SequenceBatch:
+        """
+        將單一序列的 DataFrame 轉為標準化 SequenceBatch
+        """
+        return SequenceBatch.from_dataframe(
+            seq_df=df,
+            seq_id=seq_id,
+            collection_date=collection_date,
+            project_name=self.project_name,
+            subproject_name=subproject_name,
+            vehicle_type=self.vehicle_type,
+        )
+
     def build_date_sequence_batches(
         self,
         df: pd.DataFrame,
@@ -87,13 +106,11 @@ class TmsLegacyCsvAdapter(BaseUploadAdapter):
 
             seq_batches: List[SequenceBatch] = []
             for seq_id, seq_df in date_group.groupby("group_id"):
-                batch = SequenceBatch.from_dataframe(
-                    seq_df=seq_df,
+                batch = self.dataframe_to_batch(
+                    df=seq_df,
                     seq_id=seq_id,
                     collection_date=collection_date,
-                    project_name=self.project_name,
                     subproject_name=subproject_name,
-                    vehicle_type=self.vehicle_type,
                 )
                 if batch.records:
                     seq_batches.append(batch)
