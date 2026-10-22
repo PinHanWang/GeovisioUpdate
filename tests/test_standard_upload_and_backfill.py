@@ -713,8 +713,8 @@ class TestUploadAndBackfillModes(unittest.IsolatedAsyncioTestCase):
 
     def test_cli_and_settings_dry_run_flag(self):
         """驗證 CLI --dry-run 與 Settings.BACKFILL_DRY_RUN"""
-        from src.main import parse_args
         from src.config.settings import Settings
+        from src.main import parse_args
 
         args_default = parse_args([])
         self.assertFalse(args_default.dry_run)
@@ -724,6 +724,63 @@ class TestUploadAndBackfillModes(unittest.IsolatedAsyncioTestCase):
 
         # 預設 BACKFILL_DRY_RUN 應為 False
         self.assertFalse(Settings.BACKFILL_DRY_RUN)
+
+
+    async def test_upload_sequence_dry_run_with_existing_collection_no_post_called(self):
+        """
+        驗證續傳路徑 (已存在 Collection) 下若 dry_run=True，
+        mock 的 session.post 完全不會被呼叫。
+        """
+        rec = StandardImageRecord(
+            keyname="20250519083559000_A",
+            seq=1,
+            gps_time="2025-05-19T08:35:59.000Z",
+            gps_x=121.5,
+            gps_y=25.04,
+            speed=20,
+            ai_percentage=40.0,
+            heading=180.0,
+        )
+
+        mock_api = MagicMock()
+        mock_api.base_url = "http://192.168.61.1:13000"
+        mock_api.auth_config = None
+
+        uploader = ImageUploader(api_client=mock_api, dry_run=True)
+        mock_session = MagicMock()
+        mock_session.post = MagicMock()
+        uploader.session = mock_session
+
+        res = await uploader.upload_sequence([rec], collection_id="existing-col-123")
+
+        # 驗證 session.post 完全未被呼叫
+        mock_session.post.assert_not_called()
+        self.assertEqual(res["successful"], 1)
+        self.assertEqual(res["failed"], 0)
+
+    async def test_main_dry_run_rejects_non_backfill_mode(self):
+        """
+        驗證 main.py 若偵測到 --dry-run 搭配非 backfill 模式 (如 upload)，
+        必須直接以明確的錯誤訊息結束 (sys.exit(1))。
+        """
+        from src.config.settings import Settings
+        from src.main import main
+
+        # 1. 明確傳入 --mode upload
+        with self.assertRaises(SystemExit) as cm:
+            await main(["--dry-run", "--mode", "upload"])
+        self.assertEqual(cm.exception.code, 1)
+
+        # 2. 預設模式為 upload 時單獨傳入 --dry-run
+        orig_mode = Settings.PIPELINE_MODE
+        try:
+            Settings.PIPELINE_MODE = "upload"
+            with self.assertRaises(SystemExit) as cm2:
+                await main(["--dry-run"])
+            self.assertEqual(cm2.exception.code, 1)
+        finally:
+            Settings.PIPELINE_MODE = orig_mode
+            Settings.BACKFILL_DRY_RUN = False
 
 if __name__ == "__main__":
     unittest.main()

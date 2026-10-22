@@ -71,6 +71,12 @@ async def main(argv=None):
     if args.dry_run:
         Settings.BACKFILL_DRY_RUN = True
 
+    if Settings.BACKFILL_DRY_RUN and Settings.PIPELINE_MODE.lower() != "backfill":
+        error_msg = f"錯誤: --dry-run 僅支援回填模式 (backfill)，目前執行模式為 '{Settings.PIPELINE_MODE}'"
+        logger.error(error_msg)
+        print(error_msg, file=sys.stderr)
+        sys.exit(1)
+
     if Settings.BACKFILL_DRY_RUN:
         parsed_db = urlparse(Settings.DATABASE_URL) if Settings.DATABASE_URL else None
         db_target = f"{parsed_db.hostname}:{parsed_db.port or 5432}" if parsed_db and parsed_db.hostname else "未設定"

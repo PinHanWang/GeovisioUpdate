@@ -503,6 +503,14 @@ class ImageUploader:
         record: StandardImageRecord,
     ) -> bool:
         """上傳單張影像並附加語意與標註屬性的實際實現"""
+        if self.dry_run:
+            logger.info(
+                "[DRY-RUN] 攔截單張照片上傳請求，略過實際寫入: KeyName=%s, Collection=%s",
+                record.keyname,
+                collection_id,
+            )
+            return True
+
         keyname = record.keyname
         formatted_gps_time = record.formatted_gps_time
 
