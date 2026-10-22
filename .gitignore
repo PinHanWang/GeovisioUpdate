@@ -12,3 +12,6 @@ projects/
 **/tempCodeRunnerFile.py
 .claude/settings.local.json
 .gitnexus/
+
+# 破損標線辨識結果匯出檔（含設施編號，不入版控）
+/BrokenMarking_*.json
