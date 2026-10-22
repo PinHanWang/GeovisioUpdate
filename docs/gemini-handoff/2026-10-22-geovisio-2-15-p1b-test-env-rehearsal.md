@@ -218,16 +218,19 @@ Gemini 從自己的機器驗證（唯讀）：
 > GeovisioUpdate 的 `.env` 指向正式環境。**不得修改 `.env`，不得在未確認的情況下執行。**
 
 **步驟：**
-1. 先讀 `src/config/settings.py`，確認 `.env` 載入方式（`load_dotenv` 是否 `override=False`），確認**已存在的環境變數會優先於 `.env`**。若不是，停下來回報，不要執行。
+1. （已由 Gemini 確認）`src/config/settings.py` 以 `load_dotenv()` 載入、不覆蓋已存在的環境變數；`get_csv_files()` 以 `CSV_FOLDER_PATH` 優先於 `CSV_FILE_PATH`。所以**覆蓋時一律設定非空值，不可移除變數**。原本的檢查：先讀 `src/config/settings.py`，確認 `.env` 載入方式（`load_dotenv` 是否 `override=False`），確認**已存在的環境變數會優先於 `.env`**。若不是，停下來回報，不要執行。
 2. 請 Peter 挑選 2 個小序列（各 ≤ 20 張，有對應 CSV）。
+   **必須是尚未上傳到正式環境的資料。** 測試資料庫是正式庫的副本，已上傳過的 KeyName 會被去重跳過，程式會判定「已完成」而什麼都不傳，測試就沒有意義。
+   若手上沒有尚未上傳的資料：由 Gemini 提出合成方案（複製少量照片到暫存資料夾，改 KeyName 與檔案內容使 MD5 不同，避免被 KeyName 與 MD5 去重擋下），**先經 Peter 同意再做**。Task 9 的 legacy 迴歸測試同樣需要一組全新資料。
 3. 在 PowerShell 設定臨時環境變數（只在當前視窗有效）：
    ```powershell
    $env:TMS_GEOVISIO_URL = "http://192.168.61.1:13000"      # api-gunicorn，與正式上傳目標同類
    $env:ENABLE_AUTH      = "true"
    $env:GEOVISIO_API_TOKEN = "<Peter 自行貼上現有 token；不要貼給 Gemini>"
    $env:DATABASE_URL     = "postgres://gvs:gvstestpwd@192.168.61.1:15446/geovisio"
-   $env:CSV_FILE_PATH    = "<小序列 CSV>"       # 與 CSV_FOLDER_PATH 二擇一，另一個要清空
-   Remove-Item Env:CSV_FOLDER_PATH -ErrorAction SilentlyContinue
+   $env:CSV_FOLDER_PATH  = "<只放這 2 個小序列 CSV 的獨立暫存資料夾>"   # 必須非空。移除或清空變數會讓 python-dotenv 把 .env 的值載入進來
+   $env:IMAGE_BASE_PATH  = "<測試照片根目錄>"                         # 同上，必須非空
+   $env:DOCKER_CONTAINER_NAME = "geovisio_test-api-gunicorn-1"       # 避免 Docker 監控去輪詢正式的 geovisio_dev-api-1
    ```
 4. **安全檢查（不通過不得執行）：** `.venv\Scripts\python.exe -m src.config.settings`，輸出中的 API URL 必須是 `:13000`、資料庫必須是 `:15446`。**只要看到 `:3000`、`:5000`、`:5001`、`:5446` 任何一個（冒號後的完整數字相同才算，`:13000` 不算 `:3000`），立刻停止並回報。** 若設定輸出會顯示 token，請 Peter 遮蔽後再貼。
 5. 確認 `USE_UPLOAD_SET_API` 尚不存在或為 `false`（現階段是 legacy 流程）。
