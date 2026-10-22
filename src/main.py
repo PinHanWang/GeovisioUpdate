@@ -8,10 +8,11 @@ GeoVisio 上傳與屬性回填流程主程式入口
 """
 
 import argparse
-import sys
 import asyncio
 import logging.config
+import sys
 from pathlib import Path
+from urllib.parse import urlparse
 
 # ========================================
 # 動態調整 Python Path（支援直接執行）
@@ -52,6 +53,12 @@ def parse_args(argv=None):
         default=None,
         help="資料來源轉接器名稱 (預設: tms_csv)",
     )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        default=False,
+        help="回填模式 dry-run 預覽（不對 API 送出任何修改請求，僅計算並輸出預計變更統計）",
+    )
     return parser.parse_args(argv)
 
 
@@ -62,6 +69,19 @@ async def main(argv=None):
         Settings.PIPELINE_MODE = args.mode
     if args.adapter:
         Settings.INPUT_ADAPTER = args.adapter
+    if args.dry_run:
+        Settings.BACKFILL_DRY_RUN = True
+
+    if Settings.BACKFILL_DRY_RUN and Settings.PIPELINE_MODE.lower() != "backfill":
+        error_msg = f"錯誤: --dry-run 僅支援回填模式 (backfill)，目前執行模式為 '{Settings.PIPELINE_MODE}'"
+        logger.error(error_msg)
+        print(error_msg, file=sys.stderr)
+        sys.exit(1)
+
+    if Settings.BACKFILL_DRY_RUN:
+        parsed_db = urlparse(Settings.DATABASE_URL) if Settings.DATABASE_URL else None
+        db_target = f"{parsed_db.hostname}:{parsed_db.port or 5432}" if parsed_db and parsed_db.hostname else "未設定"
+        logger.info("[DRY-RUN] 不會對 API 寫入任何資料 (目標 API: %s, 資料庫: %s)", Settings.TMS_GEOVISIO_URL, db_target)
 
     pipeline = GeoVisioUploadPipeline(mode=args.mode, adapter_name=args.adapter)
     monitor = HawserDockerMonitor()

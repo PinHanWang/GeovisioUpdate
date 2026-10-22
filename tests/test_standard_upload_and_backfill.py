@@ -401,5 +401,386 @@ class TestUploadAndBackfillModes(unittest.IsolatedAsyncioTestCase):
         pipeline.uploader.backfill_sequence.assert_awaited_once()
 
 
+
+    async def test_backfill_sequence_dry_run_no_writes_and_stats_match_actual(self):
+        """
+        驗證回填模式 dry-run 預覽：
+        1. dry-run 時 mock API 沒有任何寫入方法被呼叫 (update_item_metadata, create_item_annotation, patch_item_annotation)
+        2. dry-run 的預計變更統計與實際執行的統計數字完全一致 (matched, skipped, semantics_added/deleted, annotations_added/deleted, heading_patched, unchanged)
+        """
+        rec1 = StandardImageRecord(
+            keyname="20250519083559000_A",
+            seq=1,
+            gps_time="2025-05-19T08:35:59.000Z",
+            gps_x=121.5,
+            gps_y=25.04,
+            speed=31,
+            ai_percentage=40.0,
+            heading=90.0,
+            annotations=(
+                StandardAnnotation(
+                    label_key="detection_label",
+                    label_value="新標線",
+                    bbox_norm=(0.5, 0.5, 0.1, 0.1),
+                    confidence=0.88,
+                ),
+            ),
+        )
+
+        rec2 = StandardImageRecord(
+            keyname="20250519083600000_A",
+            seq=2,
+            gps_time="2025-05-19T08:36:00.000Z",
+            gps_x=121.5001,
+            gps_y=25.0401,
+            speed=20,
+            ai_percentage=50.0,
+            heading=180.0,
+            annotations=(
+                StandardAnnotation(
+                    label_key="detection_label",
+                    label_value="既有標線",
+                    shape_px=[10, 10, 50, 50],
+                    confidence=0.95,
+                ),
+            ),
+        )
+
+        rec3 = StandardImageRecord(
+            keyname="20250519083601000_A",
+            seq=3,
+            gps_time="2025-05-19T08:36:01.000Z",
+            gps_x=121.5002,
+            gps_y=25.0402,
+        )
+
+        records = [rec1, rec2, rec3]
+
+        uploaded_map = {
+            "20250519083559000_A": PictureDBRecord(
+                keyname="20250519083559000_A",
+                picture_id="pic-uuid-001",
+                collection_id="col-uuid-123",
+                width=1920,
+                height=1080,
+                existing_heading=180,
+                existing_semantics=(
+                    ("keyname", "20250519083559000_A"),
+                    ("speed", "20"),
+                    ("ai_percentage", "40"),
+                ),
+                existing_annotations=(
+                    AnnotationDBRecord(
+                        annotation_id="ann-old-stale",
+                        shape=[100, 100, 200, 200],
+                        semantics=(("detection_label", "誤判舊框"),),
+                    ),
+                ),
+            ),
+            "20250519083600000_A": PictureDBRecord(
+                keyname="20250519083600000_A",
+                picture_id="pic-uuid-002",
+                collection_id="col-uuid-123",
+                width=1920,
+                height=1080,
+                existing_heading=180,
+                existing_semantics=(
+                    ("keyname", "20250519083600000_A"),
+                    ("speed", "20"),
+                    ("ai_percentage", "50"),
+                ),
+                existing_annotations=(
+                    AnnotationDBRecord(
+                        annotation_id="ann-identical",
+                        shape=[10, 10, 50, 50],
+                        semantics=(
+                            ("detection_label", "既有標線"),
+                            ("confidence[detection_label=既有標線]", "0.95"),
+                        ),
+                    ),
+                ),
+            ),
+        }
+
+        # ---------------------------------------------------------
+        # 1. 執行 dry-run
+        # ---------------------------------------------------------
+        dry_mock_api = MagicMock()
+        dry_mock_api.update_item_metadata = AsyncMock(return_value=True)
+        dry_mock_api.create_item_annotation = AsyncMock(return_value={"id": "new-ann-id"})
+        dry_mock_api.patch_item_annotation = AsyncMock(return_value=True)
+
+        dry_uploader = ImageUploader(api_client=dry_mock_api, dry_run=True)
+        dry_res = await dry_uploader.backfill_sequence(
+            records=records,
+            uploaded_pictures=uploaded_map,
+            default_collection_id="col-uuid-123",
+        )
+
+        # 驗證 dry-run 下 mock API 沒有任何寫入方法被呼叫
+        dry_mock_api.update_item_metadata.assert_not_called()
+        dry_mock_api.create_item_annotation.assert_not_called()
+        dry_mock_api.patch_item_annotation.assert_not_called()
+
+        # 驗證 dry-run 統計數字
+        self.assertEqual(dry_res["total"], 3)
+        self.assertEqual(dry_res["matched"], 2)
+        self.assertEqual(dry_res["skipped"], 1)
+        self.assertEqual(dry_res["semantics_added"], 1)     # speed 20 -> 31
+        self.assertEqual(dry_res["semantics_deleted"], 1)   # speed 20 -> 31
+        self.assertEqual(dry_res["annotations_added"], 1)   # 1 個新框
+        self.assertEqual(dry_res["annotations_deleted"], 1) # 1 個過期框
+        self.assertEqual(dry_res["heading_patched"], 1)     # rec1 heading 180 -> 90
+        self.assertEqual(dry_res["unchanged"], 1)           # rec2 完全無需變更
+
+        # ---------------------------------------------------------
+        # 2. 執行實際回填 (dry_run=False)
+        # ---------------------------------------------------------
+        actual_mock_api = MagicMock()
+        actual_mock_api.update_item_metadata = AsyncMock(return_value=True)
+        actual_mock_api.create_item_annotation = AsyncMock(return_value={"id": "new-ann-id"})
+        actual_mock_api.patch_item_annotation = AsyncMock(return_value=True)
+
+        actual_uploader = ImageUploader(api_client=actual_mock_api, dry_run=False)
+        actual_res = await actual_uploader.backfill_sequence(
+            records=records,
+            uploaded_pictures=uploaded_map,
+            default_collection_id="col-uuid-123",
+        )
+
+        # 驗證實際執行時 mock API 有被正確呼叫
+        actual_mock_api.update_item_metadata.assert_awaited_once()
+        actual_mock_api.create_item_annotation.assert_awaited_once()
+        actual_mock_api.patch_item_annotation.assert_awaited_once()
+
+        # 驗證 dry-run 與實際執行的統計數字完全一致
+        self.assertEqual(dry_res["total"], actual_res["total"])
+        self.assertEqual(dry_res["matched"], actual_res["matched"])
+        self.assertEqual(dry_res["skipped"], actual_res["skipped"])
+        self.assertEqual(dry_res["semantics_added"], actual_res["semantics_added"])
+        self.assertEqual(dry_res["semantics_deleted"], actual_res["semantics_deleted"])
+        self.assertEqual(dry_res["annotations_added"], actual_res["annotations_added"])
+        self.assertEqual(dry_res["annotations_deleted"], actual_res["annotations_deleted"])
+        self.assertEqual(dry_res["heading_patched"], actual_res["heading_patched"])
+        self.assertEqual(dry_res["unchanged"], actual_res["unchanged"])
+
+    async def test_backfill_sequence_dry_run_idempotency_preview(self):
+        """驗證冪等性預覽：當既有資料已與 CSV 完全一致時，dry-run 預估變更均為 0，且 unchanged == matched"""
+        rec = StandardImageRecord(
+            keyname="20250519083559000_A",
+            seq=1,
+            gps_time="2025-05-19T08:35:59.000Z",
+            gps_x=121.5,
+            gps_y=25.04,
+            speed=20,
+            ai_percentage=40.0,
+            heading=180.0,
+            annotations=(
+                StandardAnnotation(
+                    label_key="detection_label",
+                    label_value="標線",
+                    shape_px=[10, 10, 50, 50],
+                    confidence=0.9,
+                ),
+            ),
+        )
+
+        uploaded_map = {
+            "20250519083559000_A": PictureDBRecord(
+                keyname="20250519083559000_A",
+                picture_id="pic-uuid-001",
+                collection_id="col-uuid-123",
+                width=1920,
+                height=1080,
+                existing_heading=180,
+                existing_semantics=(
+                    ("keyname", "20250519083559000_A"),
+                    ("speed", "20"),
+                    ("ai_percentage", "40"),
+                ),
+                existing_annotations=(
+                    AnnotationDBRecord(
+                        annotation_id="ann-1",
+                        shape=[10, 10, 50, 50],
+                        semantics=(
+                            ("detection_label", "標線"),
+                            ("confidence[detection_label=標線]", "0.9"),
+                        ),
+                    ),
+                ),
+            )
+        }
+
+        mock_api = MagicMock()
+        mock_api.update_item_metadata = AsyncMock(return_value=True)
+        mock_api.create_item_annotation = AsyncMock(return_value={"id": "ann-1"})
+        mock_api.patch_item_annotation = AsyncMock(return_value=True)
+
+        uploader = ImageUploader(api_client=mock_api, dry_run=True)
+        res = await uploader.backfill_sequence(
+            records=[rec],
+            uploaded_pictures=uploaded_map,
+            default_collection_id="col-uuid-123",
+        )
+
+        mock_api.update_item_metadata.assert_not_called()
+        mock_api.create_item_annotation.assert_not_called()
+        mock_api.patch_item_annotation.assert_not_called()
+
+        self.assertEqual(res["matched"], 1)
+        self.assertEqual(res["skipped"], 0)
+        self.assertEqual(res["semantics_added"], 0)
+        self.assertEqual(res["semantics_deleted"], 0)
+        self.assertEqual(res["annotations_added"], 0)
+        self.assertEqual(res["annotations_deleted"], 0)
+        self.assertEqual(res["heading_patched"], 0)
+        self.assertEqual(res["unchanged"], 1)
+
+    async def test_pipeline_dry_run_skips_collection_semantics_update(self):
+        """驗證 Pipeline 在 backfill dry-run 模式下不呼叫 update_collection_semantics"""
+        pipeline = GeoVisioUploadPipeline(mode="backfill", dry_run=True)
+        pipeline.api_client = MagicMock()
+        pipeline.api_client.update_collection_semantics = AsyncMock(return_value=True)
+
+        pipeline.dedup_checker = MagicMock()
+        pipeline.dedup_checker.db_pool = MagicMock()
+        pipeline.dedup_checker.get_sequence_db_state = AsyncMock(
+            return_value=SequenceDBState(
+                collection_id="col-uuid-999",
+                uploaded_pictures={
+                    "20250519083559000_A": PictureDBRecord(
+                        keyname="20250519083559000_A",
+                        picture_id="pic-uuid-001",
+                        collection_id="col-uuid-999",
+                        width=1920,
+                        height=1080,
+                    )
+                },
+            )
+        )
+
+        pipeline.uploader = MagicMock()
+        pipeline.uploader.backfill_sequence = AsyncMock(
+            return_value={"successful": 1, "failed": 0, "skipped": 0, "total": 1, "matched": 1, "unchanged": 1}
+        )
+
+        df = pd.DataFrame(
+            [
+                {
+                    "KeyName": "20250519083559000_A",
+                    "GPSTime": "2025-05-19T08:35:59.000Z",
+                    "GPS_X": 121.5,
+                    "GPS_Y": 25.04,
+                    "speed": 25,
+                    "AIpercentage": 40.0,
+                    "heading": 180.0,
+                    "detections": [],
+                }
+            ]
+        )
+
+        cid = await pipeline.upload_single_sequence(
+            seq_data=df,
+            seq_id="0",
+            collection_date=datetime.date(2025, 5, 19),
+            subproject_name="Subproject_1_sidewalk_markline",
+        )
+
+        self.assertEqual(cid, "col-uuid-999")
+        # dry-run 下不可發送 Collection 語意更新
+        pipeline.api_client.update_collection_semantics.assert_not_called()
+        pipeline.uploader.backfill_sequence.assert_awaited_once()
+
+    async def test_geovisio_api_client_lowest_level_dry_run_interception(self):
+        """驗證 GeoVisioAPIClient 最底層 _request 在 dry_run=True 時攔截所有 POST/PATCH/DELETE 寫入"""
+        from src.api.geovisio_api_client import GeoVisioAPIClient
+
+        mock_session = MagicMock()
+        client = GeoVisioAPIClient(
+            base_url="http://192.168.61.1:13000",
+            session=mock_session,
+            dry_run=True,
+        )
+
+        # 呼叫寫入方法
+        await client.update_collection_semantics("col-1", [{"key": "k", "value": "v"}])
+        await client.update_item_metadata("col-1", "item-1", heading=180)
+        await client.create_item_annotation("col-1", "item-1", [0, 0, 10, 10], [{"key": "k", "value": "v"}])
+        await client.patch_item_annotation("col-1", "item-1", "ann-1", [{"key": "k", "value": "v"}])
+
+        # 最底層 session.request 絕不可被呼叫
+        mock_session.request.assert_not_called()
+
+    def test_cli_and_settings_dry_run_flag(self):
+        """驗證 CLI --dry-run 與 Settings.BACKFILL_DRY_RUN"""
+        from src.config.settings import Settings
+        from src.main import parse_args
+
+        args_default = parse_args([])
+        self.assertFalse(args_default.dry_run)
+
+        args_dry = parse_args(["--dry-run"])
+        self.assertTrue(args_dry.dry_run)
+
+        # 預設 BACKFILL_DRY_RUN 應為 False
+        self.assertFalse(Settings.BACKFILL_DRY_RUN)
+
+
+    async def test_upload_sequence_dry_run_with_existing_collection_no_post_called(self):
+        """
+        驗證續傳路徑 (已存在 Collection) 下若 dry_run=True，
+        mock 的 session.post 完全不會被呼叫。
+        """
+        rec = StandardImageRecord(
+            keyname="20250519083559000_A",
+            seq=1,
+            gps_time="2025-05-19T08:35:59.000Z",
+            gps_x=121.5,
+            gps_y=25.04,
+            speed=20,
+            ai_percentage=40.0,
+            heading=180.0,
+        )
+
+        mock_api = MagicMock()
+        mock_api.base_url = "http://192.168.61.1:13000"
+        mock_api.auth_config = None
+
+        uploader = ImageUploader(api_client=mock_api, dry_run=True)
+        mock_session = MagicMock()
+        mock_session.post = MagicMock()
+        uploader.session = mock_session
+
+        res = await uploader.upload_sequence([rec], collection_id="existing-col-123")
+
+        # 驗證 session.post 完全未被呼叫
+        mock_session.post.assert_not_called()
+        self.assertEqual(res["successful"], 1)
+        self.assertEqual(res["failed"], 0)
+
+    async def test_main_dry_run_rejects_non_backfill_mode(self):
+        """
+        驗證 main.py 若偵測到 --dry-run 搭配非 backfill 模式 (如 upload)，
+        必須直接以明確的錯誤訊息結束 (sys.exit(1))。
+        """
+        from src.config.settings import Settings
+        from src.main import main
+
+        # 1. 明確傳入 --mode upload
+        with self.assertRaises(SystemExit) as cm:
+            await main(["--dry-run", "--mode", "upload"])
+        self.assertEqual(cm.exception.code, 1)
+
+        # 2. 預設模式為 upload 時單獨傳入 --dry-run
+        orig_mode = Settings.PIPELINE_MODE
+        try:
+            Settings.PIPELINE_MODE = "upload"
+            with self.assertRaises(SystemExit) as cm2:
+                await main(["--dry-run"])
+            self.assertEqual(cm2.exception.code, 1)
+        finally:
+            Settings.PIPELINE_MODE = orig_mode
+            Settings.BACKFILL_DRY_RUN = False
+
 if __name__ == "__main__":
     unittest.main()

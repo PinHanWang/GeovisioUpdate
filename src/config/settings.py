@@ -231,6 +231,7 @@ class Settings:
     ENABLE_HEADING_CALCULATION: bool     = _env_bool("ENABLE_HEADING_CALCULATION",     "features.enable_heading_calculation",     True)
     OVERWRITE_EXISTING_SEMANTICS: bool   = _env_bool("OVERWRITE_EXISTING_SEMANTICS",   "features.overwrite_existing_semantics",   True)
     OVERWRITE_EXISTING_ANNOTATIONS: bool = _env_bool("OVERWRITE_EXISTING_ANNOTATIONS", "features.overwrite_existing_annotations", True)
+    BACKFILL_DRY_RUN: bool               = _env_bool("BACKFILL_DRY_RUN",               "features.backfill_dry_run",               False)
 
     # ========================================
     # Docker 容器監控 — 調校值（config.toml，可用 .env 覆蓋）
@@ -397,6 +398,7 @@ class Settings:
         print(f"{'啟用方位角 (Heading) 計算':<35}: {cls.ENABLE_HEADING_CALCULATION}")
         print(f"{'覆蓋更新既有 Semantics':<35}: {cls.OVERWRITE_EXISTING_SEMANTICS}")
         print(f"{'覆蓋更新既有 Annotations':<35}: {cls.OVERWRITE_EXISTING_ANNOTATIONS}")
+        print(f"{'回填模式 Dry-Run 預覽':<35}: {cls.BACKFILL_DRY_RUN}")
         print("-" * 80)
         print(f"{'啟用 API 認證':<35}: {cls.ENABLE_AUTH}")
         if cls.ENABLE_AUTH:
