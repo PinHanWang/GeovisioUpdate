@@ -18,6 +18,7 @@
 - 程式碼注釋、commit 說明用繁體中文。Commit 前讀 `~/.gitmessage`；首行 ≤ 50 字元；一個 commit 一件事。
 - 驗證：`.venv\Scripts\python.exe -m pytest -q`，加上 `.venv\Scripts\python.exe -m ruff check <改動的檔案>`。
 - **改任何 symbol 前，有 GitNexus 就先跑 `impact`；沒有就 grep 全部呼叫端，列在 commit 說明。** impact 為 HIGH／CRITICAL 時，先回報再改。
+- **每個 Task 結束前，除了 `pytest -q`，一定要跑冒煙測試：** `python -m src.main --help` 與 `python -m src.config.settings`。測試全綠不代表程式能啟動：B2 的 Task 6 曾在 `main.py` 留下 `keyword argument repeated: default` 的語法錯誤，程式根本啟動不了，但 25 個測試全過，因為沒有任何測試載入 `main.py`。合併 B1 後才被它的 CLI 測試抓到。
 - **單元測試一律用 mock。** 只有 Task 9 的整合測試可以打**測試環境**（API `:13000`、資料庫 `:15446`）。**絕不對正式機（`:3000`／`:5000`／`:5001`／`:5446`）做任何寫入。** 執行 GeovisioUpdate 前，必須用 PowerShell 臨時環境變數覆蓋 `TMS_GEOVISIO_URL`、`DATABASE_URL`（不要改 `.env`），並先跑 `python -m src.config.settings` 確認指向測試環境。測試環境的 `api-gunicorn`（`:13000`）和正式一樣強制上傳認證：`ENABLE_AUTH=true`，`GEOVISIO_API_TOKEN` 由 Peter 在自己的視窗設定，**不要要求他貼給你**，也不要寫進任何檔案。
 - **不要刪除或改變 legacy 流程的行為**，`USE_UPLOAD_SET_API=false` 時必須和現在完全一致。
 - 修改前先讀檔確認目前實際內容，用函式／類別名稱搜尋定位，不要用行號。
