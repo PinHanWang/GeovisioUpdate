@@ -49,7 +49,7 @@ def parse_args(argv=None):
     parser.add_argument(
         "--adapter",
         default=None,
-        help="資料來源轉接器名稱 (預設: tms_csv)",
+        choices=["tms_csv", "standard"], default=None, help="資料來源轉接器名稱 (預設: tms_csv)",
     )
     return parser.parse_args(argv)
 
