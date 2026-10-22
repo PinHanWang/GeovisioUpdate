@@ -1,6 +1,31 @@
 # GeovisioUpdate — 整合性評估報告與重構計畫
 
-> 狀態：草稿，尚未實作。供明天繼續修改與確認範圍後再執行。
+> 狀態：已大部分完成（2026-10-22 核對）
+
+## 實作狀態核對總表（2026-10-22）
+
+| # / 方案 | 重構項目 | 狀態 | 對應程式位置（檔案與函式／類別名稱） |
+|---|---|---|---|
+| #1 | Semaphore 套用 `batch_config['max_concurrent']` | 已完成 | `src/api/image_uploader.py` — `ImageUploader.upload_sequence` |
+| #2 | `_load_keyname_cache` 保留 `LRUCache` 不被覆蓋為 `set` | 已完成 | `src/optimization/duplicate_checker.py` — `DuplicateChecker._load_keyname_cache` |
+| #3 | `wait_for_resources` 輪詢間隔改讀 `self.check_interval` | 已完成 | `src/optimization/resource_monitor.py` — `ResourceMonitor.wait_for_resources` |
+| #4 | KeyName 與 MD5 改用 `ANY($1)` 批次預載取代逐筆查詢 | 已完成 | `src/optimization/duplicate_checker.py` — `DuplicateChecker.preload_keynames`、`preload_md5s`、`get_sequence_db_state` |
+| #5 | 續傳搜尋快取 `get_all_collections(use_cache=True)` 並支援分頁（主流程改以 DB 反查優先） | 已完成 | `src/api/geovisio_api_client.py` — `GeoVisioAPIClient.get_all_collections`、`find_collection_by_sequence`；`src/optimization/duplicate_checker.py` — `DuplicateChecker.get_sequence_db_state` |
+| #6 | `job_queue` 全表 `COUNT(*)` 查詢優化 | 部分完成 | `src/optimization/resource_monitor.py` — `ResourceMonitor.check_resources`（已加 5 秒 TTL 快取，`get_job_queue_count` 仍執行 `SELECT COUNT(*) FROM job_queue`，預計於 P3 改接 `/api/jobs/stats`） |
+| #7 | 擴大 `asyncpg` 連線池並由 Pipeline 共用單一連線池 | 已完成 | `src/upload_pipeline.py` — `GeoVisioUploadPipeline.initialize`；`src/optimization/duplicate_checker.py` — `DuplicateChecker.initialize`；`src/optimization/resource_monitor.py` — `ResourceMonitor.initialize` |
+| #8 | CSV 讀取與資料前處理改用 `asyncio.to_thread` 避免阻塞 Event Loop | 已完成 | `src/upload_pipeline.py` — `GeoVisioUploadPipeline.process_csv` |
+| #9 | `save_reports` 內部 CSV 寫檔改用 `asyncio.to_thread` | 已完成 | `src/reporting/failure_tracker.py` — `FailureTracker.save_reports` |
+| #10 | `calculate_distance_differences` 向量化座標轉換與歐式距離計算 | 已完成 | `src/preprocessing/gps_preprocessor.py` — `GPSDataPreprocessor.calculate_distance_differences` |
+| #11 | `split_into_sequences` 改用向量化條件與 `cumsum()` 取代 `iterrows()` | 已完成 | `src/preprocessing/gps_preprocessor.py` — `GPSDataPreprocessor.split_into_sequences` |
+| #12 | `TCPConnector.limit_per_host` 提高為 `max(MAX_CONCURRENT_UPLOADS * 2, 20)` | 已完成 | `src/upload_pipeline.py` — `GeoVisioUploadPipeline.initialize` |
+| #13 | `tenacity` 限制僅對 `RETRYABLE_EXCEPTIONS` 重試並預綁定重試器 | 已完成 | `src/api/image_uploader.py` — `RETRYABLE_EXCEPTIONS`、`ImageUploader.__init__` (`self._upload_with_retry`) |
+| #14 | 序列間與批次間延遲改為 Resource-Aware（Queue `safe` 時跳過等待） | 已完成 | `src/upload_pipeline.py` — `GeoVisioUploadPipeline._resource_aware_sleep`；`src/api/image_uploader.py` — `ImageUploader._sleep_between_batches` |
+| #15 | `CSVEncodingConverter.convert_directory` 改用 `ThreadPoolExecutor` 平行化 | 已完成 | `src/preprocessing/csv_encoding_converter.py` — `CSVEncodingConverter.convert_directory` |
+| #16 | URL 下載計算 MD5 加上 `tenacity` 重試機制 | 已完成 | `src/optimization/duplicate_checker.py` — `DuplicateChecker._download_and_hash`、`calculate_md5_from_url` |
+| #17, #18 (方案 1–5) | 新增 `StandardImageRecord` (`ImageRecord` 別名)，縮減 `_upload_single_image_impl` 與 `safe_upload_image` 參數並修正 retry 回呼 | 已完成 | `src/models/schema.py` — `StandardImageRecord` (`ImageRecord`)、`StandardImageRecord.from_row`；`src/api/image_uploader.py` — `ImageUploader._upload_single_image_impl`、`safe_upload_image`、`_log_retry_attempt`、`_log_retry_exhausted`、`upload_sequence` |
+| #19 | `ImageUploader.__init__` 5 個依賴參數封裝（原列次要候選） | 未完成 | `src/api/image_uploader.py` — `ImageUploader.__init__` |
+| #20 | `GeoVisioAPIClient.create_collection` 選填參數精簡（原列次要候選） | 未完成 | `src/api/geovisio_api_client.py` — `GeoVisioAPIClient.create_collection`（為向下相容仍保留選填參數簽名） |
+| #21 (方案 6) | `Settings` 9 個批次分級常數整合為 `BatchTier` 與 `BATCH_TIERS` | 已完成 | `src/config/settings.py` — `BatchTier`、`Settings.BATCH_TIERS`、`Settings.get_batch_config`、`Settings.print_config` |
 
 ## Context
 
