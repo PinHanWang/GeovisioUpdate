@@ -33,13 +33,18 @@
 | 固定 volume 名稱 | `postgres_data: name: geovisio_postgres_data_v16_dev` | 改成 `geovisio_test_postgres_data`。**若沿用原名，測試的 PostgreSQL 會掛上正式資料庫的資料目錄，兩個 postgres 同時寫同一份資料，會毀掉正式資料。** |
 | 照片目錄 | bind mount `/host_mnt/d/geovisio_dev/pic_data` | 改成 `/host_mnt/d/geovisio_test/pic_data`（空目錄）。不可掛正式照片目錄，哪怕唯讀 |
 | 專案名稱 | 由資料夾名推得 `geovisio_dev` | 檔案頂層加 `name: geovisio_test`，指令也一律帶 `-p geovisio_test` |
-| host port | 5000／3000／5001／5446／8183 | 測試用 15000／13000／15001／15446，另加仿正式 Nginx 的 15080。**不得出現任何正式 port** |
+| host port | 5000／3000／5001／5446／8183 | 測試用 15000／13000／15001／15446／18183，另加仿正式 Nginx 的 15080。**不得出現任何正式 port** |
 | 資料庫密碼 | 正式密碼 | 測試專用假密碼 `gvstestpwd` |
-| `FLASK_SECRET_KEY` | 正式值 | 測試專用假值 `test_only_secret_key` |
+| `FLASK_SECRET_KEY` | 正式值（明文在 compose） | 測試用 `${TEST_FLASK_SECRET_KEY}`，由 Peter 在 `D:\geovisio_test\.env` 填入，**值與正式相同**，這樣資料庫副本內既有的 API token 才驗得過。**Gemini 不得知道、不得寫入任何檔案或報告** |
 | `build:` | 共用區塊有 `build:` | **測試檔不得有 `build:`**，以免映像缺失時自行建置舊原始碼 |
 | GeovisioUpdate 的 `.env` | 指向正式 URL 與正式資料庫 | **不要修改 `.env`**。測試時用 PowerShell 臨時環境變數覆蓋，並先確認印出的設定（見 Task 6） |
 
-**測試環境刻意不包含：** Keycloak（`auth`）、`role-initializer`、`background-worker`。所以**登入流程不在這次測試涵蓋範圍**，報告中要明講這個缺口。圖片處理沿用正式環境現況：由 `api-gunicorn` 單執行緒處理（`PICTURE_PROCESS_THREADS_LIMIT: 1`）。
+**GeovisioUpdate 實際上傳的目標是正式的 `api-gunicorn`（host port 3000），不是 5000 的 ssl-api。** 正式的 `api-gunicorn` 設了 `API_FORCE_AUTH_ON_UPLOAD: True` 與 OIDC，所以上傳要帶 token。測試環境必須走同一條認證路徑，才能驗證「2.15.1 之後現有 token 是否仍有效」。因此：
+
+- **測試環境包含測試用 Keycloak（`auth`，port 18183）**，`api-gunicorn` 保留 OAuth 與強制上傳認證。
+- **測試環境刻意不包含：** `role-initializer`、`background-worker`。
+- **登入網頁流程（瀏覽器 OIDC 跳轉）不測**：Peter 確認目前沒有人使用登入，未來才可能加入。報告要把它列為已知缺口，未來啟用登入時要另外測。
+- 圖片處理沿用正式環境現況：由 `api-gunicorn` 單執行緒處理（`PICTURE_PROCESS_THREADS_LIMIT: 1`）。
 
 ## 已知事實
 
@@ -52,6 +57,9 @@
 | 前端 base path | 建置時固定 `/Geovisio/`；正式 Nginx 以「砍掉前綴整段轉發」轉到容器根路徑。**測試也必須透過仿正式的 Nginx 存取**，直接打 `:15001/` 會因資源路徑帶 `/Geovisio/` 而壞掉 |
 | 正式機 D 槽剩餘 | 約 2.05 TB |
 | 正式 `job_queue` | 0 |
+| GeovisioUpdate 上傳目標 | 正式的 `api-gunicorn`（host port 3000），帶 token；對應測試環境的 `:13000` |
+| 正式 Nginx 設定 | 由網管管理，Peter 無法取得 location 區塊；測試用推測設定，真實 Nginx 只能在 P2 之後用正式網址驗證 |
+| 登入 | 目前無人使用，未來可能加入 |
 
 ---
 
@@ -60,7 +68,7 @@
 **檔案（`D:\MyProject\MaasPanoramax\test-env\`，全部新增）：**
 - `docker-compose.test.yml`
 - `nginx.test.conf`
-- `.env.test.example`（只含 `VITE_TILES=`，不放實際金鑰）
+- `.env.test.example`（只含 `VITE_TILES=`、`TEST_FLASK_SECRET_KEY=`、`GEOVISIO_TEST_IMAGE_TAG=` 三個空白變數，不放實際值）
 - `README.md`（給 Peter 的操作說明，內容見下）
 
 並在 `.gitignore` 加入 `test-env/.env`。
@@ -68,27 +76,28 @@
 **`docker-compose.test.yml` 規格（以 `docker-compose.yml` 為藍本，但要逐條對照上面的風險表）：**
 1. 頂層 `name: geovisio_test`。
 2. 共用區塊 image 為 `panoramax/api:${GEOVISIO_TEST_IMAGE_TAG:-2.9.0-backup}`，**無 `build:`**。
-3. 服務只有：`db-pg-geovisio`、`migrations`、`api`、`api-gunicorn`、`website`、`nginx`。
+3. 服務只有：`db-pg-geovisio`、`migrations`、`api`、`api-gunicorn`、`auth`、`website`、`nginx`。
 4. `db-pg-geovisio`：`postgis/postgis:16-3.4`，`POSTGRES_USER: gvs`、`POSTGRES_DB: geovisio`、`POSTGRES_PASSWORD: gvstestpwd`，`15446:5432`，volume 名稱 `geovisio_test_postgres_data`。
 5. `migrations`：`command: db-upgrade`，`restart: "no"`，`DB_URL` 用測試密碼。
 6. `api`：`command: ssl-api`，`15000:5000`，`PICTURE_PROCESS_THREADS_LIMIT: 0`，`APPLICATION_ROOT: /GeovisioBackend`，記憶體上限 2G。
-7. `api-gunicorn`：沿用正式的 gunicorn 參數與 `PICTURE_PROCESS_THREADS_LIMIT: 1`、`PICTURE_PROCESS_DERIVATES_STRATEGY: PREPROCESS`、`APPLICATION_ROOT: /GeovisioBackend`，`13000:5000`；**移除** `OAUTH_*`、`API_FORCE_AUTH_ON_UPLOAD`、對 `auth` 的 `depends_on`、`extra_hosts`；`FLASK_SECRET_KEY: test_only_secret_key`；記憶體上限 2G。
+7. `api-gunicorn`：**這是 GeovisioUpdate 實際上傳的目標。** 沿用正式的 gunicorn 參數、`PICTURE_PROCESS_THREADS_LIMIT: 1`、`PICTURE_PROCESS_DERIVATES_STRATEGY: PREPROCESS`、`APPLICATION_ROOT: /GeovisioBackend`、`API_FORCE_AUTH_ON_UPLOAD: True`、`OAUTH_PROVIDER: oidc`、`OAUTH_CLIENT_ID`，`13000:5000`，對測試 `auth` 的 `depends_on`（healthy）與 `extra_hosts`；`OAUTH_OIDC_URL: http://192.168.61.1:18183/realms/geovisio`；`OAUTH_CLIENT_SECRET` 用測試假值；`FLASK_SECRET_KEY: ${TEST_FLASK_SECRET_KEY}`（只能是變數參照，**檔案內不得有實際值**）；記憶體上限 2G。
 8. `website`：`image: tms-panoramax-website:geovisio-3.7.1`，**不要 `build:`**，`VITE_API_URL: http://192.168.61.1:15080/GeovisioBackend`，`VITE_TILES: ${VITE_TILES}`，host port 15001:3000（僅供排錯）。
 9. `nginx`：`nginx:alpine`，`15080:80`，唯讀掛載 `nginx.test.conf`，加入與 website／api-gunicorn 相同的網路。
 10. `pic_data` volume：bind 到 `/host_mnt/d/geovisio_test/pic_data`。
 11. 網路與 volume 名稱不得與正式環境相同。
+12. `auth`（測試用 Keycloak）：`quay.io/keycloak/keycloak:20.0.1`，`command: start-dev --import-realm`，`KC_HTTP_PORT: 18183`，`18183:18183`，`KEYCLOAK_ADMIN_PASSWORD` 與 `GEOVISIO_CLIENT_SECRET` 用測試假值，`GEOVISIO_BASE_URL`／`KEYCLOAK_FRONTEND_URL` 指向測試 port，唯讀掛載 `./keycloak-realm.json`（見 Task 2，由 Peter 從正式機複製過來），healthcheck 比照正式但 port 改 18183。**不得沿用 `8183`，也不得沿用正式的任何密碼。**
 
 **`nginx.test.conf` 規格：**
 - `location /Geovisio/ { proxy_pass http://website:3000/; }`（結尾 `/` 砍掉前綴，**不得有 `sub_filter`**）。
 - `location /GeovisioBackend/ { proxy_pass http://api-gunicorn:5000/; }`，`client_max_body_size 100m`、`proxy_read_timeout 300s`。
 - 兩個 location 都加 `proxy_set_header Host $http_host;`、`X-Forwarded-Proto $scheme;`、`X-Forwarded-For $remote_addr;`。
-- 檔案開頭註明：**這是推測的設定**。正式 Nginx 不在 repo，標頭與逾時可能不同；Peter 若能提供正式的兩個 `location` 區塊（刪除機密後），測試才更忠實。
+- 檔案開頭註明：**這是推測的設定**。正式 Nginx 由網管管理，Peter 無法取得，標頭與逾時可能和正式不同。**真實 Nginx 的行為只能在 P2 之後用正式網址驗證**；日後若網管提供，再回頭修正這份檔案。
 
 **`README.md`** 要包含：目錄配置（`D:\geovisio_test\`）、所有指令範本（帶 `-f`、`-p`）、port 對照表、**拆除指令與其安全檢查**（見 Task 11）。
 
 **驗證（Gemini 的機器上）：**
 - 有 docker：`docker compose -f docker-compose.test.yml -p geovisio_test config`，並用 `config --volumes` 確認 volume 名稱都以 `geovisio_test` 開頭。
-- 沒有 docker：用 Python `yaml` 解析並寫一段檢查，確認：沒有 `geovisio_dev`、`geovisio_postgres_data_v16_dev`、`5000:`／`3000:`／`5001:`／`5446:`／`8183:`／`build:` 等字串（`website` 也不得有）。
+- 沒有 docker：用 Python `yaml` 解析並寫一段檢查，確認：沒有 `geovisio_dev`、`geovisio_postgres_data_v16_dev`、`build:`（`website` 也不得有），且 host port 只出現 15000／13000／15001／15446／18183／15080（用完整數字比對，`13000` 不算 `3000`、`18183` 不算 `8183`）。
 - `git diff` 只有 `test-env/` 與 `.gitignore`。
 
 **Commit（在 MaasPanoramax，分支 `upgrade/geovisio-2.15`）：** `build(test): 新增隔離測試環境設定`
@@ -103,7 +112,7 @@
 
 ```powershell
 # 1. 測試 port 必須全部沒人佔用（輸出應為空）
-Get-NetTCPConnection -LocalPort 15000,13000,15001,15446,15080 -ErrorAction SilentlyContinue
+Get-NetTCPConnection -LocalPort 15000,13000,15001,15446,18183,15080 -ErrorAction SilentlyContinue
 
 # 2. 記憶體：可用實體記憶體建議 >= 8 GB
 Get-CimInstance Win32_OperatingSystem | Select-Object @{n='FreeGB';e={[math]::Round($_.FreePhysicalMemory/1MB,1)}}
@@ -113,11 +122,20 @@ New-Item -ItemType Directory -Force D:\geovisio_test\pic_data | Out-Null
 New-Item -ItemType Directory -Force D:\geovisio_backup\test | Out-Null
 ```
 
-接著把 `test-env\` 內的 `docker-compose.test.yml`、`nginx.test.conf` 複製到 `D:\geovisio_test\`，並建立 `D:\geovisio_test\.env`（內容只有 `VITE_TILES=<和正式 .env 相同的值>`，**不要貼給 Gemini**）。
+接著把 `test-env\` 內的 `docker-compose.test.yml`、`nginx.test.conf` 複製到 `D:\geovisio_test\`，**並再複製** `D:\geovisio_dev\keycloak-realm.json` 到 `D:\geovisio_test\`（唯讀來源，不要改正式檔）。
 
-另外請 Peter 回答：
-1. 正式環境的 GeovisioUpdate `.env` 裡 `TMS_GEOVISIO_URL` 是 5000 還是 5001？（只要 port，不含其他內容）
-2. 能否提供正式 Nginx 的兩個 `location` 區塊（刪除機密後）？
+建立 `D:\geovisio_test\.env`，內容三行，**都不要貼給 Gemini**：
+```
+VITE_TILES=<和正式 .env 相同的值>
+TEST_FLASK_SECRET_KEY=<與正式 api-gunicorn 的 FLASK_SECRET_KEY 相同的值>
+GEOVISIO_TEST_IMAGE_TAG=2.9.0-backup
+```
+`TEST_FLASK_SECRET_KEY` 必須與正式相同，資料庫副本內既有的 API token 才驗得過。
+
+**已確認的答覆（Peter，2026-10-22）：**
+1. GeovisioUpdate 的 `TMS_GEOVISIO_URL` 指向 `api-gunicorn`，測試環境對應 `:13000`。
+2. 正式 Nginx 由網管管理，Peter 無法取得 location 區塊，測試用推測設定。
+3. 登入網頁流程目前無人使用，未來才可能加入。
 
 任何一項檢查不通過（port 被佔、記憶體不足）就**停下來回報**。
 
@@ -181,6 +199,7 @@ Gemini 從自己的機器驗證（唯讀）：
 | 項目 | 方法 | 預期 |
 |---|---|---|
 | 版本 | `GET http://192.168.61.1:15000/api/configuration` | `version` = 2.9.0 |
+| gunicorn 認證設定 | `GET http://192.168.61.1:13000/api/configuration` | 記錄 `auth` 區塊（預期與正式 gunicorn 一致：認證已啟用）。`version` = 2.9.0 |
 | 筆數 | 與 Task 3 記錄比對 | 一致 |
 | 前端入口 | `GET http://192.168.61.1:15080/Geovisio/` | 200，HTML 內資源路徑帶 `/Geovisio/` |
 | 後端經 Nginx | `GET http://192.168.61.1:15080/GeovisioBackend/api` | 200 |
@@ -200,12 +219,14 @@ Gemini 從自己的機器驗證（唯讀）：
 2. 請 Peter 挑選 2 個小序列（各 ≤ 20 張，有對應 CSV）。
 3. 在 PowerShell 設定臨時環境變數（只在當前視窗有效）：
    ```powershell
-   $env:TMS_GEOVISIO_URL = "http://192.168.61.1:15000"
+   $env:TMS_GEOVISIO_URL = "http://192.168.61.1:13000"      # api-gunicorn，與正式上傳目標同類
+   $env:ENABLE_AUTH      = "true"
+   $env:GEOVISIO_API_TOKEN = "<Peter 自行貼上現有 token；不要貼給 Gemini>"
    $env:DATABASE_URL     = "postgres://gvs:gvstestpwd@192.168.61.1:15446/geovisio"
    $env:CSV_FILE_PATH    = "<小序列 CSV>"       # 與 CSV_FOLDER_PATH 二擇一，另一個要清空
    Remove-Item Env:CSV_FOLDER_PATH -ErrorAction SilentlyContinue
    ```
-4. **安全檢查（不通過不得執行）：** `.venv\Scripts\python.exe -m src.config.settings`，輸出中的 API URL 必須是 `:15000`、資料庫必須是 `:15446`。**只要看到 `:5000`、`:5001`、`:5446` 任何一個，立刻停止並回報。**
+4. **安全檢查（不通過不得執行）：** `.venv\Scripts\python.exe -m src.config.settings`，輸出中的 API URL 必須是 `:13000`、資料庫必須是 `:15446`。**只要看到 `:3000`、`:5000`、`:5001`、`:5446` 任何一個（冒號後的完整數字相同才算，`:13000` 不算 `:3000`），立刻停止並回報。** 若設定輸出會顯示 token，請 Peter 遮蔽後再貼。
 5. 確認 `USE_UPLOAD_SET_API` 尚不存在或為 `false`（現階段是 legacy 流程）。
 6. 執行 `.venv\Scripts\python.exe -m src.main`。
 7. 驗證：照片數、semantics、annotations、heading；從 `http://192.168.61.1:15080/Geovisio/` 能看到這 2 個序列且縮圖與大圖正常。
@@ -278,10 +299,11 @@ docker compose -f docker-compose.test.yml -p geovisio_test up -d --no-build --no
 - Task 6 上傳的 2 個序列：縮圖、大圖、序列播放、照片中繼資料面板（含 heading、semantics、annotations）。
 - 搜尋功能。
 - 直接以網址開啟某個序列、某張照片。
-- **未涵蓋：** 登入、使用者個人頁、上傳頁（測試環境沒有 Keycloak）。Peter 要在報告回覆：正式環境的使用者實際會用到登入嗎？
+- **未涵蓋：** 登入網頁流程、使用者個人頁、上傳頁。Peter 已確認目前無人使用登入，未來才可能加入，報告列為已知缺口。
 
 **現行引擎對 2.15.1 的相容性（最重要，決定 P2 能否先做）：**
-- 重複 Task 6，用**同一份現行 legacy 引擎**再上傳 1 個 ≤ 20 張的新序列到 `:15000`（2.15.1）。
+- 重複 Task 6，用**同一份現行 legacy 引擎**再上傳 1 個 ≤ 20 張的新序列到 `:13000`（2.15.1，帶同一個 token、`ENABLE_AUTH=true`）。
+- **現有 token 在 2.15.1 是否仍有效：** 上傳是否被 401 拒絕？同時記錄 2.15.1 是否有 `POST /api/users/me/tokens`（官方可直接產生 token，可取代容器內 `_generate_jwt_token()`）。**token 失效是阻擋性發現。**
 - 記錄：是否成功、HTTP 錯誤、`keywords` 被忽略的影響、semantics／annotations 是否正確寫入、heading 是否正確。
 - **若 legacy 上傳在 2.15.1 失敗或結果錯誤：這是阻擋性發現。** 在報告最上方明確標示「P2 不可先做，必須先完成 P3」。
 
@@ -312,7 +334,7 @@ docker compose -f docker-compose.test.yml -p geovisio_test up -d --no-build --no
 3. Task 7 的 breaking change 表。
 4. Task 9 的完整驗證結果（後端、前端、legacy 引擎相容性）；需人工目視而尚未確認的項目要標「待確認」。
 5. 前端 3.1.7 與 2.15.1 的相容性結論（相容／有問題／部分有問題＋具體現象）。
-6. 測試環境未涵蓋的範圍（登入、上傳頁、`background-worker`、真實 Nginx 設定差異）。
+6. 測試環境未涵蓋的範圍：登入網頁流程（目前無人使用，未來才可能加入）、上傳頁、`background-worker`、真實 Nginx 設定差異（網管管理，無法取得，只能在 P2 後用正式網址驗證）。
 7. **P2 的 Go／No-Go 建議與理由。**
 
 **Commit（在 GeovisioUpdate）：** `docs(upgrade): 記錄隔離測試環境升級演練結果`
