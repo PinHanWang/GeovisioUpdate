@@ -58,15 +58,22 @@ _VEHICLE_THRESHOLDS: dict[str, dict[str, float]] = {
 
 
 class GeoVisioUploadPipeline:
-    def __init__(self, mode: Optional[str] = None, adapter_name: Optional[str] = None) -> None:
+    def __init__(
+        self,
+        mode: Optional[str] = None,
+        adapter_name: Optional[str] = None,
+        dry_run: Optional[bool] = None,
+    ) -> None:
         """
         初始化流程管理
 
         Args:
             mode: 執行模式 ("upload" 或 "backfill"，預設讀取 Settings.PIPELINE_MODE)
             adapter_name: 資料來源轉接器名稱 (預設讀取 Settings.INPUT_ADAPTER)
+            dry_run: 是否啟用 dry-run 預覽模式 (預設讀取 Settings.BACKFILL_DRY_RUN)
         """
         self.pipeline_mode: str = (mode or Settings.PIPELINE_MODE or "upload").lower().strip()
+        self.dry_run: bool = dry_run if dry_run is not None else Settings.BACKFILL_DRY_RUN
         self.adapter: BaseUploadAdapter = get_upload_adapter(adapter_name)
         self._current_subproject_name: str = ""
 
@@ -90,6 +97,17 @@ class GeoVisioUploadPipeline:
             'total_sequences': 0,
             'successful_sequences': 0,
             'failed_sequences': 0
+        }
+        self.backfill_summary: dict[str, int] = {
+            "total_matched": 0,
+            "total_skipped": 0,
+            "total_unchanged": 0,
+            "total_semantics_added": 0,
+            "total_semantics_deleted": 0,
+            "total_annotations_added": 0,
+            "total_annotations_deleted": 0,
+            "total_annotations_updated": 0,
+            "total_heading_patched": 0,
         }
         self.data_results: list[dict] = []
 
@@ -144,7 +162,8 @@ class GeoVisioUploadPipeline:
         self.api_client = GeoVisioAPIClient(
             base_url=Settings.TMS_GEOVISIO_URL,
             session=self.session,
-            auth_config=Settings.get_auth_config()
+            auth_config=Settings.get_auth_config(),
+            dry_run=self.dry_run,
         )
 
         # 3. 建立共用 PostgreSQL 連線池（供 DuplicateChecker 與 ResourceMonitor 共用）
@@ -196,7 +215,8 @@ class GeoVisioUploadPipeline:
             dedup_checker=self.dedup_checker,
             resource_monitor=self.resource_monitor,
             seq_handler=self.seq_handler,
-            failure_tracker=self.failure_tracker
+            failure_tracker=self.failure_tracker,
+            dry_run=self.dry_run,
         )
 
         logger.info("流程管理 - 所有模組初始化完成")
@@ -225,10 +245,17 @@ class GeoVisioUploadPipeline:
             col_sem_ops = desired_col_sem
 
         if col_sem_ops:
-            await self.api_client.update_collection_semantics(
-                collection_id=collection_id,
-                semantics=col_sem_ops,
-            )
+            if not self.dry_run:
+                await self.api_client.update_collection_semantics(
+                    collection_id=collection_id,
+                    semantics=col_sem_ops,
+                )
+            else:
+                logger.info(
+                    "[DRY-RUN] 序列層級 Semantics 預計更新 (%d 筆標籤操作，略過 API 寫入): Collection=%s",
+                    len(col_sem_ops),
+                    collection_id,
+                )
 
     async def process_csv_file(self, csv_path: Path) -> pd.DataFrame:
         """
@@ -363,7 +390,19 @@ class GeoVisioUploadPipeline:
                 records=batch.records,
                 uploaded_pictures=db_state.uploaded_pictures,
                 default_collection_id=collection_id,
+                dry_run=self.dry_run,
             )
+            if isinstance(backfill_res, dict):
+                self.backfill_summary["total_matched"] += backfill_res.get("matched", 0)
+                self.backfill_summary["total_skipped"] += backfill_res.get("skipped", 0)
+                self.backfill_summary["total_unchanged"] += backfill_res.get("unchanged", 0)
+                self.backfill_summary["total_semantics_added"] += backfill_res.get("semantics_added", 0)
+                self.backfill_summary["total_semantics_deleted"] += backfill_res.get("semantics_deleted", 0)
+                self.backfill_summary["total_annotations_added"] += backfill_res.get("annotations_added", 0)
+                self.backfill_summary["total_annotations_deleted"] += backfill_res.get("annotations_deleted", 0)
+                self.backfill_summary["total_annotations_updated"] += backfill_res.get("annotations_updated", 0)
+                self.backfill_summary["total_heading_patched"] += backfill_res.get("heading_patched", 0)
+
             if backfill_res.get("successful", 0) > 0:
                 return collection_id or "backfilled"
             return None
@@ -591,6 +630,16 @@ class GeoVisioUploadPipeline:
         self.stats['start_time'] = time.time()
 
         try:
+            if self.dry_run:
+                from urllib.parse import urlparse
+                parsed_db = urlparse(Settings.DATABASE_URL) if Settings.DATABASE_URL else None
+                db_target = f"{parsed_db.hostname}:{parsed_db.port or 5432}" if parsed_db and parsed_db.hostname else "未設定"
+                logger.info(
+                    "[DRY-RUN] 不會對 API 寫入任何資料 (目標 API: %s, 資料庫: %s)",
+                    Settings.TMS_GEOVISIO_URL,
+                    db_target,
+                )
+
             self.validate_env()
             await self.initialize_modules()
 

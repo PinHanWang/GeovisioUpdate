@@ -46,7 +46,7 @@ class GeoVisioAPIClient:
         session: 外部傳入的 aiohttp.ClientSession 實例
     """
     
-    def __init__(self, base_url: str, session: aiohttp.ClientSession, auth_config: Optional[Dict] = None):
+    def __init__(self, base_url: str, session: aiohttp.ClientSession, auth_config: Optional[Dict] = None, dry_run: Optional[bool] = None):
         """
         初始化 API 客戶端
         
@@ -58,6 +58,7 @@ class GeoVisioAPIClient:
         self.base_url = base_url.rstrip('/')
         self.session = session
         self.auth_config = auth_config
+        self.dry_run: bool = dry_run if dry_run is not None else Settings.BACKFILL_DRY_RUN
         
         # OAuth token 狀態
         self._access_token: Optional[str] = None
@@ -103,6 +104,10 @@ class GeoVisioAPIClient:
         """
         統一請求處理封裝（帶 OAuth 認證）
         """
+        if self.dry_run and method.upper() in ("POST", "PATCH", "PUT", "DELETE"):
+            logger.debug("[DRY-RUN] API 客戶端最底層已攔截寫入請求: %s %s", method, path)
+            return {}
+
         url = f"{self.base_url}{path}"
         # 合併全域 headers
         kwargs['headers'] = {**self.headers, **kwargs.get('headers', {})}

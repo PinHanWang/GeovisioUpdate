@@ -218,7 +218,8 @@ class ImageUploader:
         dedup_checker=None,
         resource_monitor=None,
         seq_handler=None,
-        failure_tracker=None
+        failure_tracker=None,
+        dry_run: Optional[bool] = None,
     ):
         """
         初始化上傳管理器
@@ -255,6 +256,7 @@ class ImageUploader:
         self.enable_heading_calculation = Settings.ENABLE_HEADING_CALCULATION
         self.overwrite_existing_semantics = Settings.OVERWRITE_EXISTING_SEMANTICS
         self.overwrite_existing_annotations = Settings.OVERWRITE_EXISTING_ANNOTATIONS
+        self.dry_run: bool = dry_run if dry_run is not None else Settings.BACKFILL_DRY_RUN
         
         # 重試設定
         self.retry_attempts = Settings.RETRY_ATTEMPTS
@@ -303,23 +305,26 @@ class ImageUploader:
         img_height: int,
         include_heading_patch: bool = False,
         existing_db_record: Optional[PictureDBRecord] = None,
-    ) -> bool:
+        dry_run: Optional[bool] = None,
+    ) -> Dict[str, Any]:
         """
         將標準記錄中的照片層級 Semantics、車頭方位角 (Backfill 時) 與物件 Annotations
-        寫入或智慧覆蓋更新 (Upsert) 至 GeoVisio API
-
-        Args:
-            collection_id: Collection UUID
-            picture_id: Picture UUID
-            record: 標準化影像記錄
-            img_width: 影像像素寬度
-            img_height: 影像像素高度
-            include_heading_patch: 是否在 PATCH /items/{id} 時一併檢查並更新 `heading`
-            existing_db_record: 從 PostgreSQL 查出的既有狀態 (若提供則自動比對舊值，送出 delete 舊值 + add 新值)
+        寫入或智慧覆蓋更新 (Upsert) 至 GeoVisio API。
+        dry_run 模式下僅比對與計算差異統計，不送出任何 PATCH/POST/DELETE。
         """
         if not collection_id or not picture_id:
-            return False
+            return {
+                "ok": False,
+                "semantics_added": 0,
+                "semantics_deleted": 0,
+                "annotations_added": 0,
+                "annotations_deleted": 0,
+                "annotations_updated": 0,
+                "heading_patched": 0,
+                "unchanged": False,
+            }
 
+        is_dry = self.dry_run if dry_run is None else dry_run
         ok = True
 
         # =========================================================
@@ -336,7 +341,11 @@ class ImageUploader:
             else:
                 semantics_payload = desired_sem
 
+        sem_added = sum(1 for item in (semantics_payload or []) if item.get("action") == "add")
+        sem_deleted = sum(1 for item in (semantics_payload or []) if item.get("action") == "delete")
+
         heading_val: Optional[int] = None
+        heading_patched = 0
         if include_heading_patch and self.enable_heading_calculation:
             desired_heading = record.normalized_heading
             if desired_heading is not None:
@@ -346,25 +355,31 @@ class ImageUploader:
                     or existing_db_record.existing_heading != desired_heading
                 ):
                     heading_val = desired_heading
+                    heading_patched = 1
 
         if semantics_payload or heading_val is not None:
-            patched = await self.api_client.update_item_metadata(
-                collection_id=collection_id,
-                item_id=picture_id,
-                semantics=semantics_payload if semantics_payload else None,
-                heading=heading_val,
-            )
-            if not patched:
-                logger.warning(
-                    "影像屬性 - 寫入/更新 Picture Semantics/Heading 失敗: KeyName=%s, PicID=%s",
-                    record.keyname,
-                    picture_id,
+            if not is_dry:
+                patched = await self.api_client.update_item_metadata(
+                    collection_id=collection_id,
+                    item_id=picture_id,
+                    semantics=semantics_payload if semantics_payload else None,
+                    heading=heading_val,
                 )
-                ok = False
+                if not patched:
+                    logger.warning(
+                        "影像屬性 - 寫入/更新 Picture Semantics/Heading 失敗: KeyName=%s, PicID=%s",
+                        record.keyname,
+                        picture_id,
+                    )
+                    ok = False
 
         # =========================================================
         # 2. 局部物件標註 (Annotations: BBox / Polygon) 新增與覆蓋更新
         # =========================================================
+        ann_added = 0
+        ann_deleted = 0
+        ann_updated = 0
+
         if self.enable_annotations_upload:
             ann_payloads = (
                 record.build_annotation_payloads(
@@ -394,23 +409,59 @@ class ImageUploader:
                     if skey is not None and skey in existing_by_shape:
                         old_ann = existing_by_shape[skey]
                         matched_old_ids.add(old_ann.annotation_id)
-                        # 相同外框座標：比對標籤差異，若有變更則以 PATCH /annotations/{aid} 進行 delete 舊標籤 + add 新標籤
+                        # 相同外框座標：比對標籤差異
                         ann_diff = (
                             compute_semantics_upsert_diff(old_ann.semantics, ann["semantics"])
                             if self.overwrite_existing_semantics
                             else ann["semantics"]
                         )
                         if ann_diff:
-                            updated = await self.api_client.patch_item_annotation(
-                                collection_id=collection_id,
-                                item_id=picture_id,
-                                annotation_id=old_ann.annotation_id,
-                                semantics=ann_diff,
-                            )
-                            if not updated:
-                                ok = False
+                            ann_updated += 1
+                            if not is_dry:
+                                updated = await self.api_client.patch_item_annotation(
+                                    collection_id=collection_id,
+                                    item_id=picture_id,
+                                    annotation_id=old_ann.annotation_id,
+                                    semantics=ann_diff,
+                                )
+                                if not updated:
+                                    ok = False
                     else:
                         # 全新外框座標：呼叫 POST /annotations
+                        ann_added += 1
+                        if not is_dry:
+                            created = await self.api_client.create_item_annotation(
+                                collection_id=collection_id,
+                                item_id=picture_id,
+                                shape=ann["shape"],
+                                semantics=ann["semantics"],
+                            )
+                            if created is None:
+                                ok = False
+
+                # 若啟用 overwrite_existing_annotations，將不再出現在新辨識結果中的舊外框清除
+                if self.overwrite_existing_annotations:
+                    for old_ann in existing_anns:
+                        if old_ann.annotation_id not in matched_old_ids and old_ann.semantics:
+                            ann_deleted += 1
+                            if not is_dry:
+                                delete_ops = [
+                                    {"key": k, "value": v, "action": "delete"}
+                                    for k, v in old_ann.semantics
+                                ]
+                                deleted = await self.api_client.patch_item_annotation(
+                                    collection_id=collection_id,
+                                    item_id=picture_id,
+                                    annotation_id=old_ann.annotation_id,
+                                    semantics=delete_ops,
+                                )
+                                if not deleted:
+                                    ok = False
+            else:
+                # 資料庫中尚無任何舊標註，直接為所有新標註呼叫 POST /annotations
+                for ann in ann_payloads:
+                    ann_added += 1
+                    if not is_dry:
                         created = await self.api_client.create_item_annotation(
                             collection_id=collection_id,
                             item_id=picture_id,
@@ -418,43 +469,33 @@ class ImageUploader:
                             semantics=ann["semantics"],
                         )
                         if created is None:
+                            logger.warning(
+                                "影像屬性 - 寫入 Annotation 失敗: KeyName=%s, PicID=%s, Shape=%s",
+                                record.keyname,
+                                picture_id,
+                                ann["shape"],
+                            )
                             ok = False
 
-                # 若啟用 overwrite_existing_annotations，將不再出現在新辨識結果中的舊外框清除
-                if self.overwrite_existing_annotations:
-                    for old_ann in existing_anns:
-                        if old_ann.annotation_id not in matched_old_ids and old_ann.semantics:
-                            delete_ops = [
-                                {"key": k, "value": v, "action": "delete"}
-                                for k, v in old_ann.semantics
-                            ]
-                            deleted = await self.api_client.patch_item_annotation(
-                                collection_id=collection_id,
-                                item_id=picture_id,
-                                annotation_id=old_ann.annotation_id,
-                                semantics=delete_ops,
-                            )
-                            if not deleted:
-                                ok = False
-            else:
-                # 資料庫中尚無任何舊標註，直接為所有新標註呼叫 POST /annotations
-                for ann in ann_payloads:
-                    created = await self.api_client.create_item_annotation(
-                        collection_id=collection_id,
-                        item_id=picture_id,
-                        shape=ann["shape"],
-                        semantics=ann["semantics"],
-                    )
-                    if created is None:
-                        logger.warning(
-                            "影像屬性 - 寫入 Annotation 失敗: KeyName=%s, PicID=%s, Shape=%s",
-                            record.keyname,
-                            picture_id,
-                            ann["shape"],
-                        )
-                        ok = False
+        is_unchanged = (
+            sem_added == 0
+            and sem_deleted == 0
+            and heading_patched == 0
+            and ann_added == 0
+            and ann_deleted == 0
+            and ann_updated == 0
+        )
 
-        return ok
+        return {
+            "ok": ok,
+            "semantics_added": sem_added,
+            "semantics_deleted": sem_deleted,
+            "annotations_added": ann_added,
+            "annotations_deleted": ann_deleted,
+            "annotations_updated": ann_updated,
+            "heading_patched": heading_patched,
+            "unchanged": is_unchanged,
+        }
 
     async def _upload_single_image_impl(
         self,
@@ -797,21 +838,30 @@ class ImageUploader:
         records: List[StandardImageRecord],
         uploaded_pictures: Dict[str, PictureDBRecord],
         default_collection_id: Optional[str] = None,
+        dry_run: Optional[bool] = None,
     ) -> Dict[str, int]:
         """
         針對已上傳至 GeoVisio 的既有照片，批次新增或智慧覆蓋更新 (Smart Upsert)
-        車頭方位角 (`heading`)、照片層級 `semantics` (`speed`, `ai_percentage` 等) 與物件標註 `annotations`
-
-        Args:
-            records: 標準化影像記錄清單
-            uploaded_pictures: 從 PostgreSQL 查出的 `{keyname: PictureDBRecord}` 映射（含既有 semantics 與 annotations）
-            default_collection_id: 預設 Collection ID
-
-        Returns:
-            統計結果 `{"successful": int, "failed": int, "skipped": int, "total": int}`
+        車頭方位角 (`heading`)、照片層級 `semantics` (`speed`, `ai_percentage` 等) 與物件標註 `annotations`。
+        若啟用 dry_run，則不發送任何 PATCH/POST/DELETE 修改請求，僅輸出預計變更統計。
         """
+        is_dry = self.dry_run if dry_run is None else dry_run
+
         if not records:
-            return {"successful": 0, "failed": 0, "skipped": 0, "total": 0}
+            return {
+                "successful": 0,
+                "failed": 0,
+                "skipped": 0,
+                "total": 0,
+                "matched": 0,
+                "semantics_added": 0,
+                "semantics_deleted": 0,
+                "annotations_added": 0,
+                "annotations_deleted": 0,
+                "annotations_updated": 0,
+                "heading_patched": 0,
+                "unchanged": 0,
+            }
 
         matched_pairs: List[tuple[StandardImageRecord, PictureDBRecord]] = []
         skipped_count = 0
@@ -829,6 +879,14 @@ class ImageUploader:
                 "failed": 0,
                 "skipped": skipped_count,
                 "total": len(records),
+                "matched": 0,
+                "semantics_added": 0,
+                "semantics_deleted": 0,
+                "annotations_added": 0,
+                "annotations_deleted": 0,
+                "annotations_updated": 0,
+                "heading_patched": 0,
+                "unchanged": 0,
             }
 
         sequence_size = len(matched_pairs)
@@ -838,7 +896,7 @@ class ImageUploader:
             batch_config = {"batch_size": 50, "batch_delay": 5, "max_concurrent": 5}
 
         batch_size = batch_config["batch_size"]
-        batch_delay = batch_config["batch_delay"]
+        batch_delay = 0 if is_dry else batch_config["batch_delay"]
         semaphore = asyncio.Semaphore(max(batch_config["max_concurrent"], 5))
 
         batches = [
@@ -848,8 +906,15 @@ class ImageUploader:
 
         total_successful = 0
         total_failed = 0
+        total_semantics_added = 0
+        total_semantics_deleted = 0
+        total_annotations_added = 0
+        total_annotations_deleted = 0
+        total_annotations_updated = 0
+        total_heading_patched = 0
+        total_unchanged = 0
 
-        async def _backfill_one(rec: StandardImageRecord, db_pic: PictureDBRecord) -> bool:
+        async def _backfill_one(rec: StandardImageRecord, db_pic: PictureDBRecord) -> Dict[str, Any]:
             async with semaphore:
                 cid = db_pic.collection_id or default_collection_id
                 return await self._apply_post_upload_attributes(
@@ -860,29 +925,82 @@ class ImageUploader:
                     img_height=db_pic.height,
                     include_heading_patch=True,
                     existing_db_record=db_pic,
+                    dry_run=is_dry,
                 )
 
         for batch_num, batch_items in enumerate(batches, 1):
             tasks = [_backfill_one(rec, db_pic) for rec, db_pic in batch_items]
             results = await asyncio.gather(*tasks, return_exceptions=True)
 
-            batch_ok = sum(1 for r in results if r is True)
-            total_successful += batch_ok
-            total_failed += len(results) - batch_ok
+            for r in results:
+                if isinstance(r, dict):
+                    if r.get("ok", False):
+                        total_successful += 1
+                    else:
+                        total_failed += 1
+                    total_semantics_added += r.get("semantics_added", 0)
+                    total_semantics_deleted += r.get("semantics_deleted", 0)
+                    total_annotations_added += r.get("annotations_added", 0)
+                    total_annotations_deleted += r.get("annotations_deleted", 0)
+                    total_annotations_updated += r.get("annotations_updated", 0)
+                    total_heading_patched += r.get("heading_patched", 0)
+                    if r.get("unchanged", False):
+                        total_unchanged += 1
+                elif r is True:
+                    total_successful += 1
+                else:
+                    total_failed += 1
+
             tasks.clear()
 
-            if batch_num < len(batches):
+            if batch_num < len(batches) and batch_delay > 0:
                 await self._sleep_between_batches(batch_delay)
 
-        logger.info(
-            "屬性回填 - 序列回填/更新完成: 成功=%d, 失敗=%d, 未上傳略過=%d",
-            total_successful,
-            total_failed,
-            skipped_count,
-        )
+        if is_dry:
+            logger.info(
+                "[DRY-RUN] 序列回填預覽完成: 比對=%d, 略過=%d, 無需變更=%d | "
+                "預計變更: Semantics 新增=%d, 刪除=%d | "
+                "Annotations 新增=%d, 刪除=%d (更新=%d) | "
+                "PATCH Heading=%d 張",
+                len(matched_pairs),
+                skipped_count,
+                total_unchanged,
+                total_semantics_added,
+                total_semantics_deleted,
+                total_annotations_added,
+                total_annotations_deleted,
+                total_annotations_updated,
+                total_heading_patched,
+            )
+        else:
+            logger.info(
+                "屬性回填 - 序列回填/更新完成: 成功=%d, 失敗=%d, 未上傳略過=%d, 無需變更=%d | "
+                "變更統計: Semantics 新增=%d, 刪除=%d | "
+                "Annotations 新增=%d, 刪除=%d (更新=%d) | "
+                "PATCH Heading=%d 張",
+                total_successful,
+                total_failed,
+                skipped_count,
+                total_unchanged,
+                total_semantics_added,
+                total_semantics_deleted,
+                total_annotations_added,
+                total_annotations_deleted,
+                total_annotations_updated,
+                total_heading_patched,
+            )
+
         return {
             "successful": total_successful,
             "failed": total_failed,
             "skipped": skipped_count,
             "total": len(records),
+            "matched": len(matched_pairs),
+            "semantics_added": total_semantics_added,
+            "semantics_deleted": total_semantics_deleted,
+            "annotations_added": total_annotations_added,
+            "annotations_deleted": total_annotations_deleted,
+            "annotations_updated": total_annotations_updated,
+            "heading_patched": total_heading_patched,
+            "unchanged": total_unchanged,
         }

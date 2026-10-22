@@ -130,6 +130,7 @@ enable_annotations_upload = true      # 自動寫入物件辨識外框與標註 
 enable_heading_calculation = true     # 自動由前後 GPS 座標計算車頭方位角 (heading / GPSImgDirection)
 overwrite_existing_semantics = true   # 更新既有照片/序列時，若同 key 已有不同舊值，自動先 delete 舊值再 add 新值
 overwrite_existing_annotations = true # 更新既有照片時，若舊外框座標已不在新辨識結果中，自動清除舊外框並更新同座標外框標籤
+backfill_dry_run = false              # 回填模式 dry-run 預覽（不對 API 送出任何 PATCH/POST/DELETE 寫入）
 
 # ============================================================
 # Docker 容器監控（選用）
