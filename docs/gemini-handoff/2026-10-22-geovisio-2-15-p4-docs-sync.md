@@ -39,6 +39,8 @@
 
 1. `docs/architecture_overview.md`：
    - 加入 `models/`、`adapters/`、回填引擎、UploadSet 流程，更新流程圖。
+   - 計畫書與本文件提到的「`background-worker` 5 replicas」與正式機現況不符（實際沒有 worker 在跑，圖片由 `api-gunicorn` 單執行緒處理），文件要改成實際狀況。
+   - `MaasPanoramax/docker-compose.yml` 檔頭註解的 port 說明（寫 gunicorn 5001、前端 3000）與實際 `ports:` 不符（實際 gunicorn `3000:5000`、website `5001:3000`），只記錄在報告，**不要改 compose 檔**。
    - 第 6 節「潛在問題」逐項標註：已修／已確認不存在／仍存在（依 P1 與 P3 的結果）。
    - 第 7 節 Git 狀態更新為實際情況。
 2. `docs/panoramax_capabilities.md`：

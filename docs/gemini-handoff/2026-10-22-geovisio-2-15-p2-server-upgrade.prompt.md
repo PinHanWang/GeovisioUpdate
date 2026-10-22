@@ -12,8 +12,8 @@
 3. **Task 3 結束時有一個 🚦 Gate。** 備份驗證完成後，你必須停下來，把驗證結果給我，等我明確回覆「可以升級」才能進 Task 4。**沒有這個回覆，絕不能執行 `migrations`。**
 4. Task 2 如果發現文件沒預料到的 breaking change（特別是 `FLASK_SECRET_KEY`／token 機制、不可逆的 migration、直連表被改名），停下來回報，不要繼續。
 5. Task 3.3 鎖定舊映像時，**必須用運行中容器實際的 image ID 來 tag**，不要假設 `latest` 就是 2.9.0。
-6. Task 4 只停 `api`、`api-gunicorn`、`background-worker`。**不要停資料庫、前端、`auth`。** 遷移失敗時不要重試、不要手動改資料庫，直接進 Task 6 回滾並回報。
-7. 不要升級前端映像檔，不要動 Keycloak，不要動外層 Nginx，不要刪除 `pic_data` 或備份檔，不要把 token、密碼寫進 commit 或文件。
+6. **`background-worker` 在正式機上目前沒有在跑**（原因不明），升級後維持不啟動。Task 4 只停、只啟 `api`、`api-gunicorn`。**絕不能執行不帶服務名稱的 `docker compose up -d`**，所有指令都要寫明服務名稱並加 `--no-build --no-deps`。不要停資料庫、前端、`auth`。 遷移失敗時不要重試、不要手動改資料庫，直接進 Task 6 回滾並回報。
+7. 61.1 上還有 road-inspection、label-studio、incident 等其他專案，**只能操作 `geovisio_dev`**，禁止 `docker system prune`／`image prune`／`compose down`。`FLASK_SECRET_KEY` 升級期間絕不能更換，compose 內的明文機密不要貼出或寫進報告。不要升級前端映像檔，不要動 Keycloak，不要動外層 Nginx，不要刪除 `pic_data` 或備份檔，不要把 token、密碼寫進 commit 或文件。
 8. 沒有瀏覽器工具的話，Task 5 中需要目視確認的項目要在報告裡明確列出，請我複查，不要自己假設正常。
 9. 兩個 repo 都在分支 `upgrade/geovisio-2.15`（MaasPanoramax 要自己從 `master` 開同名分支）。commit 前讀 `~/.gitmessage`，用文件指定的 commit message。**絕不 push、絕不 merge 到 `main`（GeovisioUpdate），也絕不 push、絕不 merge 到 `master`（MaasPanoramax 的預設分支叫 `master`）。**
 10. 前端原始碼版本是 3.1.7、image tag 卻是 3.7.1，P0 推測是誤植但沒有證據。Task 3.0 要確認實際版本；Task 5 前端驗證要多測幾項，因為前端比預期舊。
