@@ -266,9 +266,12 @@ class TmsLegacyCsvAdapter(BaseUploadAdapter):
 
 def get_upload_adapter(adapter_name: Optional[str] = None) -> BaseUploadAdapter:
     """
-    依名稱取得對應的資料來源轉接器（預設為 `tms_csv`）
+    依名稱取得對應的資料來源轉接器（支援 `tms_csv` 與 `standard`）
     """
     name = (adapter_name or getattr(Settings, "INPUT_ADAPTER", "tms_csv")).lower().strip()
     if name in ("tms_csv", "tms", "csv", "default"):
         return TmsLegacyCsvAdapter()
+    if name in ("standard", "standard_json", "jsonl", "json"):
+        from src.adapters.standard_adapter import StandardSchemaAdapter
+        return StandardSchemaAdapter()
     raise ValueError(f"不支援的資料來源轉接器類型: {name}")

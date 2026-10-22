@@ -138,3 +138,15 @@ overwrite_existing_annotations = true # 更新既有照片時，若舊外框座�
 container_name = "geovisio_dev-api-1"
 monitor_interval = 300        # 監控頻率（秒）
 monitor_mem_threshold_mb = 3072  # 記憶體告警門檻（3GB）
+
+
+# ============================================================
+# 標準資料轉接器 (StandardSchemaAdapter) 設定
+# ============================================================
+[adapter.standard]
+default_time_threshold = 300.0        # 自動分組時間閾值（秒）
+default_distance_threshold = 100.0   # 自動分組距離閾值（公尺）
+default_project_name = "StandardUpload"
+auto_heading = true                  # 缺 heading 時是否依前後 GPS 自動計算
+timezone = "Asia/Taipei"             # 日期分組與標題所用時區
+# fallback_image_size = [1920, 1080] # 缺圖檔/DB寬高時的回退尺寸（未設定時不回退且略過 bbox_norm）
