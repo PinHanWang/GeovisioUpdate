@@ -1,0 +1,545 @@
+{
+  "car_utf8": [
+    {
+      "date": "2025-05-19",
+      "batches": [
+        {
+          "sequence_id": "0",
+          "title": "GoldenCarProj Date: 2025-05-19; Sequence ID: 0",
+          "collection_date": "2025-05-19",
+          "project_name": "GoldenCarProj",
+          "subproject_name": "golden_car_utf8",
+          "vehicle_type": "CAR",
+          "collection_semantics": [
+            {
+              "key": "project",
+              "value": "GoldenCarProj",
+              "action": "add"
+            },
+            {
+              "key": "subproject",
+              "value": "golden_car_utf8",
+              "action": "add"
+            },
+            {
+              "key": "transport",
+              "value": "car",
+              "action": "add"
+            },
+            {
+              "key": "capture_date",
+              "value": "2025-05-19",
+              "action": "add"
+            },
+            {
+              "key": "sequence_id",
+              "value": "0",
+              "action": "add"
+            }
+          ],
+          "records": [
+            {
+              "keyname": "20250519083000000_CAR01",
+              "seq": 1,
+              "gps_x": 121.5,
+              "gps_y": 25.04,
+              "gps_time": "2025-05-19T08:30:00.000",
+              "heading": 42.2,
+              "normalized_heading": 42,
+              "speed": null,
+              "img_url": null,
+              "ai_percentage": 90.5,
+              "is_blurred": true,
+              "picture_semantics": [
+                {
+                  "key": "keyname",
+                  "value": "20250519083000000_CAR01",
+                  "action": "add"
+                },
+                {
+                  "key": "ai_percentage",
+                  "value": "90.5",
+                  "action": "add"
+                }
+              ],
+              "annotation_payloads": [
+                {
+                  "shape": [
+                    0,
+                    0,
+                    480,
+                    432
+                  ],
+                  "semantics": [
+                    {
+                      "key": "detection_label",
+                      "value": "標線人行道",
+                      "action": "add"
+                    }
+                  ]
+                },
+                {
+                  "shape": [
+                    864,
+                    540,
+                    1056,
+                    756
+                  ],
+                  "semantics": [
+                    {
+                      "key": "detection_label",
+                      "value": "行人穿越道",
+                      "action": "add"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "keyname": "20250519083005000_CAR02",
+              "seq": 2,
+              "gps_x": 121.5005,
+              "gps_y": 25.0405,
+              "gps_time": "2025-05-19T08:30:05.000",
+              "heading": 42.2,
+              "normalized_heading": 42,
+              "speed": null,
+              "img_url": null,
+              "ai_percentage": 85.0,
+              "is_blurred": true,
+              "picture_semantics": [
+                {
+                  "key": "keyname",
+                  "value": "20250519083005000_CAR02",
+                  "action": "add"
+                },
+                {
+                  "key": "ai_percentage",
+                  "value": "85",
+                  "action": "add"
+                }
+              ],
+              "annotation_payloads": [
+                {
+                  "shape": [
+                    0,
+                    54,
+                    768,
+                    594
+                  ],
+                  "semantics": [
+                    {
+                      "key": "detection_label",
+                      "value": "車道線",
+                      "action": "add"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "sequence_id": "1",
+          "title": "GoldenCarProj Date: 2025-05-19; Sequence ID: 1",
+          "collection_date": "2025-05-19",
+          "project_name": "GoldenCarProj",
+          "subproject_name": "golden_car_utf8",
+          "vehicle_type": "CAR",
+          "collection_semantics": [
+            {
+              "key": "project",
+              "value": "GoldenCarProj",
+              "action": "add"
+            },
+            {
+              "key": "subproject",
+              "value": "golden_car_utf8",
+              "action": "add"
+            },
+            {
+              "key": "transport",
+              "value": "car",
+              "action": "add"
+            },
+            {
+              "key": "capture_date",
+              "value": "2025-05-19",
+              "action": "add"
+            },
+            {
+              "key": "sequence_id",
+              "value": "1",
+              "action": "add"
+            }
+          ],
+          "records": [
+            {
+              "keyname": "20250519084500000_CAR03",
+              "seq": 1,
+              "gps_x": 121.505,
+              "gps_y": 25.045,
+              "gps_time": "2025-05-19T08:45:00.000",
+              "heading": null,
+              "normalized_heading": null,
+              "speed": null,
+              "img_url": null,
+              "ai_percentage": 75.2,
+              "is_blurred": true,
+              "picture_semantics": [
+                {
+                  "key": "keyname",
+                  "value": "20250519084500000_CAR03",
+                  "action": "add"
+                },
+                {
+                  "key": "ai_percentage",
+                  "value": "75.2",
+                  "action": "add"
+                }
+              ],
+              "annotation_payloads": [
+                {
+                  "shape": [
+                    384,
+                    324,
+                    768,
+                    540
+                  ],
+                  "semantics": [
+                    {
+                      "key": "detection_label",
+                      "value": "停止線",
+                      "action": "add"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "date": "2025-05-20",
+      "batches": [
+        {
+          "sequence_id": "2",
+          "title": "GoldenCarProj Date: 2025-05-20; Sequence ID: 2",
+          "collection_date": "2025-05-20",
+          "project_name": "GoldenCarProj",
+          "subproject_name": "golden_car_utf8",
+          "vehicle_type": "CAR",
+          "collection_semantics": [
+            {
+              "key": "project",
+              "value": "GoldenCarProj",
+              "action": "add"
+            },
+            {
+              "key": "subproject",
+              "value": "golden_car_utf8",
+              "action": "add"
+            },
+            {
+              "key": "transport",
+              "value": "car",
+              "action": "add"
+            },
+            {
+              "key": "capture_date",
+              "value": "2025-05-20",
+              "action": "add"
+            },
+            {
+              "key": "sequence_id",
+              "value": "2",
+              "action": "add"
+            }
+          ],
+          "records": [
+            {
+              "keyname": "20250520090000000_CAR04",
+              "seq": 1,
+              "gps_x": 121.51,
+              "gps_y": 25.05,
+              "gps_time": "2025-05-20T09:00:00.000",
+              "heading": null,
+              "normalized_heading": null,
+              "speed": null,
+              "img_url": null,
+              "ai_percentage": 88.0,
+              "is_blurred": true,
+              "picture_semantics": [
+                {
+                  "key": "keyname",
+                  "value": "20250520090000000_CAR04",
+                  "action": "add"
+                },
+                {
+                  "key": "ai_percentage",
+                  "value": "88",
+                  "action": "add"
+                }
+              ],
+              "annotation_payloads": [
+                {
+                  "shape": [
+                    576,
+                    432,
+                    960,
+                    648
+                  ],
+                  "semantics": [
+                    {
+                      "key": "detection_label",
+                      "value": "路面障礙",
+                      "action": "add"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "moto_cp950": [
+    {
+      "date": "2025-05-19",
+      "batches": [
+        {
+          "sequence_id": "0",
+          "title": "GoldenMotoProj Date: 2025-05-19; Sequence ID: 0",
+          "collection_date": "2025-05-19",
+          "project_name": "GoldenMotoProj",
+          "subproject_name": "golden_moto_cp950",
+          "vehicle_type": "MOTORCYCLE",
+          "collection_semantics": [
+            {
+              "key": "project",
+              "value": "GoldenMotoProj",
+              "action": "add"
+            },
+            {
+              "key": "subproject",
+              "value": "golden_moto_cp950",
+              "action": "add"
+            },
+            {
+              "key": "transport",
+              "value": "motorcycle",
+              "action": "add"
+            },
+            {
+              "key": "capture_date",
+              "value": "2025-05-19",
+              "action": "add"
+            },
+            {
+              "key": "sequence_id",
+              "value": "0",
+              "action": "add"
+            }
+          ],
+          "records": [
+            {
+              "keyname": "20250519100000000_MOTO01",
+              "seq": 1,
+              "gps_x": 121.52,
+              "gps_y": 25.06,
+              "gps_time": "2025-05-19T10:00:00.000",
+              "heading": 0.0,
+              "normalized_heading": 0,
+              "speed": 45.5,
+              "img_url": "http://example.com/moto1.jpg",
+              "ai_percentage": 88.5,
+              "is_blurred": true,
+              "picture_semantics": [
+                {
+                  "key": "keyname",
+                  "value": "20250519100000000_MOTO01",
+                  "action": "add"
+                },
+                {
+                  "key": "speed",
+                  "value": "45.5",
+                  "action": "add"
+                },
+                {
+                  "key": "ai_percentage",
+                  "value": "88.5",
+                  "action": "add"
+                }
+              ],
+              "annotation_payloads": [
+                {
+                  "shape": [
+                    192,
+                    216,
+                    384,
+                    324
+                  ],
+                  "semantics": [
+                    {
+                      "key": "detection_label",
+                      "value": "機車停等區",
+                      "action": "add"
+                    }
+                  ]
+                },
+                {
+                  "shape": [
+                    480,
+                    378,
+                    864,
+                    594
+                  ],
+                  "semantics": [
+                    {
+                      "key": "detection_label",
+                      "value": "黃網線",
+                      "action": "add"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "keyname": "20250519100004000_MOTO02",
+              "seq": 2,
+              "gps_x": 121.52,
+              "gps_y": 25.0601,
+              "gps_time": "2025-05-19T10:00:04.000",
+              "heading": 0.0,
+              "normalized_heading": 0,
+              "speed": 42.0,
+              "img_url": "http://example.com/moto2.jpg",
+              "ai_percentage": 92.0,
+              "is_blurred": true,
+              "picture_semantics": [
+                {
+                  "key": "keyname",
+                  "value": "20250519100004000_MOTO02",
+                  "action": "add"
+                },
+                {
+                  "key": "speed",
+                  "value": "42",
+                  "action": "add"
+                },
+                {
+                  "key": "ai_percentage",
+                  "value": "92",
+                  "action": "add"
+                }
+              ],
+              "annotation_payloads": [
+                {
+                  "shape": [
+                    768,
+                    378,
+                    1152,
+                    702
+                  ],
+                  "semantics": [
+                    {
+                      "key": "detection_label",
+                      "value": "機車格",
+                      "action": "add"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "sequence_id": "1",
+          "title": "GoldenMotoProj Date: 2025-05-19; Sequence ID: 1",
+          "collection_date": "2025-05-19",
+          "project_name": "GoldenMotoProj",
+          "subproject_name": "golden_moto_cp950",
+          "vehicle_type": "MOTORCYCLE",
+          "collection_semantics": [
+            {
+              "key": "project",
+              "value": "GoldenMotoProj",
+              "action": "add"
+            },
+            {
+              "key": "subproject",
+              "value": "golden_moto_cp950",
+              "action": "add"
+            },
+            {
+              "key": "transport",
+              "value": "motorcycle",
+              "action": "add"
+            },
+            {
+              "key": "capture_date",
+              "value": "2025-05-19",
+              "action": "add"
+            },
+            {
+              "key": "sequence_id",
+              "value": "1",
+              "action": "add"
+            }
+          ],
+          "records": [
+            {
+              "keyname": "20250519100009000_MOTO03",
+              "seq": 1,
+              "gps_x": 121.52,
+              "gps_y": 25.0604,
+              "gps_time": "2025-05-19T10:00:09.000",
+              "heading": null,
+              "normalized_heading": null,
+              "speed": 38.0,
+              "img_url": "http://example.com/moto3.jpg",
+              "ai_percentage": 75.0,
+              "is_blurred": true,
+              "picture_semantics": [
+                {
+                  "key": "keyname",
+                  "value": "20250519100009000_MOTO03",
+                  "action": "add"
+                },
+                {
+                  "key": "speed",
+                  "value": "38",
+                  "action": "add"
+                },
+                {
+                  "key": "ai_percentage",
+                  "value": "75",
+                  "action": "add"
+                }
+              ],
+              "annotation_payloads": [
+                {
+                  "shape": [
+                    1056,
+                    540,
+                    1248,
+                    756
+                  ],
+                  "semantics": [
+                    {
+                      "key": "detection_label",
+                      "value": "紅線",
+                      "action": "add"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
