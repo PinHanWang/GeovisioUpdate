@@ -215,3 +215,29 @@
    - 管線標準化：`upload_pipeline.py` 改由 `adapter.build_date_sequence_batches`（或 `load_batches`）取得 `[(date, [SequenceBatch])]`，徹底剔除 `GPSTime`、`Date`、`group_id`。
 3. **G 類（通用但帶交工色彩，保留語意，不改名不刪欄位）**：
    - `speed`、`ai_percentage`、`gps_x`、`gps_y`、`gps_time`、`PROJECT_NAME`、`vehicle_type`。本輪重構維持既有命名與屬性，新 Adapter（`StandardSchemaAdapter`）負責將 `lon`/`lat`/`capture_time` 對應映射。
+
+
+---
+
+## 五、實際處置與驗證結果 (Task 8 補充)
+
+截至 2026-10-22，全案 8 個 Task 已全數落地完成，驗證結果如下：
+
+1. **黃金測試原樣通過 (Task 2 / Task 3 / Task 4)**：
+   - 建立 `tests/test_golden_tms_pipeline_input.py` 固定現行輸出（含 CAR/MOTORCYCLE、CP950/UTF-8、跨日、多框聚合、缺失選填欄位）。
+   - 在 Task 3 管線改用 Adapter 標準介面與 Task 4 移轉交工欄位至 `TmsLegacyCsvAdapter` 後，黃金測試原樣 100% 逐筆比對完全相同，保證了交工案舊輸出的絕對不變。
+2. **管線徹底解耦 (Task 3)**：
+   - `upload_pipeline.py` 改由 `adapter.load_batches(...)` 作為唯一資料載入合約，直接取得 `[(date, [SequenceBatch])]`。
+   - 執行 `grep -n "GPSTime\|group_id\|GPS_X\|from_dataframe" src/upload_pipeline.py` 結果為 **0 筆**。
+   - 移除了管線頂部的 `_VEHICLE_THRESHOLDS` 常數與 `gps_preprocessor` 引入。
+3. **模型層純粹化 (Task 4)**：
+   - `models/schema.py` 移除所有交工 CSV 欄位名稱（`KeyName, GPSTime, GPS_X, GPS_Y, AIpercentage, xc/yc/w/h/label`）。
+   - `from_row` 與 `from_dataframe` 保留為 Deprecated 薄轉發包裝，實質邏輯與標題生成全部集中在 `src/adapters/tms_csv_adapter.py`。
+4. **標準轉接器落地 (Task 6)**：
+   - 新增 `StandardSchemaAdapter` (`src/adapters/standard_adapter.py`)，支援標準 JSONL / JSON。
+   - 實作前置 Fail-fast 嚴格校驗（時區必須、多邊形閉合、keyname 唯一、屬性長度邊界）。
+   - 自動分組採用哈弗賽距離（300s / 100m），標題格式為 `{project} [{date}] Auto: {first_keyname}`，不依賴 `VEHICLE_TYPE`。
+5. **雙來源等價性驗證 (Task 7)**：
+   - 新增 `tests/test_pipeline_two_adapters.py`，驗證同一管線在 `upload` 與 `backfill` 模式下，吃交工 CSV 與標準 JSONL 產生的 API 載荷（Collection Semantics, Picture Semantics, Annotations）逐項完全相等。
+6. **最終測試結果**：
+   - 全套測試 24 個單元測試全數通過（`24 passed in 1.51s`），既有測試無一被破壞。
