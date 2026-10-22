@@ -303,6 +303,13 @@ class TestTrafficPoleAndCondition(unittest.TestCase):
             self.assertEqual(extras_of(ann)[CONDITION_KEY], cond)
         self.assertEqual(ROAD_ASSETS_MODEL_NAME, "TMS_RoadAssets")
 
+    def test_source_unbroken_suffix_is_written_as_good(self):
+        """來源的「(未破損)」統一寫成「良好」；值本身必須是這兩個字，不能是來源的用詞"""
+        self.assertEqual(CONDITION_BROKEN, "破損")
+        self.assertEqual(CONDITION_INTACT, "良好")
+        records, _ = convert_rows([make_row(label="交通桿(未破損)")])
+        self.assertEqual(extras_of(records[0]["annotations"][0])[CONDITION_KEY], "良好")
+
     def test_marking_gets_default_model_and_default_condition(self):
         records, _ = convert_rows([make_row(label="車道線")], model_name=DEFAULT_MODEL_NAME)
         ann = records[0]["annotations"][0]
@@ -332,7 +339,7 @@ class TestTrafficPoleAndCondition(unittest.TestCase):
                 make_row(KEY_C, "M1", "車道線")]
         _, report = convert_rows(rows)
         self.assertEqual(report["condition_counts"], {
-            "交通桿|破損": 1, "交通桿|未破損": 1, "車道線|破損": 1,
+            "交通桿|破損": 1, "交通桿|良好": 1, "車道線|破損": 1,
         })
         self.assertEqual(report["label_counts"], {"交通桿": 2, "車道線": 1})
 

@@ -7,7 +7,7 @@
 匯出欄位 → 標準格式
     SignPhotoPath  取檔名（去掉 .jpg）→ keyname，用來比對 GeoVisio 的 originalFileName
     xc, yc, w, h   0~1 正規化外框 → bbox_norm（寫入時才用資料庫的實際寬高換算）
-    MarkingName    類別。括號後綴「(破損)」「(未破損)」拆成破損狀態，類別本身不含後綴
+    MarkingName    類別。括號後綴「(破損)」「(未破損)」拆成破損狀態（寫入為「破損」「良好」），類別本身不含後綴
                    → label_value（label_key 固定為 marking_type）
     （破損狀態）   括號後綴；沒有後綴的類別（標線）套用 --default-condition（預設「破損」）
                    → extra_semantics: condition
@@ -66,9 +66,11 @@ FACILITY_KEY = "facility_id"
 CONDITION_KEY = "condition"
 CASE_KEY = "case_no"
 
-# 破損狀態的值。「未破損」沿用來源資料交通桿的用詞
+# 破損狀態的值。來源交通桿的括號後綴是「(破損)」「(未破損)」，寫入時統一為「破損」「良好」（2026-10-22 使用者決定）
 CONDITION_BROKEN = "破損"
-CONDITION_INTACT = "未破損"
+CONDITION_INTACT = "良好"
+# 來源括號後綴 → 寫入的值
+SOURCE_SUFFIX_TO_CONDITION: Dict[str, str] = {"破損": CONDITION_BROKEN, "未破損": CONDITION_INTACT}
 
 # 預設排除的案號（2026000 僅 1 筆，使用者決定排除）
 DEFAULT_EXCLUDED_CASES: Tuple[str, ...] = ("2026000",)
@@ -125,14 +127,14 @@ def parse_bbox(row: Dict[str, Any]) -> Optional[Tuple[float, float, float, float
 
 def split_marking_name(name: Any) -> Tuple[str, Optional[str]]:
     """
-    把 `交通桿(破損)` 拆成 (`交通桿`, `破損`)；沒有括號後綴時回傳 (原名稱, None)。
-    半形與全形括號都支援。
+    把 `交通桿(破損)` 拆成 (`交通桿`, `破損`)、`交通桿(未破損)` 拆成 (`交通桿`, `良好`)；
+    沒有括號後綴時回傳 (原名稱, None)。半形與全形括號都支援。
     """
     text = str(name or "").strip()
     m = CONDITION_SUFFIX_RE.match(text)
     if not m:
         return text, None
-    return m.group(1).strip(), m.group(2)
+    return m.group(1).strip(), SOURCE_SUFFIX_TO_CONDITION[m.group(2)]
 
 
 def to_chinese_numeral(n: int) -> str:
