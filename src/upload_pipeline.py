@@ -1,10 +1,11 @@
 """
-GeoVisio 上傳流程管理 (重構優化版)
+GeoVisio 上傳與屬性回填流程管理 (重構優化版)
 
 優化重點:
-1. 全域 Session 管理: 統一初始化並注入子模組,解決連線池洩漏問題。
-2. 記憶體管理: 增加週期性垃圾回收與物件釋放,適合處理大型 CSV。
-3. 更好的清理機制: 確保程式退出時關閉所有非同步資源。
+1. 固定核心契約: 透過 Adapter 將特定專案 CSV 轉為標準 `SequenceBatch` 與 `StandardImageRecord`。
+2. 雙模式支援: 同時支援 `upload` (新照片上傳/續傳 + 附加屬性) 與 `backfill` (針對已上傳照片新增或智慧覆蓋更新方位角、Semantics 與 Annotations)。
+3. 毫秒級 DB 續傳: 使用 PostgreSQL `get_sequence_db_state` 取代舊版失效的 `keywords` 分頁搜尋。
+4. 全域 Session 與共用 DB Pool 管理: 統一初始化並注入子模組，解決連線池洩漏與重複連線問題。
 """
 
 import time
@@ -14,13 +15,15 @@ import datetime
 import logging
 import logging.config
 import aiohttp
+import asyncpg
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional, Union
 import pandas as pd
 
 # 導入自定義模組
 try:
-    from src.preprocessing.csv_encoding_converter import convert_csv_encoding
+    from src.adapters import get_upload_adapter, BaseUploadAdapter
+    from src.models.schema import SequenceBatch, SequenceDBState, compute_semantics_upsert_diff
     from src.preprocessing.gps_preprocessor import data_preprocessing
     from src.config.logging_config import LOGGING_CONFIG
     from src.config.settings import Settings
@@ -31,7 +34,8 @@ try:
     from src.optimization.resource_monitor import get_resource_monitor
     from src.optimization.sequence_batch_handler import get_sequence_batch_handler
 except ImportError:
-    from .preprocessing.csv_encoding_converter import convert_csv_encoding
+    from .adapters import get_upload_adapter, BaseUploadAdapter
+    from .models.schema import SequenceBatch, SequenceDBState, compute_semantics_upsert_diff
     from .preprocessing.gps_preprocessor import data_preprocessing
     from .config.logging_config import LOGGING_CONFIG
     from .config.settings import Settings
@@ -46,7 +50,7 @@ except ImportError:
 logging.config.dictConfig(LOGGING_CONFIG)
 logger = logging.getLogger(__name__)
 
-# 各運具類型的序列分割閾值
+# 各運具類型的序列分割閾值（保留向下相容）
 _VEHICLE_THRESHOLDS: dict[str, dict[str, float]] = {
     "CAR":        {"time_threshold": 500, "distance_threshold": 200.0},
     "MOTORCYCLE": {"time_threshold": 300, "distance_threshold": 20.0},
@@ -54,10 +58,21 @@ _VEHICLE_THRESHOLDS: dict[str, dict[str, float]] = {
 
 
 class GeoVisioUploadPipeline:
-    def __init__(self) -> None:
-        """初始化流程管理"""
+    def __init__(self, mode: Optional[str] = None, adapter_name: Optional[str] = None) -> None:
+        """
+        初始化流程管理
+
+        Args:
+            mode: 執行模式 ("upload" 或 "backfill"，預設讀取 Settings.PIPELINE_MODE)
+            adapter_name: 資料來源轉接器名稱 (預設讀取 Settings.INPUT_ADAPTER)
+        """
+        self.pipeline_mode: str = (mode or Settings.PIPELINE_MODE or "upload").lower().strip()
+        self.adapter: BaseUploadAdapter = get_upload_adapter(adapter_name)
+        self._current_subproject_name: str = ""
+
         # 模組實例 (延遲初始化)
-        self.session: aiohttp.ClientSession | None = None  # 全域 Session
+        self.session: aiohttp.ClientSession | None = None  # 全域 HTTP Session
+        self.db_pool: asyncpg.Pool | None = None           # 全域共用 PostgreSQL 連線池
         self.api_client: GeoVisioAPIClient | None = None
         self.uploader: ImageUploader | None = None
         self.failure_tracker = None
@@ -69,6 +84,7 @@ class GeoVisioUploadPipeline:
         self.stats: dict[str, Any] = {
             'start_time': None,
             'end_time': None,
+            'mode': self.pipeline_mode,
             'total_csv': 0,
             'total_dates': 0,
             'total_sequences': 0,
@@ -77,7 +93,7 @@ class GeoVisioUploadPipeline:
         }
         self.data_results: list[dict] = []
 
-        logger.info("流程管理 - 初始化完成")
+        logger.info("流程管理 - 初始化完成 (模式=%s, 轉接器=%s)", self.pipeline_mode, type(self.adapter).__name__)
 
     def validate_env(self) -> None:
         """驗證環境變數"""
@@ -90,14 +106,12 @@ class GeoVisioUploadPipeline:
         logger.info("流程管理 - 環境變數驗證通過")
 
     async def initialize_modules(self) -> None:
-        """初始化各功能模組與全域 Session"""
+        """初始化各功能模組、全域 HTTP Session 與共用 PostgreSQL 連線池"""
         logger.info("流程管理 - 開始初始化模組與 Session")
 
-        # 1. 建立全局連線池
+        # 1. 建立全局 HTTP 連線池
         connector = aiohttp.TCPConnector(
             limit=Settings.MAX_POOL_SIZE,
-            # GeoVisio API 只有單一主機，per-host 上限等於全域上限即可，
-            # 避免它比 MAX_CONCURRENT_UPLOADS 更早成為併發瓶頸
             limit_per_host=Settings.MAX_POOL_SIZE,
             ttl_dns_cache=Settings.DNS_CACHE_TTL,
             keepalive_timeout=Settings.KEEPALIVE_TIMEOUT,
@@ -133,17 +147,35 @@ class GeoVisioUploadPipeline:
             auth_config=Settings.get_auth_config()
         )
 
-        # 3. 初始化其餘模組
+        # 3. 建立共用 PostgreSQL 連線池（供 DuplicateChecker 與 ResourceMonitor 共用）
+        if Settings.DATABASE_URL and (
+            Settings.ENABLE_DEDUPLICATION
+            or Settings.ENABLE_RESOURCE_MONITOR
+            or self.pipeline_mode == "backfill"
+        ):
+            try:
+                self.db_pool = await asyncpg.create_pool(
+                    Settings.DATABASE_URL,
+                    min_size=3,
+                    max_size=12,
+                    timeout=30,
+                )
+                logger.info("流程管理 - 共用 PostgreSQL 連線池建立成功")
+            except Exception as e:
+                logger.error("流程管理 - 共用 PostgreSQL 連線池建立失敗: %s", str(e))
+                self.db_pool = None
+
+        # 4. 初始化其餘模組
         try:
             self.failure_tracker = get_failure_tracker()
             self.failure_tracker.clear()
         except Exception:
             logger.warning("失敗追蹤器初始化失敗")
 
-        if Settings.ENABLE_DEDUPLICATION:
+        if Settings.ENABLE_DEDUPLICATION or self.pipeline_mode == "backfill":
             try:
                 self.dedup_checker = get_duplicate_checker()
-                await self.dedup_checker.initialize()
+                await self.dedup_checker.initialize(db_pool=self.db_pool)
             except Exception as e:
                 logger.error("去重檢查器初始化失敗: %s", str(e))
                 self.dedup_checker = None
@@ -151,14 +183,14 @@ class GeoVisioUploadPipeline:
         if Settings.ENABLE_RESOURCE_MONITOR:
             try:
                 self.resource_monitor = get_resource_monitor()
-                await self.resource_monitor.initialize()
+                await self.resource_monitor.initialize(db_pool=self.db_pool)
             except Exception as e:
                 logger.error("資源監控器初始化失敗: %s", str(e))
                 self.resource_monitor = None
 
         self.seq_handler = get_sequence_batch_handler()
 
-        # 4. 初始化上傳器
+        # 5. 初始化上傳與回填管理器
         self.uploader = ImageUploader(
             api_client=self.api_client,
             dedup_checker=self.dedup_checker,
@@ -169,17 +201,45 @@ class GeoVisioUploadPipeline:
 
         logger.info("流程管理 - 所有模組初始化完成")
 
+    async def _sync_collection_semantics(
+        self,
+        collection_id: str,
+        batch: SequenceBatch,
+        db_state: SequenceDBState,
+    ) -> None:
+        """
+        同步更新序列層級 (Collection) 的語意標籤：
+        若啟用 `OVERWRITE_EXISTING_SEMANTICS`，自動與 `db_state.collection_semantics` 比對差異，
+        僅在有變更時發送 `delete` 舊值 + `add` 新值，完全一致時直接跳過 API 呼叫。
+        """
+        if not collection_id or not Settings.ENABLE_SEMANTICS_UPLOAD:
+            return
+
+        desired_col_sem = batch.build_collection_semantics()
+        if Settings.OVERWRITE_EXISTING_SEMANTICS and db_state.collection_semantics:
+            col_sem_ops = compute_semantics_upsert_diff(
+                existing_pairs=db_state.collection_semantics,
+                desired_items=desired_col_sem,
+            )
+        else:
+            col_sem_ops = desired_col_sem
+
+        if col_sem_ops:
+            await self.api_client.update_collection_semantics(
+                collection_id=collection_id,
+                semantics=col_sem_ops,
+            )
+
     async def process_csv_file(self, csv_path: Path) -> pd.DataFrame:
-        """處理 CSV 檔案並進行前處理"""
+        """
+        透過來源轉接器 (Adapter) 處理檔案並進行前處理
+        （自動相容 UTF-8 與 CP950，無須先覆寫磁碟，避免中文 label 亂碼）
+        """
         if not csv_path.exists():
             raise FileNotFoundError(f"CSV 檔案不存在: {csv_path}")
-        # 編碼偵測/轉換與 pandas 前處理都是同步阻塞操作，丟到執行緒池執行，
-        # 避免卡住同一個 event loop 上的 Docker 監控等背景協程
-        await asyncio.to_thread(convert_csv_encoding, csv_path, backup=False)
 
-        logger.info("流程管理 - 開始前處理 CSV: %s", csv_path)
-        params = _VEHICLE_THRESHOLDS.get(Settings.VEHICLE_TYPE, {})
-        return await asyncio.to_thread(data_preprocessing, csv_path, **params)
+        logger.info("流程管理 - 開始透過 %s 前處理檔案: %s", type(self.adapter).__name__, csv_path)
+        return await asyncio.to_thread(self.adapter.preprocess_to_dataframe, csv_path)
 
     def group_by_date(self, df: pd.DataFrame) -> pd.core.groupby.DataFrameGroupBy:
         """按日期分組資料"""
@@ -239,89 +299,144 @@ class GeoVisioUploadPipeline:
 
     async def upload_single_sequence(
         self,
-        seq_data: pd.DataFrame,
+        seq_data: Union[pd.DataFrame, SequenceBatch],
         seq_id: str,
         collection_date: datetime.date,
+        subproject_name: str = "",
     ) -> str | None:
         """
-        上傳單個序列（支援續傳）
+        處理單個序列（支援 `upload` 標準上傳/續傳模式 與 `backfill` 既有照片屬性新增/覆蓋更新模式）
 
         流程：
-        1. 從 CSV 取得序列資訊（總數、KeyName 清單）
-        2. 檢查本地資料庫是否已有此序列的影像
-        3. 如果有，取得 collection_id 並查詢 API 已上傳數量
-        4. 比對數量，決定是否需要續傳
+        1. 將序列資料封裝為標準化 `SequenceBatch`（含 1..N 連續 position、方位角、Semantics 與 Annotations）
+        2. 透過 PostgreSQL `get_sequence_db_state` 毫秒級反查既有 `collection_id`、已上傳照片清單與現有屬性
+        3. 依 `self.pipeline_mode` 執行上傳/續傳或屬性智慧覆蓋更新 (Upsert Backfill)
         """
-        # 1. 從 CSV 取得序列資訊
-        upload_df = seq_data.sort_values(by='GPSTime').copy()
-        if upload_df.empty:
-            logger.error("流程管理 - 序列資料為空: ID=%s", seq_id)
+        subproj = subproject_name or self._current_subproject_name
+        if isinstance(seq_data, SequenceBatch):
+            batch = seq_data
+        else:
+            if seq_data.empty:
+                logger.error("流程管理 - 序列資料為空: ID=%s", seq_id)
+                return None
+            batch = SequenceBatch.from_dataframe(
+                seq_df=seq_data,
+                seq_id=seq_id,
+                collection_date=collection_date,
+                project_name=Settings.PROJECT_NAME,
+                subproject_name=subproj,
+                vehicle_type=Settings.VEHICLE_TYPE,
+            )
+
+        if not batch.records:
+            logger.error("流程管理 - 序列無有效影像記錄: ID=%s", seq_id)
             return None
 
-        if pd.api.types.is_datetime64_any_dtype(upload_df['GPSTime']):
-            upload_df['GPSTime'] = upload_df['GPSTime'].dt.strftime('%Y-%m-%dT%H:%M:%S.%f').str[:-3]
+        csv_total = len(batch.records)
+        all_keynames = [r.keyname for r in batch.records]
 
-        csv_total = upload_df['KeyName'].nunique()
-
-        # 2. 檢查本地資料庫（用第一張影像判斷是否有既有記錄）
-        first_keyname_exists = False
-        if self.dedup_checker:
-            first_keyname = upload_df['KeyName'].iloc[0]
-            first_keyname_exists = await self.dedup_checker.check_keyname_exists_in_db(first_keyname)
-
-        # 3. 判斷是新序列還是續傳
-        if first_keyname_exists:
-            existing_collection = await self.api_client.find_collection_by_sequence(
-                seq_id=str(seq_id),
-                collection_date=str(collection_date)
+        # 2. 查詢 PostgreSQL 取得該序列的既有狀態與現有標籤 (< 5ms)
+        db_state = SequenceDBState()
+        if self.dedup_checker and self.dedup_checker.db_pool:
+            db_state = await self.dedup_checker.get_sequence_db_state(
+                keynames=all_keynames,
+                title=batch.title,
             )
-        else:
-            existing_collection = None
 
-        if existing_collection:
-            # 續傳模式：查詢 API 取得已上傳數量
-            collection_id = existing_collection.get('id')
-            logger.info("流程管理 - 發現既有 Collection: %s，檢查上傳狀態...", collection_id)
+        # =========================================================
+        # 模式 B: Backfill (針對已上傳照片新增或覆蓋更新方位角、Semantics、Annotations)
+        # =========================================================
+        if self.pipeline_mode == "backfill":
+            if not db_state.uploaded_pictures:
+                logger.warning(
+                    "屬性回填 - 序列尚未上傳任何照片，跳過: ID=%s, 日期=%s",
+                    seq_id,
+                    collection_date,
+                )
+                return None
 
-            uploaded_keynames = await self.api_client.get_uploaded_keynames(collection_id)
+            collection_id = db_state.collection_id
+            if collection_id:
+                await self._sync_collection_semantics(collection_id, batch, db_state)
+
+            backfill_res = await self.uploader.backfill_sequence(
+                records=batch.records,
+                uploaded_pictures=db_state.uploaded_pictures,
+                default_collection_id=collection_id,
+            )
+            if backfill_res.get("successful", 0) > 0:
+                return collection_id or "backfilled"
+            return None
+
+        # =========================================================
+        # 模式 A: Upload (標準上傳與斷點續傳)
+        # =========================================================
+        collection_id = db_state.collection_id
+        uploaded_keynames = db_state.uploaded_keynames
+
+        # Fallback: 若未連線 DB，退回使用 API 搜尋
+        if not collection_id and (not self.dedup_checker or not self.dedup_checker.db_pool):
+            existing_col = await self.api_client.find_collection_by_sequence(
+                seq_id=str(seq_id),
+                collection_date=str(collection_date),
+            )
+            if existing_col:
+                collection_id = existing_col.get("id")
+                if collection_id:
+                    uploaded_keynames = await self.api_client.get_uploaded_keynames(collection_id)
+
+        if collection_id:
             uploaded_count = len(uploaded_keynames)
+            logger.info(
+                "流程管理 - 發現既有 Collection: %s (已上傳=%d/%d)",
+                collection_id,
+                uploaded_count,
+                csv_total,
+            )
+
+            # 同步更新序列層級 Semantics
+            await self._sync_collection_semantics(collection_id, batch, db_state)
 
             if uploaded_count >= csv_total:
                 logger.info(
                     "流程管理 - 序列已完成，跳過: ID=%s (已上傳=%d, CSV總數=%d)",
-                    seq_id, uploaded_count, csv_total
+                    seq_id,
+                    uploaded_count,
+                    csv_total,
                 )
                 return collection_id
 
-            pending_df = upload_df[~upload_df['KeyName'].isin(uploaded_keynames)]
+            # 僅篩選尚未上傳的記錄（保留原記錄在序列中的 1..N `seq` 順序編號）
+            pending_records = [
+                r for r in batch.records if r.keyname not in uploaded_keynames
+            ]
             logger.info(
                 "流程管理 - 續傳模式: ID=%s, 已上傳=%d, 待上傳=%d",
-                seq_id, uploaded_count, len(pending_df)
+                seq_id,
+                uploaded_count,
+                len(pending_records),
             )
         else:
             # 新序列：建立新 Collection
-            title = f"{Settings.PROJECT_NAME} Date: {collection_date}; Sequence ID: {seq_id}"
-            description = f"Data for {collection_date}; Sequence ID: {seq_id}"
-            keywords = ["交工案", "資料蒐集", f"Sequence ID: {seq_id}", f"日期:{collection_date}"]
-
-            collection_id = await self.api_client.create_collection(
-                title=title, description=description, keywords=keywords
-            )
-
+            collection_id = await self.api_client.create_collection(title=batch.title)
             if not collection_id:
                 logger.error("流程管理 - 建立 Collection 失敗: ID=%s", seq_id)
                 return None
 
-            pending_df = upload_df
+            # 寫入序列層級 Semantics (project, subproject, transport, capture_date, sequence_id)
+            await self._sync_collection_semantics(collection_id, batch, db_state)
+
+            pending_records = batch.records
             logger.info("流程管理 - 新建 Collection: %s, 待上傳=%d 張", collection_id, csv_total)
 
         # 4. 執行影像上傳
-        uploaded_result = await self.uploader.upload_sequence(pending_df, collection_id)
+        uploaded_result = await self.uploader.upload_sequence(pending_records, collection_id)
 
         if uploaded_result and uploaded_result.get("successful", 0) > 0:
             logger.info(
                 "流程管理 - 序列上傳完成: ID=%s, 本次成功=%d",
-                seq_id, uploaded_result["successful"]
+                seq_id,
+                uploaded_result["successful"],
             )
             return collection_id
 
@@ -355,12 +470,12 @@ class GeoVisioUploadPipeline:
         group_data: pd.DataFrame
     ) -> dict[str, Any]:
         """
-        上傳單日資料
+        處理單日資料（支援 upload 與 backfill 模式）
 
         Returns:
-            上傳結果統計
+            結果統計
         """
-        logger.info("流程管理 - 處理日期: %s", collection_date)
+        logger.info("流程管理 - 處理日期: %s (模式=%s)", collection_date, self.pipeline_mode)
 
         if self.should_skip_date(collection_date):
             return {"date": collection_date, "total_seq": 0, "successful_seq": 0, "failed_seq": 0, "skipped": True}
@@ -386,7 +501,12 @@ class GeoVisioUploadPipeline:
                 count, total_seq, seq_id, collection_date
             )
             try:
-                collection_id = await self.upload_single_sequence(seq_data, seq_id, collection_date)
+                collection_id = await self.upload_single_sequence(
+                    seq_data=seq_data,
+                    seq_id=seq_id,
+                    collection_date=collection_date,
+                    subproject_name=self._current_subproject_name,
+                )
 
                 if collection_id:
                     successful_seq += 1
@@ -423,6 +543,7 @@ class GeoVisioUploadPipeline:
         logger.info("流程管理 - 處理 CSV [%d/%d]: %s", csv_index, csv_total, csv_path.name)
         logger.info("=" * 60)
 
+        self._current_subproject_name = csv_path.stem
         processed_data = await self.process_csv_file(csv_path)
 
         if processed_data.empty:
@@ -525,6 +646,7 @@ class GeoVisioUploadPipeline:
         cleanup_tasks = [
             ("去重檢查器", self.dedup_checker, "close"),
             ("資源監控器", self.resource_monitor, "close"),
+            ("共用 DB 連線池", self.db_pool, "close"),
             ("全域 Session", self.session, "close"),
         ]
 
@@ -558,6 +680,7 @@ class GeoVisioUploadPipeline:
 
         self.dedup_checker = None
         self.resource_monitor = None
+        self.db_pool = None
         self.session = None
         self.api_client = None
         self.uploader = None
@@ -565,7 +688,7 @@ class GeoVisioUploadPipeline:
     def print_final_summary(self) -> None:
         """列印最終統計報告"""
         logger.info("=" * 80)
-        logger.info("最終處理摘要")
+        logger.info("最終處理摘要 (模式: %s)", self.pipeline_mode)
         logger.info("=" * 80)
         logger.info("%-30s: %10d", "CSV 檔案總數", self.stats['total_csv'])
         logger.info("%-30s: %10d", "處理日期總數", self.stats['total_dates'])

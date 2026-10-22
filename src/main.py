@@ -1,7 +1,13 @@
 """
-GeoVisio 上傳流程主程式入口
+GeoVisio 上傳與屬性回填流程主程式入口
+
+支援指令列參數：
+- `python -m src.main`                  (依 config.toml / .env 預設模式執行，預設為 upload)
+- `python -m src.main --mode backfill`  (針對已上傳至 GeoVisio 的既有照片補寫方位角、Semantics 與 Annotations)
+- `python -m src.main --mode upload`    (執行標準上傳與斷點續傳)
 """
 
+import argparse
 import sys
 import asyncio
 import logging.config
@@ -31,16 +37,39 @@ logging.config.dictConfig(LOGGING_CONFIG)
 logger = logging.getLogger(__name__)
 
 
-async def main():
+def parse_args(argv=None):
+    """解析指令列參數"""
+    parser = argparse.ArgumentParser(description="GeoVisio 批次影像上傳與屬性回填系統")
+    parser.add_argument(
+        "--mode",
+        choices=["upload", "backfill"],
+        default=None,
+        help="執行模式：'upload' (標準上傳與續傳) 或 'backfill' (已上傳照片屬性回填)",
+    )
+    parser.add_argument(
+        "--adapter",
+        default=None,
+        help="資料來源轉接器名稱 (預設: tms_csv)",
+    )
+    return parser.parse_args(argv)
+
+
+async def main(argv=None):
     """主程式入口"""
-    pipeline = GeoVisioUploadPipeline()
+    args = parse_args(argv)
+    if args.mode:
+        Settings.PIPELINE_MODE = args.mode
+    if args.adapter:
+        Settings.INPUT_ADAPTER = args.adapter
+
+    pipeline = GeoVisioUploadPipeline(mode=args.mode, adapter_name=args.adapter)
     monitor = HawserDockerMonitor()
     
     # 使用 Settings 讀取監控間隔
     monitor_task = asyncio.create_task(monitor.start(interval=Settings.MONITOR_INTERVAL))
     
     try:
-        logger.info("GeoVisio 上傳流程開始，背景監控已啟動...")
+        logger.info("GeoVisio 流程開始 (模式=%s)，背景監控已啟動...", pipeline.pipeline_mode)
         await pipeline.run()
         
     except KeyboardInterrupt:

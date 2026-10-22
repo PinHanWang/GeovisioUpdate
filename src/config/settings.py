@@ -142,6 +142,10 @@ class Settings:
     # ========================================
     # 上傳核心參數（config.toml，可用 .env 覆蓋）
     # ========================================
+    PIPELINE_MODE: str          = _env_str("PIPELINE_MODE",          "upload.pipeline_mode",        "upload")
+    INPUT_ADAPTER: str          = _env_str("INPUT_ADAPTER",          "upload.input_adapter",        "tms_csv")
+    DEFAULT_IMAGE_WIDTH: int    = _env_int("DEFAULT_IMAGE_WIDTH",    "upload.default_image_width",  1920)
+    DEFAULT_IMAGE_HEIGHT: int   = _env_int("DEFAULT_IMAGE_HEIGHT",   "upload.default_image_height", 1080)
     MAX_CONCURRENT_UPLOADS: int = _env_int("MAX_CONCURRENT_UPLOADS", "upload.max_concurrent", 10)
     UPLOAD_TIMEOUT: int        = _env_int("UPLOAD_TIMEOUT",          "upload.timeout",        60)
     SEQUENCE_DELAY: int        = _env_int("SEQUENCE_DELAY",          "upload.sequence_delay", 2)
@@ -211,9 +215,14 @@ class Settings:
     # ========================================
     # 功能開關（config.toml，可用 .env 覆蓋）
     # ========================================
-    ENABLE_DEDUPLICATION: bool    = _env_bool("ENABLE_DEDUPLICATION",    "features.enable_deduplication",    True)
-    ENABLE_MD5_CHECK: bool        = _env_bool("ENABLE_MD5_CHECK",        "features.enable_md5_check",        True)
-    ENABLE_RESOURCE_MONITOR: bool = _env_bool("ENABLE_RESOURCE_MONITOR", "features.enable_resource_monitor", True)
+    ENABLE_DEDUPLICATION: bool           = _env_bool("ENABLE_DEDUPLICATION",           "features.enable_deduplication",           True)
+    ENABLE_MD5_CHECK: bool               = _env_bool("ENABLE_MD5_CHECK",               "features.enable_md5_check",               True)
+    ENABLE_RESOURCE_MONITOR: bool        = _env_bool("ENABLE_RESOURCE_MONITOR",        "features.enable_resource_monitor",        True)
+    ENABLE_SEMANTICS_UPLOAD: bool        = _env_bool("ENABLE_SEMANTICS_UPLOAD",        "features.enable_semantics_upload",        True)
+    ENABLE_ANNOTATIONS_UPLOAD: bool      = _env_bool("ENABLE_ANNOTATIONS_UPLOAD",      "features.enable_annotations_upload",      True)
+    ENABLE_HEADING_CALCULATION: bool     = _env_bool("ENABLE_HEADING_CALCULATION",     "features.enable_heading_calculation",     True)
+    OVERWRITE_EXISTING_SEMANTICS: bool   = _env_bool("OVERWRITE_EXISTING_SEMANTICS",   "features.overwrite_existing_semantics",   True)
+    OVERWRITE_EXISTING_ANNOTATIONS: bool = _env_bool("OVERWRITE_EXISTING_ANNOTATIONS", "features.overwrite_existing_annotations", True)
 
     # ========================================
     # Docker 容器監控 — 調校值（config.toml，可用 .env 覆蓋）
@@ -293,8 +302,11 @@ class Settings:
         if not cls.CSV_FOLDER_PATH and not cls.CSV_FILE_PATH:
             errors.append("CSV_FOLDER_PATH 或 CSV_FILE_PATH 至少需設定一個")
 
-        if not cls.IMAGE_BASE_PATH:
+        if cls.PIPELINE_MODE.lower() != "backfill" and not cls.IMAGE_BASE_PATH:
             errors.append("IMAGE_BASE_PATH 未設定")
+
+        if cls.PIPELINE_MODE.lower() == "backfill" and not cls.DATABASE_URL:
+            errors.append("PIPELINE_MODE=backfill 時必須設定 DATABASE_URL")
 
         if cls.ENABLE_AUTH and not cls.GEOVISIO_API_TOKEN:
             errors.append("ENABLE_AUTH=true 但 GEOVISIO_API_TOKEN 未設定")
@@ -314,7 +326,7 @@ class Settings:
             description = f"{tier.name} (< {cls.SEQUENCE_SMALL_THRESHOLD} 張)"
         elif size < cls.SEQUENCE_MEDIUM_THRESHOLD:
             tier = cls.BATCH_TIERS[1]
-            description = f"{tier.name} ({cls.SEQUENCE_SMALL_THRESHOLD}–{cls.SEQUENCE_MEDIUM_THRESHOLD} 張)"
+            description = f"{tier.name} ({cls.SEQUENCE_SMALL_THRESHOLD}-{cls.SEQUENCE_MEDIUM_THRESHOLD} 張)"
         else:
             tier = cls.BATCH_TIERS[2]
             description = f"{tier.name} (> {cls.SEQUENCE_MEDIUM_THRESHOLD} 張)"
@@ -329,7 +341,7 @@ class Settings:
     @classmethod
     def print_config(cls):
         """列印目前的設定值（用於除錯）"""
-        cfg_source = "✓" if _CONFIG_FILE.exists() else "✗ (未找到 config.toml，使用內建預設值)"
+        cfg_source = "[OK]" if _CONFIG_FILE.exists() else "[X] (未找到 config.toml，使用內建預設值)"
         print("=" * 80)
         print("GeoVisio 上傳系統設定")
         print(f"config.toml: {cfg_source}")
@@ -341,6 +353,8 @@ class Settings:
             print(f"{'CSV 檔案 (單檔)':<35}: {cls.CSV_FILE_PATH}")
         print(f"{'影像路徑':<35}: {cls.IMAGE_BASE_PATH}")
         print(f"{'車輛類型':<35}: {cls.VEHICLE_TYPE}")
+        print(f"{'執行模式 (PIPELINE_MODE)':<35}: {cls.PIPELINE_MODE}")
+        print(f"{'來源轉接器 (INPUT_ADAPTER)':<35}: {cls.INPUT_ADAPTER}")
         print("-" * 80)
         print(f"{'最大並發上傳數':<35}: {cls.MAX_CONCURRENT_UPLOADS}")
         print(f"{'上傳超時 (秒)':<35}: {cls.UPLOAD_TIMEOUT}")
@@ -360,6 +374,11 @@ class Settings:
         print(f"{'啟用去重檢查':<35}: {cls.ENABLE_DEDUPLICATION}")
         print(f"{'啟用 MD5 檢查':<35}: {cls.ENABLE_MD5_CHECK}")
         print(f"{'啟用資源監控':<35}: {cls.ENABLE_RESOURCE_MONITOR}")
+        print(f"{'啟用 Semantics 屬性寫入':<35}: {cls.ENABLE_SEMANTICS_UPLOAD}")
+        print(f"{'啟用 Annotations 標註寫入':<35}: {cls.ENABLE_ANNOTATIONS_UPLOAD}")
+        print(f"{'啟用方位角 (Heading) 計算':<35}: {cls.ENABLE_HEADING_CALCULATION}")
+        print(f"{'覆蓋更新既有 Semantics':<35}: {cls.OVERWRITE_EXISTING_SEMANTICS}")
+        print(f"{'覆蓋更新既有 Annotations':<35}: {cls.OVERWRITE_EXISTING_ANNOTATIONS}")
         print("-" * 80)
         print(f"{'啟用 API 認證':<35}: {cls.ENABLE_AUTH}")
         if cls.ENABLE_AUTH:

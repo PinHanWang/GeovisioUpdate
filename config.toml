@@ -10,6 +10,16 @@
 # 上傳核心參數
 # ============================================================
 [upload]
+# 執行模式："upload"（標準上傳與續傳）或 "backfill"（針對已上傳照片補寫/更新方位角、Semantics 與 Annotations）
+pipeline_mode = "upload"
+
+# 資料來源轉接器："tms_csv"（交工案 CSV 格式）
+input_adapter = "tms_csv"
+
+# 預設影像像素寬高（用於將正規化 xc, yc, w, h 轉為像素外框時的預設值）
+default_image_width = 1920
+default_image_height = 1080
+
 # 最大並發上傳數（影響速度的關鍵參數）
 #   保守: 5 | 標準: 10-15 | 激進: 20
 max_concurrent = 10
@@ -115,6 +125,11 @@ failure_behavior = "continue"
 enable_deduplication = true
 enable_md5_check = true       # 關閉可加快速度
 enable_resource_monitor = true
+enable_semantics_upload = true        # 自動寫入序列與照片層級 Semantics (speed, ai_percentage 等)
+enable_annotations_upload = true      # 自動寫入物件辨識外框與標註 Annotations (xc, yc, w, h, label)
+enable_heading_calculation = true     # 自動由前後 GPS 座標計算車頭方位角 (heading / GPSImgDirection)
+overwrite_existing_semantics = true   # 更新既有照片/序列時，若同 key 已有不同舊值，自動先 delete 舊值再 add 新值
+overwrite_existing_annotations = true # 更新既有照片時，若舊外框座標已不在新辨識結果中，自動清除舊外框並更新同座標外框標籤
 
 # ============================================================
 # Docker 容器監控（選用）

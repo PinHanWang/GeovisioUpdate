@@ -45,7 +45,8 @@ class ResourceMonitor:
         self.warning_threshold = warning_threshold or Settings.JOB_QUEUE_WARNING_THRESHOLD
         self.check_interval = check_interval or Settings.RESOURCE_CHECK_INTERVAL
         self.query_cache_ttl = query_cache_ttl or Settings.RESOURCE_QUEUE_CACHE_TTL
-        self.db_pool = None
+        self.db_pool: Optional[asyncpg.Pool] = None
+        self._owns_pool: bool = False
         self._cached_result: Optional[Tuple[bool, Dict]] = None
         self._cache_time: float = 0.0
         
@@ -54,8 +55,14 @@ class ResourceMonitor:
             self.safe_threshold, self.warning_threshold, self.check_interval
         )
     
-    async def initialize(self):
-        """初始化資料庫連線池"""
+    async def initialize(self, db_pool: Optional[asyncpg.Pool] = None):
+        """初始化資料庫連線池（支援注入外部共用 asyncpg.Pool）"""
+        if db_pool is not None:
+            self.db_pool = db_pool
+            self._owns_pool = False
+            logger.info("資源監控 - 使用外部注入的共用資料庫連線池")
+            return
+
         if self.db_url:
             try:
                 self.db_pool = await asyncpg.create_pool(
@@ -64,18 +71,22 @@ class ResourceMonitor:
                     max_size=5,
                     timeout=30
                 )
+                self._owns_pool = True
                 logger.info("資源監控 - 初始化成功")
             except Exception as e:
                 logger.warning("資源監控 - 資料庫連線失敗: %s,功能將被停用", str(e))
                 self.db_pool = None
+                self._owns_pool = False
         else:
             logger.warning("資源監控 - 未提供資料庫連線,功能將被停用")
     
     async def close(self):
-        """關閉資料庫連線池"""
-        if self.db_pool:
+        """關閉資料庫連線池（僅關閉自行建立的連線池）"""
+        if self.db_pool and self._owns_pool:
             await self.db_pool.close()
             logger.info("資源監控 - 資料庫連線池已關閉")
+        self.db_pool = None
+        self._owns_pool = False
     
     async def get_job_queue_count(self) -> int:
         """

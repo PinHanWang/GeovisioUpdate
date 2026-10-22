@@ -6,6 +6,7 @@ GeoVisio API 客戶端模組 (重構優化版)
 - 支援外部 Session 注入，解決連線池資源洩漏。
 - 統一請求處理機制。
 - 強化資源清理與錯誤日誌。
+- 支援 GeoVisio 2.9.0 Sequence Semantics、Picture Semantics / Heading 與 Object Annotations 新增與修改。
 """
 
 import json
@@ -122,7 +123,9 @@ class GeoVisioAPIClient:
                     if token:
                         kwargs['headers']['Authorization'] = f"Bearer {token}"
                         async with self.session.request(method, url, **kwargs) as retry_resp:
-                            if retry_resp.status in [200, 201, 202]:
+                            if retry_resp.status in [200, 201, 202, 204]:
+                                if retry_resp.status == 204:
+                                    return {}
                                 return await retry_resp.json()
                             error_text = await retry_resp.text()
                             logger.error(
@@ -134,7 +137,9 @@ class GeoVisioAPIClient:
                         logger.error("API 請求失敗 - 無法取得 token")
                         return None
                 
-                if response.status in [200, 201, 202]:
+                if response.status in [200, 201, 202, 204]:
+                    if response.status == 204:
+                        return {}
                     return await response.json()
                 else:
                     error_text = await response.text()
@@ -189,36 +194,164 @@ class GeoVisioAPIClient:
     async def create_collection(
         self,
         title: str,
-        description: str,
-        keywords: List[str],
+        description: Optional[str] = None,
+        keywords: Optional[List[str]] = None,
         bbox: Optional[List[float]] = None,
         start_time: Optional[str] = None
     ) -> Optional[str]:
-        """創建 Collection"""
-        if keywords is None:
-            keywords = ['upload', 'api']
-        
-        # 建立 extent 結構
-        extent = {
-            "spatial": {"bbox": [bbox]} if bbox else None,
-            "temporal": {"interval": [[start_time, None]]} if start_time else {"interval": [[None, None]]}
-        }
-        # 移除 None 值
-        extent = {k: v for k, v in extent.items() if v is not None}
-        
-        payload = {
-            "title": title,
-            "description": description,
-            "license": "proprietary",
-            "keywords": keywords,
-            "extent": extent
-        }
+        """
+        創建 Collection (對齊 GeoVisio 2.9.0 `GeoVisioPostCollection` 規格，僅需 `title`)
+        保留其餘選填參數以維持向下相容。
+        """
+        payload = {"title": title}
         
         data = await self._request("POST", "/api/collections", json=payload)
         if data and "id" in data:
             logger.info("API 請求 - Collection 已創建: %s", data["id"])
             return data["id"]
         return None
+
+    async def update_collection_semantics(
+        self,
+        collection_id: str,
+        semantics: List[Dict[str, str]],
+        relative_heading: Optional[int] = None,
+    ) -> bool:
+        """
+        更新序列 (Collection) 層級的語意標籤 (`PATCH /api/collections/{collectionId}`)
+
+        Args:
+            collection_id: Collection UUID
+            semantics: `[{"key": "...", "value": "...", "action": "add"|"delete"}]`
+            relative_heading: 可選的相對角度修正 (-180 ~ 180)
+        """
+        if not collection_id or (not semantics and relative_heading is None):
+            return True
+
+        payload: Dict[str, Any] = {}
+        if semantics:
+            payload["semantics"] = semantics
+        if relative_heading is not None:
+            payload["relative_heading"] = int(relative_heading)
+
+        data = await self._request(
+            "PATCH",
+            f"/api/collections/{collection_id}",
+            json=payload,
+            headers={"Content-Type": "application/json"},
+        )
+        if data is not None:
+            logger.debug(
+                "API 請求 - Collection %s Semantics 更新成功 (%d 筆標籤操作)",
+                collection_id,
+                len(semantics),
+            )
+            return True
+        return False
+
+    async def update_item_metadata(
+        self,
+        collection_id: str,
+        item_id: str,
+        semantics: Optional[List[Dict[str, str]]] = None,
+        heading: Optional[int] = None,
+        visible: Optional[bool] = None,
+    ) -> bool:
+        """
+        更新單張照片 (Item) 的語意標籤或車頭方位角 (`PATCH /api/collections/{collectionId}/items/{itemId}`)
+
+        Args:
+            collection_id: Collection UUID
+            item_id: Picture UUID
+            semantics: `[{"key": "...", "value": "...", "action": "add"|"delete"}]`
+            heading: 車頭方位角 (0 ~ 360 整數度數，北為 0，東為 90)
+            visible: 是否公開可見
+        """
+        if not collection_id or not item_id:
+            return False
+
+        payload: Dict[str, Any] = {}
+        if semantics:
+            payload["semantics"] = semantics
+        if heading is not None:
+            payload["heading"] = max(0, min(360, int(round(heading))))
+        if visible is not None:
+            payload["visible"] = str(bool(visible)).lower()
+
+        if not payload:
+            return True
+
+        data = await self._request(
+            "PATCH",
+            f"/api/collections/{collection_id}/items/{item_id}",
+            json=payload,
+            headers={"Content-Type": "application/json"},
+        )
+        if data is not None:
+            logger.debug(
+                "API 請求 - Item %s 屬性更新成功 (semantics=%d, heading=%s)",
+                item_id,
+                len(semantics) if semantics else 0,
+                heading,
+            )
+            return True
+        return False
+
+    async def create_item_annotation(
+        self,
+        collection_id: str,
+        item_id: str,
+        shape: Any,
+        semantics: List[Dict[str, str]],
+    ) -> Optional[Dict[str, Any]]:
+        """
+        為照片新增物件外框 (BBox) 或語意分割多邊形 (Polygon) 標註
+        (`POST /api/collections/{collectionId}/items/{itemId}/annotations`)
+
+        Args:
+            collection_id: Collection UUID
+            item_id: Picture UUID
+            shape: `[minx, miny, maxx, maxy]` 像素整數陣列或 GeoJSON Polygon
+            semantics: `[{"key": "...", "value": "...", "action": "add"}]`
+        """
+        if not collection_id or not item_id or not shape or not semantics:
+            return None
+
+        payload = {
+            "shape": shape,
+            "semantics": semantics,
+        }
+        return await self._request(
+            "POST",
+            f"/api/collections/{collection_id}/items/{item_id}/annotations",
+            json=payload,
+            headers={"Content-Type": "application/json"},
+        )
+
+    async def patch_item_annotation(
+        self,
+        collection_id: str,
+        item_id: str,
+        annotation_id: str,
+        semantics: List[Dict[str, str]],
+    ) -> bool:
+        """
+        更新或刪除既有的物件標註 (`PATCH /api/collections/{collectionId}/items/{itemId}/annotations/{annotationId}`)
+
+        註：在 GeoVisio 2.9.0 中，當把某個 Annotation 現有的所有 semantics 都以 `{"action": "delete"}` 送出時，
+        GeoVisio 會自動刪除該空 Annotation 並回傳 `204`。
+        """
+        if not collection_id or not item_id or not annotation_id or not semantics:
+            return False
+
+        payload = {"semantics": semantics}
+        res = await self._request(
+            "PATCH",
+            f"/api/collections/{collection_id}/items/{item_id}/annotations/{annotation_id}",
+            json=payload,
+            headers={"Content-Type": "application/json"},
+        )
+        return res is not None
     
     async def health_check(self) -> bool:
         """檢查 GeoVisio API 健康狀態"""
@@ -322,7 +455,7 @@ class GeoVisioAPIClient:
         """
         根據 Sequence ID 和日期搜尋對應的 Collection
         
-        用於續傳：在 API 中搜尋包含特定 Sequence ID 和日期的 Collection。
+        用於續傳 fallback（無資料庫連線時）：在 API 中同時搜尋 title 與 keywords。
         
         Args:
             seq_id: 序列 ID
@@ -338,20 +471,22 @@ class GeoVisioAPIClient:
             
             collections = data.get('collections', [])
             
-            # 在 keywords 中搜尋包含 Sequence ID 和日期的 Collection
             for col in collections:
+                title_text = str(col.get('title', ''))
                 keywords = col.get('keywords', [])
-                keywords_text = ' '.join(keywords)
+                keywords_text = ' '.join(keywords) if isinstance(keywords, list) else str(keywords)
+                combined_text = f"{title_text} {keywords_text}"
                 
-                # 檢查是否包含 Sequence ID 和日期
-                # keywords 格式範例: "交工案第一分案資料蒸集(10米以上道路) Date: 2025-06-01; Sequence ID: 36"
-                if f"Sequence ID: {seq_id}" in keywords_text or f"Sequence ID:{seq_id}" in keywords_text:
-                    if str(collection_date) in keywords_text:
-                        logger.info(
-                            "API 查詢 - 找到匹配 Collection: ID=%s, SeqID=%s, Date=%s",
-                            col.get('id'), seq_id, collection_date
-                        )
-                        return col
+                # 檢查 title 或 keywords 是否包含 Sequence ID 和日期
+                if (
+                    f"Sequence ID: {seq_id}" in combined_text
+                    or f"Sequence ID:{seq_id}" in combined_text
+                ) and str(collection_date) in combined_text:
+                    logger.info(
+                        "API 查詢 - 找到匹配 Collection: ID=%s, SeqID=%s, Date=%s",
+                        col.get('id'), seq_id, collection_date
+                    )
+                    return col
             
             logger.debug(
                 "API 查詢 - 未找到匹配的 Collection: SeqID=%s, Date=%s",
@@ -375,33 +510,3 @@ async def _get_compat_client():
         session=session
     )
     return client, session
-
-# import warnings
-
-# async def create_collection(title, description, keywords, bbox=None, start_time=None):
-#     """向後相容函數 - 建議使用 GeoVisioAPIClient 類別"""
-#     warnings.warn(
-#         "create_collection() 將在未來版本移除，請使用 GeoVisioAPIClient 類別",
-#         DeprecationWarning,
-#         stacklevel=2
-
-#     )
-#     client, session = await _get_compat_client()
-#     try:
-#         return await client.create_collection(title, description, keywords, bbox, start_time)
-#     finally:
-#         await session.close()
-
-# async def get_all_collections():
-#     client, session = await _get_compat_client()
-#     try:
-#         return await client.get_all_collections()
-#     finally:
-#         await session.close()
-
-# async def get_collection_by_items_id(collection_id):
-#     client, session = await _get_compat_client()
-#     try:
-#         return await client.get_collection_by_id(collection_id)
-#     finally:
-#         await session.close()

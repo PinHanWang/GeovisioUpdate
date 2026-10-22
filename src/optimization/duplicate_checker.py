@@ -1,35 +1,34 @@
 """
-重複性檢查模組 (重構優化版)
+重複性檢查與資料庫狀態查詢模組 (重構優化版)
 
 功能:
 1. KeyName 檢查 (基於 metadata->>'originalFileName')
-2. MD5 檢查 (基於 original_content_md5)
-3. 支援本地檔案和遠端 URL 的 MD5 計算
-4. 快取機制提升性能
-
-優化重點:
-- 統一中文日誌訊息
-- 清楚的日誌等級分類
-- 移除過多的 emoji
-- 完善的 docstring
+2. MD5 檢查 (基於 original_content_md5，使用 asyncio.to_thread 避免阻塞 Event Loop)
+3. 支援本地檔案和遠端 URL 的 MD5 計算與批次預載
+4. 序列續傳與智慧覆蓋回填 (Smart Upsert Backfill) 的 PostgreSQL 毫秒級狀態反查 (`get_sequence_db_state`)，
+   一次載入既有照片的 `heading`、`pictures_semantics`、`annotations` 與 `sequences_semantics`
+5. 快取機制與共用連線池提升性能
 """
 
 import hashlib
+import json
 import os
 import asyncio
 import logging
 from pathlib import Path
-from collections import OrderedDict
-from typing import Optional, Set, Tuple
+from collections import OrderedDict, Counter
+from typing import Optional, Set, Tuple, List, Dict, Any
 import aiohttp
 import asyncpg
 from tenacity import retry, stop_after_attempt, wait_exponential, retry_if_exception_type
 
-# 導入設定
+# 導入設定與資料模型
 try:
     from src.config.settings import Settings
+    from src.models.schema import AnnotationDBRecord, PictureDBRecord, SequenceDBState
 except ImportError:
     from ..config.settings import Settings
+    from ..models.schema import AnnotationDBRecord, PictureDBRecord, SequenceDBState
 
 # 取得日誌器
 logger = logging.getLogger(__name__)
@@ -96,11 +95,12 @@ class LRUCache:
 
 class DuplicateChecker:
     """
-    重複性檢查器
+    重複性檢查器與資料庫序列狀態查詢器
     
     支援兩種重複性方式:
     1. KeyName 檢查 (快速,基於檔名)
     2. MD5 檢查 (精確,基於檔案內容)
+    並提供 `get_sequence_db_state` 支援續傳與屬性智慧覆蓋回填 (Upsert Backfill)。
     
     Attributes:
         db_url: 資料庫連線字串
@@ -117,8 +117,9 @@ class DuplicateChecker:
         Args:
             db_url: PostgreSQL 連線字串 (預設從環境變數讀取)
         """
-        self.db_url = Settings.DATABASE_URL
-        self.db_pool = None
+        self.db_url = db_url or Settings.DATABASE_URL
+        self.db_pool: Optional[asyncpg.Pool] = None
+        self._owns_pool: bool = False
         self.max_cache_size = Settings.DEDUP_MAX_CACHE_SIZE
         # 快取
         self.md5_cache = LRUCache(max_size=self.max_cache_size) 
@@ -134,13 +135,20 @@ class DuplicateChecker:
             'md5_skipped': 0
         }
     
-    async def initialize(self):
+    async def initialize(self, db_pool: Optional[asyncpg.Pool] = None):
         """
         初始化資料庫連線池並載入快取
         
-        Raises:
-            Exception: 資料庫連線失敗
+        Args:
+            db_pool: 可選的外部共用 asyncpg.Pool 實例
         """
+        if db_pool is not None:
+            self.db_pool = db_pool
+            self._owns_pool = False
+            logger.info("重複性檢查 - 使用外部注入的共用資料庫連線池")
+            await self._load_keyname_cache()
+            return
+
         if not self.db_url:
             logger.warning("重複性檢查 - 未提供資料庫連線,功能將被停用")
             return
@@ -153,6 +161,7 @@ class DuplicateChecker:
                 max_size=10,
                 timeout=30
             )
+            self._owns_pool = True
             logger.info("重複性檢查 - 資料庫連線池建立成功")
             
             # 載入現有的 KeyName 快取
@@ -162,12 +171,15 @@ class DuplicateChecker:
             logger.error("重複性檢查 - 資料庫連線失敗: %s", str(e))
             logger.warning("重複性檢查 - 功能將被停用")
             self.db_pool = None
+            self._owns_pool = False
     
     async def close(self):
-        """關閉資料庫連線池"""
-        if self.db_pool:
+        """關閉資料庫連線池（僅當連線池由本實例自行建立時才關閉）"""
+        if self.db_pool and self._owns_pool:
             await self.db_pool.close()
             logger.info("重複性檢查 - 資料庫連線池已關閉")
+        self.db_pool = None
+        self._owns_pool = False
     
     async def _load_keyname_cache(self, limit: int = 50000):
         """
@@ -251,6 +263,228 @@ class DuplicateChecker:
 
         except Exception as e:
             logger.error("重複性檢查 - 批次預載 KeyName 失敗: %s", str(e))
+
+    async def preload_md5s(self, md5_list: List[str]) -> None:
+        """
+        批次預載一批 MD5 雜湊值的存在狀態到快取
+
+        Args:
+            md5_list: 32 字元 hex MD5 字串清單
+        """
+        if not self.db_pool or not md5_list:
+            return
+
+        to_check = [m for m in md5_list if m and m not in self.md5_cache]
+        if not to_check:
+            return
+
+        try:
+            async with self.db_pool.acquire() as conn:
+                records = await conn.fetch(
+                    """
+                    SELECT REPLACE(original_content_md5::text, '-', '') AS md5
+                    FROM pictures
+                    WHERE original_content_md5 = ANY($1::uuid[])
+                    """,
+                    to_check
+                )
+            for r in records:
+                if r["md5"]:
+                    self.md5_cache.add(r["md5"])
+        except Exception as e:
+            logger.error("重複性檢查 - 批次預載 MD5 失敗: %s", str(e))
+
+    async def get_sequence_db_state(
+        self,
+        keynames: List[str],
+        title: Optional[str] = None,
+    ) -> SequenceDBState:
+        """
+        從 PostgreSQL 毫秒級反查指定序列的已上傳狀態與既有屬性（供續傳與智慧覆蓋回填 Upsert 共用）
+
+        流程：
+        1. 一次查詢該序列所有 `KeyName.jpg` 在 `pictures` 與 `sequences_pictures`
+           中的 `(picture_id, collection_id, width, height, heading)`。
+        2. 批次查詢這些 `picture_id` 在 `pictures_semantics` 與 `annotations` + `annotations_semantics`
+           中現有的標籤與外框，供後續比對差異並進行 `delete` 舊值 + `add` 新值的覆蓋更新。
+        3. 查詢 `sequences_semantics` 中該序列現有的標籤。
+
+        Args:
+            keynames: 該序列所有影像的 KeyName 清單 (不含 `.jpg`)
+            title: 序列標題 (例如 `"Project Date: 2025-06-01; Sequence ID: 0"`)
+
+        Returns:
+            `SequenceDBState`: 包含 `collection_id`、`collection_semantics` 與 `uploaded_pictures`
+        """
+        state = SequenceDBState()
+        if not self.db_pool or not keynames:
+            return state
+
+        filenames = [f"{k}.jpg" for k in keynames if k]
+        default_w = Settings.DEFAULT_IMAGE_WIDTH
+        default_h = Settings.DEFAULT_IMAGE_HEIGHT
+
+        try:
+            async with self.db_pool.acquire() as conn:
+                rows = await conn.fetch(
+                    """
+                    SELECT
+                        p.id::text AS picture_id,
+                        sp.seq_id::text AS collection_id,
+                        p.metadata->>'originalFileName' AS filename,
+                        COALESCE((p.metadata->>'width')::int, $2) AS width,
+                        COALESCE((p.metadata->>'height')::int, $3) AS height,
+                        p.heading AS heading
+                    FROM pictures p
+                    LEFT JOIN sequences_pictures sp ON sp.pic_id = p.id
+                    WHERE p.metadata->>'originalFileName' = ANY($1::text[])
+                    """,
+                    filenames,
+                    default_w,
+                    default_h,
+                )
+
+                seq_counter: Counter = Counter()
+                pic_ids: List[str] = []
+                base_pics: Dict[str, Dict[str, Any]] = {}
+
+                for row in rows:
+                    fname = row["filename"] or ""
+                    if not fname:
+                        continue
+                    self.keyname_cache.add(fname)
+                    kname = fname[:-4] if fname.lower().endswith(".jpg") else fname
+                    cid = row["collection_id"]
+                    pid = row["picture_id"]
+                    if cid:
+                        seq_counter[cid] += 1
+                    if pid:
+                        pic_ids.append(pid)
+                        base_pics[pid] = {
+                            "keyname": kname,
+                            "picture_id": pid,
+                            "collection_id": cid,
+                            "width": int(row["width"] or default_w),
+                            "height": int(row["height"] or default_h),
+                            "existing_heading": int(row["heading"]) if row["heading"] is not None else None,
+                        }
+
+                # 批次載入既有照片的 semantics 與 annotations
+                pic_sem_map: Dict[str, List[Tuple[str, str]]] = {}
+                pic_ann_map: Dict[str, List[AnnotationDBRecord]] = {}
+
+                if pic_ids:
+                    sem_rows = await conn.fetch(
+                        """
+                        SELECT picture_id::text AS picture_id, key, value
+                        FROM pictures_semantics
+                        WHERE picture_id = ANY($1::uuid[])
+                        """,
+                        pic_ids,
+                    )
+                    for sr in sem_rows:
+                        if sr["key"] is not None and sr["value"] is not None:
+                            pic_sem_map.setdefault(sr["picture_id"], []).append(
+                                (str(sr["key"]), str(sr["value"]))
+                            )
+
+                    ann_rows = await conn.fetch(
+                        """
+                        SELECT
+                            a.id::text AS annotation_id,
+                            a.picture_id::text AS picture_id,
+                            a.shape AS shape,
+                            s.key AS key,
+                            s.value AS value
+                        FROM annotations a
+                        LEFT JOIN annotations_semantics s ON s.annotation_id = a.id
+                        WHERE a.picture_id = ANY($1::uuid[])
+                        """,
+                        pic_ids,
+                    )
+                    ann_grouped: Dict[str, Dict[str, Any]] = {}
+                    for ar in ann_rows:
+                        aid = ar["annotation_id"]
+                        if aid not in ann_grouped:
+                            raw_shape = ar["shape"]
+                            if isinstance(raw_shape, str):
+                                try:
+                                    raw_shape = json.loads(raw_shape)
+                                except Exception:
+                                    pass
+                            ann_grouped[aid] = {
+                                "annotation_id": aid,
+                                "picture_id": ar["picture_id"],
+                                "shape": raw_shape,
+                                "semantics": [],
+                            }
+                        if ar["key"] is not None and ar["value"] is not None:
+                            ann_grouped[aid]["semantics"].append(
+                                (str(ar["key"]), str(ar["value"]))
+                            )
+
+                    for aid_info in ann_grouped.values():
+                        pic_ann_map.setdefault(aid_info["picture_id"], []).append(
+                            AnnotationDBRecord(
+                                annotation_id=aid_info["annotation_id"],
+                                shape=aid_info["shape"],
+                                semantics=tuple(aid_info["semantics"]),
+                            )
+                        )
+
+                # 組裝完整的 PictureDBRecord
+                for pid, info in base_pics.items():
+                    kname = info["keyname"]
+                    state.uploaded_pictures[kname] = PictureDBRecord(
+                        keyname=kname,
+                        picture_id=pid,
+                        collection_id=info["collection_id"],
+                        width=info["width"],
+                        height=info["height"],
+                        existing_heading=info["existing_heading"],
+                        existing_semantics=tuple(pic_sem_map.get(pid, [])),
+                        existing_annotations=tuple(pic_ann_map.get(pid, [])),
+                    )
+
+                if seq_counter:
+                    state.collection_id = seq_counter.most_common(1)[0][0]
+                elif title:
+                    # Fallback: 檢查 sequences 表是否已建立過同名且未刪除的 Collection
+                    existing_cid = await conn.fetchval(
+                        """
+                        SELECT id::text
+                        FROM sequences
+                        WHERE metadata->>'title' = $1
+                          AND status != 'deleted'
+                        ORDER BY inserted_at DESC
+                        LIMIT 1
+                        """,
+                        title,
+                    )
+                    if existing_cid:
+                        state.collection_id = existing_cid
+
+                # 若找到 collection_id，一併查詢該序列現有的 sequences_semantics
+                if state.collection_id:
+                    seq_sem_rows = await conn.fetch(
+                        """
+                        SELECT key, value
+                        FROM sequences_semantics
+                        WHERE sequence_id = $1::uuid
+                        """,
+                        state.collection_id,
+                    )
+                    state.collection_semantics = [
+                        (str(r["key"]), str(r["value"]))
+                        for r in seq_sem_rows
+                        if r["key"] is not None and r["value"] is not None
+                    ]
+
+            return state
+
+        except Exception as e:
+            logger.error("重複性檢查 - 查詢序列 DB 狀態失敗: %s", str(e))
+            return state
 
     @staticmethod
     def calculate_md5_from_bytes(data: bytes) -> str:
@@ -471,7 +705,7 @@ class DuplicateChecker:
         
         檢查流程:
         1. 檢查 KeyName (最快)
-        2. 檢查 MD5 (可選,較慢但更準確)
+        2. 檢查 MD5 (可選,較慢但更準確，使用執行緒池計算避免阻塞 Event Loop)
         
         Args:
             keyname: 檔案名稱 (不含副檔名)
@@ -498,14 +732,15 @@ class DuplicateChecker:
         # ========================================
         if check_md5:
             md5 = None
+            base_path = Settings.IMAGE_BASE_PATH or IMAGE_BASE_PATH
             
-            # 2.1 嘗試從本地檔案計算
-            if IMAGE_BASE_PATH:
-                image_path = os.path.join(IMAGE_BASE_PATH, f"{keyname}.jpg")
+            # 2.1 嘗試從本地檔案非同步計算 (移至背景執行緒，不阻塞 Event Loop)
+            if base_path:
+                image_path = os.path.join(base_path, f"{keyname}.jpg")
                 
                 if os.path.exists(image_path):
                     try:
-                        md5 = self.calculate_md5_from_file(image_path)
+                        md5 = await asyncio.to_thread(self.calculate_md5_from_file, image_path)
                         self.stats['md5_calculated'] += 1
                         logger.debug("MD5 計算 - 來源: 本地檔案, KeyName: %s", keyname)
                     except Exception as e:
@@ -599,45 +834,3 @@ def get_duplicate_checker() -> DuplicateChecker:
     if _duplicate_checker_instance is None:
         _duplicate_checker_instance = DuplicateChecker()
     return _duplicate_checker_instance
-
-
-# ========================================
-# 測試程式
-# ========================================
-if __name__ == "__main__":
-    import asyncio
-    from src.config.logging_config import setup_logging
-    
-    async def test():
-        """測試程式"""
-        # 設定日誌
-        setup_logging()
-        
-        # 建立檢查器
-        checker = DuplicateChecker()
-        await checker.initialize()
-        
-        # 測試 1: 檢查 KeyName
-        keyname = "20250618093828079_S9D3DPLAR"
-        url = "https://roadapp.nat.gov.tw/CCImage/TTU11402/S9CR0PKTG/20250618093828079_S9D3DPLAR.jpg"
-        
-        logger.info("測試 KeyName: %s", keyname)
-        should_skip, reason = await checker.should_skip_upload(
-            keyname, 
-            img_url=url,
-            check_md5=True
-        )
-        
-        logger.info("結果 - 是否跳過: %s, 原因: %s", should_skip, reason)
-        
-        # 測試 2: 再次檢查 (測試快取)
-        logger.info("再次測試 (應該使用快取)")
-        should_skip, reason = await checker.should_skip_upload(keyname)
-        logger.info("結果 - 是否跳過: %s, 原因: %s", should_skip, reason)
-        
-        # 顯示統計
-        checker.print_stats()
-        
-        await checker.close()
-    
-    asyncio.run(test())

@@ -1,61 +1,65 @@
 """
-影像上傳管理器模組 (重構優化版)
+影像上傳與屬性回填管理器模組 (重構優化版)
 
-負責影像上傳的複雜邏輯,包括:
-- 重試機制 (Tenacity)
+負責影像上傳與既有照片屬性回填/更新 (Smart Upsert Backfill) 的核心邏輯，包括:
+- 標準化資料契約接收 (`StandardImageRecord` / `SequenceBatch`)
+- 重試機制 (Tenacity 預綁定指數退避)
 - 去重檢查 (Deduplication)
-- 資源監控 (Resource Monitor)
+- 資源監控與動態批次延遲 (Resource-Aware Batch Sleep)
 - 記憶體優化 (Streaming Upload & GC)
-
-優化重點:
-1. 流式上傳: 使用檔案句柄直接上傳,不預載入記憶體,降低 90% 以上記憶體峰值。
-2. 連線複用: 使用注入的全域 Session,避免產生大量 TIME_WAIT 連線。
-3. 主動回收: 批次結束後強制觸發 GC,防止容器記憶體持續膨脹。
+- 自動寫入與覆蓋更新車頭方位角 (`heading` / `GPSImgDirection`)、照片語意標籤 (`semantics`) 與多模型標註 (`annotations`)
 """
 
 import os
-import gc  # 導入垃圾回收模組
+import gc
 import asyncio
 import logging
-from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional, Dict, List, Any, TYPE_CHECKING
+from typing import Optional, Dict, List, Any, Union, Tuple, TYPE_CHECKING
 import aiohttp
 from aiohttp import (
     ClientTimeout,
     ServerDisconnectedError,
     ClientConnectorError,
     ServerTimeoutError,
+    ClientOSError,
+    ClientResponseError,
 )
 import pandas as pd
-from aiohttp import (
-    ClientTimeout,
-    ServerDisconnectedError,
-    ClientConnectorError,
-    ServerTimeoutError,
-    ClientOSError,  # 新增
-    ClientResponseError,  # 新增
-)
+import psutil
 from tenacity import (
-    retry, 
-    stop_after_attempt, 
-    wait_exponential,  # 改用指數退避
-    wait_random_exponential,  # 或隨機指數退避
+    retry,
+    stop_after_attempt,
+    wait_exponential,
     retry_if_exception_type,
-    before_sleep_log,  # 重試前記錄日誌
-    RetryError
 )
-from dotenv import load_dotenv
-# 從獨立模組導入異常類別 (避免循環 import)
+
+# 從獨立模組導入異常類別與設定 (避免循環 import)
 try:
     from src.api.exceptions import (
         ImageAlreadyExistsError,
-        RetryableUploadError
+        RetryableUploadError,
     )
     from src.config.settings import Settings
+    from src.models.schema import (
+        StandardImageRecord,
+        ImageRecord,
+        SequenceBatch,
+        PictureDBRecord,
+        AnnotationDBRecord,
+        compute_semantics_upsert_diff,
+    )
 except ImportError:
     from .exceptions import ImageAlreadyExistsError, RetryableUploadError
     from ..config.settings import Settings
+    from ..models.schema import (
+        StandardImageRecord,
+        ImageRecord,
+        SequenceBatch,
+        PictureDBRecord,
+        AnnotationDBRecord,
+        compute_semantics_upsert_diff,
+    )
 
 # Type hint 用 (避免循環 import)
 if TYPE_CHECKING:
@@ -73,16 +77,37 @@ RETRYABLE_EXCEPTIONS = (
     ConnectionResetError,
     ClientOSError,  # 包含更多網路錯誤
     OSError,  # 底層網路錯誤
-    )
-# image_uploader.py
+)
 
-import gc
-import psutil  # 需要安裝：pip install psutil
-import asyncio
-import logging
-from typing import Optional
 
-logger = logging.getLogger(__name__)
+def _normalize_shape_key(shape: Any) -> Optional[Tuple[Any, ...]]:
+    """
+    將 BBox `[minx, miny, maxx, maxy]` 或 GeoVisio PostgreSQL 儲存的 GeoJSON Polygon
+    轉為統一的可雜湊結構，以便比對新舊外框是否為同一個位置。
+    """
+    if isinstance(shape, (list, tuple)) and len(shape) == 4:
+        try:
+            return ("bbox", int(shape[0]), int(shape[1]), int(shape[2]), int(shape[3]))
+        except (TypeError, ValueError):
+            return None
+
+    if isinstance(shape, dict) and shape.get("type") == "Polygon":
+        coords = shape.get("coordinates")
+        if isinstance(coords, list) and len(coords) >= 1 and isinstance(coords[0], list):
+            ring = coords[0]
+            try:
+                pts = [(int(p[0]), int(p[1])) for p in ring if len(p) >= 2]
+            except (TypeError, ValueError):
+                return None
+            # 若為 5 個頂點（首尾閉合之 4 個不重複頂點）且構成軸對齊矩形，統一轉為 ("bbox", minx, miny, maxx, maxy)
+            unique_pts = set(pts)
+            if len(pts) == 5 and pts[0] == pts[-1] and len(unique_pts) == 4:
+                xs = sorted({p[0] for p in unique_pts})
+                ys = sorted({p[1] for p in unique_pts})
+                if len(xs) == 2 and len(ys) == 2:
+                    return ("bbox", xs[0], ys[0], xs[1], ys[1])
+            return ("polygon", tuple(pts))
+    return None
 
 
 class MemoryAwareGC:
@@ -175,41 +200,16 @@ memory_gc = MemoryAwareGC(
     min_interval_seconds=30.0
 )
 
-# ========================================
-# 單張影像記錄
-# ========================================
-@dataclass(frozen=True)
-class ImageRecord:
-    """單張影像的上傳資訊，取代逐一展開傳遞的多個位置參數"""
-    keyname: str
-    gps_time: Any
-    gps_x: float
-    gps_y: float
-    speed: float
-    img_url: str
-    seq: int
-
-    @classmethod
-    def from_row(cls, row: "pd.Series", seq: int) -> "ImageRecord":
-        return cls(
-            keyname=row['KeyName'],
-            gps_time=row['GPSTime'],
-            gps_x=row['GPS_X'],
-            gps_y=row['GPS_Y'],
-            speed=row['speed'],
-            img_url=row['url'],
-            seq=seq,
-        )
-
 
 # ========================================
-# 影像上傳管理器
+# 影像上傳與回填管理器
 # ========================================
 class ImageUploader:
     """
-    影像上傳管理器
+    影像上傳與屬性回填管理器
     
-    負責影像上傳的複雜邏輯,包括流式傳輸與自動資源管理。
+    負責接收標準化的 `StandardImageRecord`，執行流式上傳、斷點續傳、
+    或針對既有照片新增與覆蓋更新 (Smart Upsert) 方位角、Semantics 與 Annotations。
     """
     
     def __init__(
@@ -231,7 +231,7 @@ class ImageUploader:
             failure_tracker: 失敗追蹤器
         """
         self.api_client = api_client
-        # 重要修改：直接使用注入的全域 Session，不再於內部自行建立
+        # 直接使用注入的全域 Session，不再於內部自行建立
         self.session = api_client.session 
         
         self.dedup_checker = dedup_checker
@@ -243,11 +243,18 @@ class ImageUploader:
         self.image_base_path = Settings.IMAGE_BASE_PATH
         self.max_concurrent = Settings.MAX_CONCURRENT_UPLOADS
         self.upload_timeout = Settings.UPLOAD_TIMEOUT
+        self.default_width = Settings.DEFAULT_IMAGE_WIDTH
+        self.default_height = Settings.DEFAULT_IMAGE_HEIGHT
         
         # 功能開關
         self.enable_deduplication = Settings.ENABLE_DEDUPLICATION
         self.enable_md5_check = Settings.ENABLE_MD5_CHECK
         self.enable_resource_monitor = Settings.ENABLE_RESOURCE_MONITOR
+        self.enable_semantics_upload = Settings.ENABLE_SEMANTICS_UPLOAD
+        self.enable_annotations_upload = Settings.ENABLE_ANNOTATIONS_UPLOAD
+        self.enable_heading_calculation = Settings.ENABLE_HEADING_CALCULATION
+        self.overwrite_existing_semantics = Settings.OVERWRITE_EXISTING_SEMANTICS
+        self.overwrite_existing_annotations = Settings.OVERWRITE_EXISTING_ANNOTATIONS
         
         # 重試設定
         self.retry_attempts = Settings.RETRY_ATTEMPTS
@@ -261,54 +268,202 @@ class ImageUploader:
             memory_threshold_percent=75.0,
             min_interval_seconds=30.0
         )
+
+        # 預先綁定 tenacity 重試裝飾器，避免每張照片上傳都重新建立裝飾器物件
+        self._upload_with_retry = retry(
+            stop=stop_after_attempt(self.retry_attempts),
+            wait=wait_exponential(
+                multiplier=1,
+                min=self.retry_min_wait,
+                max=self.retry_max_wait
+            ),
+            retry=retry_if_exception_type(RETRYABLE_EXCEPTIONS),
+            before_sleep=self._log_retry_attempt,
+            retry_error_callback=self._log_retry_exhausted,
+            reraise=False
+        )(self._upload_single_image_impl)
         
         logger.info("影像上傳 - 初始化完成 (連線複用與流式傳輸模式)")
-        logger.info("影像上傳 - 參數設定：併發數量: %d, 超時: %d 秒, 重試: %d 次",
-                    self.max_concurrent, self.upload_timeout, self.retry_attempts)
+        logger.info(
+            "影像上傳 - 參數設定：併發數量: %d, 超時: %d 秒, 重試: %d 次, Semantics=%s, Annotations=%s, Heading=%s",
+            self.max_concurrent,
+            self.upload_timeout,
+            self.retry_attempts,
+            self.enable_semantics_upload,
+            self.enable_annotations_upload,
+            self.enable_heading_calculation,
+        )
 
-    def _log_retry_error(self, retry_state):
-        """重試失敗回調函數"""
-        if hasattr(retry_state, 'args') and len(retry_state.args) >= 3:
-            collection_id = retry_state.args[1]
-            keyname = retry_state.args[2]
-        else:
-            collection_id = retry_state.kwargs.get('collection_id', 'Unknown')
-            keyname = retry_state.kwargs.get('keyname', 'Unknown')
-        
-        error_msg = str(retry_state.outcome.exception()) if retry_state.outcome and retry_state.outcome.exception() else "Unknown error"
-        
-        # 409 或已存在錯誤視為成功，其餘記錄失敗
-        if "409" in error_msg or "already exist" in error_msg.lower() or isinstance(retry_state.outcome.exception(), ImageAlreadyExistsError):
-            logger.info("影像上傳 - 影像已存在,視為成功: KeyName=%s", keyname)
-            return
-        
-        logger.error("影像上傳 - 重試後仍失敗: KeyName=%s, 錯誤=%s", keyname, error_msg)
-        
-        if self.failure_tracker:
-            self.failure_tracker.record_upload_failure(
-                keyname=keyname,
+    async def _apply_post_upload_attributes(
+        self,
+        collection_id: str,
+        picture_id: str,
+        record: StandardImageRecord,
+        img_width: int,
+        img_height: int,
+        include_heading_patch: bool = False,
+        existing_db_record: Optional[PictureDBRecord] = None,
+    ) -> bool:
+        """
+        將標準記錄中的照片層級 Semantics、車頭方位角 (Backfill 時) 與物件 Annotations
+        寫入或智慧覆蓋更新 (Upsert) 至 GeoVisio API
+
+        Args:
+            collection_id: Collection UUID
+            picture_id: Picture UUID
+            record: 標準化影像記錄
+            img_width: 影像像素寬度
+            img_height: 影像像素高度
+            include_heading_patch: 是否在 PATCH /items/{id} 時一併檢查並更新 `heading`
+            existing_db_record: 從 PostgreSQL 查出的既有狀態 (若提供則自動比對舊值，送出 delete 舊值 + add 新值)
+        """
+        if not collection_id or not picture_id:
+            return False
+
+        ok = True
+
+        # =========================================================
+        # 1. 照片層級 Semantics 與 Heading 智慧比對更新 (Upsert)
+        # =========================================================
+        semantics_payload: Optional[List[Dict[str, str]]] = None
+        if self.enable_semantics_upload:
+            desired_sem = record.build_picture_semantics()
+            if existing_db_record is not None and self.overwrite_existing_semantics:
+                semantics_payload = compute_semantics_upsert_diff(
+                    existing_pairs=existing_db_record.existing_semantics,
+                    desired_items=desired_sem,
+                )
+            else:
+                semantics_payload = desired_sem
+
+        heading_val: Optional[int] = None
+        if include_heading_patch and self.enable_heading_calculation:
+            desired_heading = record.normalized_heading
+            if desired_heading is not None:
+                # 若 DB 中已有完全相同的方位角，則不需重複更新
+                if (
+                    existing_db_record is None
+                    or existing_db_record.existing_heading != desired_heading
+                ):
+                    heading_val = desired_heading
+
+        if semantics_payload or heading_val is not None:
+            patched = await self.api_client.update_item_metadata(
                 collection_id=collection_id,
-                error=error_msg,
-                retry_count=retry_state.attempt_number
+                item_id=picture_id,
+                semantics=semantics_payload if semantics_payload else None,
+                heading=heading_val,
             )
-            self.failure_tracker.record_collection_failure(collection_id)
+            if not patched:
+                logger.warning(
+                    "影像屬性 - 寫入/更新 Picture Semantics/Heading 失敗: KeyName=%s, PicID=%s",
+                    record.keyname,
+                    picture_id,
+                )
+                ok = False
+
+        # =========================================================
+        # 2. 局部物件標註 (Annotations: BBox / Polygon) 新增與覆蓋更新
+        # =========================================================
+        if self.enable_annotations_upload:
+            ann_payloads = (
+                record.build_annotation_payloads(
+                    img_width=img_width or self.default_width,
+                    img_height=img_height or self.default_height,
+                )
+                if record.annotations
+                else []
+            )
+
+            existing_anns: Tuple[AnnotationDBRecord, ...] = (
+                existing_db_record.existing_annotations if existing_db_record else ()
+            )
+
+            if existing_anns:
+                # 建立既有外框的索引: shape_key -> AnnotationDBRecord
+                existing_by_shape: Dict[Tuple[Any, ...], AnnotationDBRecord] = {}
+                for old_ann in existing_anns:
+                    skey = _normalize_shape_key(old_ann.shape)
+                    if skey is not None:
+                        existing_by_shape[skey] = old_ann
+
+                matched_old_ids: set[str] = set()
+
+                for ann in ann_payloads:
+                    skey = _normalize_shape_key(ann["shape"])
+                    if skey is not None and skey in existing_by_shape:
+                        old_ann = existing_by_shape[skey]
+                        matched_old_ids.add(old_ann.annotation_id)
+                        # 相同外框座標：比對標籤差異，若有變更則以 PATCH /annotations/{aid} 進行 delete 舊標籤 + add 新標籤
+                        ann_diff = (
+                            compute_semantics_upsert_diff(old_ann.semantics, ann["semantics"])
+                            if self.overwrite_existing_semantics
+                            else ann["semantics"]
+                        )
+                        if ann_diff:
+                            updated = await self.api_client.patch_item_annotation(
+                                collection_id=collection_id,
+                                item_id=picture_id,
+                                annotation_id=old_ann.annotation_id,
+                                semantics=ann_diff,
+                            )
+                            if not updated:
+                                ok = False
+                    else:
+                        # 全新外框座標：呼叫 POST /annotations
+                        created = await self.api_client.create_item_annotation(
+                            collection_id=collection_id,
+                            item_id=picture_id,
+                            shape=ann["shape"],
+                            semantics=ann["semantics"],
+                        )
+                        if created is None:
+                            ok = False
+
+                # 若啟用 overwrite_existing_annotations，將不再出現在新辨識結果中的舊外框清除
+                if self.overwrite_existing_annotations:
+                    for old_ann in existing_anns:
+                        if old_ann.annotation_id not in matched_old_ids and old_ann.semantics:
+                            delete_ops = [
+                                {"key": k, "value": v, "action": "delete"}
+                                for k, v in old_ann.semantics
+                            ]
+                            deleted = await self.api_client.patch_item_annotation(
+                                collection_id=collection_id,
+                                item_id=picture_id,
+                                annotation_id=old_ann.annotation_id,
+                                semantics=delete_ops,
+                            )
+                            if not deleted:
+                                ok = False
+            else:
+                # 資料庫中尚無任何舊標註，直接為所有新標註呼叫 POST /annotations
+                for ann in ann_payloads:
+                    created = await self.api_client.create_item_annotation(
+                        collection_id=collection_id,
+                        item_id=picture_id,
+                        shape=ann["shape"],
+                        semantics=ann["semantics"],
+                    )
+                    if created is None:
+                        logger.warning(
+                            "影像屬性 - 寫入 Annotation 失敗: KeyName=%s, PicID=%s, Shape=%s",
+                            record.keyname,
+                            picture_id,
+                            ann["shape"],
+                        )
+                        ok = False
+
+        return ok
 
     async def _upload_single_image_impl(
         self,
         collection_id: str,
-        record: ImageRecord,
+        record: StandardImageRecord,
     ) -> bool:
-        """上傳單張影像的實際實現"""
+        """上傳單張影像並附加語意與標註屬性的實際實現"""
         keyname = record.keyname
-
-        # --- 處理 Pandas Timestamp 序列化問題 ---
-        formatted_gps_time = record.gps_time
-        if hasattr(record.gps_time, 'isoformat'):
-            # 如果是 Pandas Timestamp 或 datetime 物件，轉為字串
-            formatted_gps_time = record.gps_time.isoformat()
-        elif not isinstance(record.gps_time, str):
-            formatted_gps_time = str(record.gps_time)
-        # --------------------------------------------
+        formatted_gps_time = record.formatted_gps_time
 
         # 1. 去重檢查
         if self.enable_deduplication and self.dedup_checker:
@@ -349,10 +504,18 @@ class ImageUploader:
             with open(image_path, 'rb') as img_file:
                 form_data = aiohttp.FormData()
                 form_data.add_field("position", str(record.seq))
-                form_data.add_field("isBlurred", "true")
+                form_data.add_field("isBlurred", "true" if record.is_blurred else "false")
                 form_data.add_field("override_capture_time", formatted_gps_time)
                 form_data.add_field("override_latitude", str(record.gps_y))
                 form_data.add_field("override_longitude", str(record.gps_x))
+
+                # 若啟用方位角計算且有值，透過 EXIF override 傳送車頭方向 (供前端 view:azimuth 使用)
+                if self.enable_heading_calculation and record.normalized_heading is not None:
+                    form_data.add_field(
+                        "override_Exif.GPSInfo.GPSImgDirection",
+                        str(record.normalized_heading),
+                    )
+                    form_data.add_field("override_Exif.GPSInfo.GPSImgDirectionRef", "T")
 
                 form_data.add_field(
                     'picture',
@@ -365,7 +528,34 @@ class ImageUploader:
 
                 async with self.session.post(url, data=form_data, headers=auth_headers, timeout=timeout) as resp:
                     if resp.status in [200, 201, 202]:
-                        logger.debug("影像上傳 - 成功: KeyName=%s", keyname)
+                        picture_id = None
+                        img_w, img_h = self.default_width, self.default_height
+                        try:
+                            resp_json = await resp.json()
+                            if isinstance(resp_json, dict):
+                                picture_id = resp_json.get("id")
+                                dims = (
+                                    resp_json.get("properties", {})
+                                    .get("pers:interior_orientation", {})
+                                    .get("sensor_array_dimensions")
+                                )
+                                if isinstance(dims, list) and len(dims) == 2 and dims[0] and dims[1]:
+                                    img_w, img_h = int(dims[0]), int(dims[1])
+                        except Exception:
+                            pass
+
+                        # 3. 上傳成功後，若啟用 Semantics 或 Annotations，立即寫入該照片的附加屬性
+                        if picture_id and (self.enable_semantics_upload or self.enable_annotations_upload):
+                            await self._apply_post_upload_attributes(
+                                collection_id=collection_id,
+                                picture_id=picture_id,
+                                record=record,
+                                img_width=img_w,
+                                img_height=img_h,
+                                include_heading_patch=False,
+                            )
+
+                        logger.debug("影像上傳 - 成功: KeyName=%s, PicID=%s", keyname, picture_id)
                         return True
                     elif resp.status == 409:
                         error_text = await resp.text()
@@ -416,26 +606,12 @@ class ImageUploader:
         self,
         semaphore: asyncio.Semaphore,
         collection_id: str,
-        record: ImageRecord,
+        record: StandardImageRecord,
     ) -> bool:
-        """安全上傳影像（增強版重試機制）"""
+        """安全上傳影像（使用預綁定的指數退避重試器）"""
         async with semaphore:
             try:
-                # 使用指數退避策略：1s, 2s, 4s, 8s, 16s...（上限 30s）
-                upload_with_retry = retry(
-                    stop=stop_after_attempt(self.retry_attempts),
-                    wait=wait_exponential(
-                        multiplier=1,
-                        min=self.retry_min_wait,
-                        max=self.retry_max_wait
-                    ),
-                    retry=retry_if_exception_type(RETRYABLE_EXCEPTIONS),
-                    before_sleep=self._log_retry_attempt,  # 重試前記錄
-                    retry_error_callback=self._log_retry_exhausted,  # 重試用盡時記錄
-                    reraise=False  # 不重新拋出，讓 callback 處理
-                )(self._upload_single_image_impl)
-
-                result = await upload_with_retry(collection_id, record)
+                result = await self._upload_with_retry(collection_id, record)
                 return True if result else False
 
             except ImageAlreadyExistsError:
@@ -499,14 +675,54 @@ class ImageUploader:
             self.failure_tracker.record_collection_failure(collection_id)
         
         return False  # 返回失敗
+
+    async def _sleep_between_batches(self, batch_delay: int) -> None:
+        """
+        資源感知 (Resource-Aware) 的批次間延遲：
+        當 ResourceMonitor 回報 Job Queue 為 safe 時直接跳過長延遲，加速閒置時的處理。
+        """
+        if batch_delay <= 0:
+            return
+        if self.enable_resource_monitor and self.resource_monitor:
+            _, stats = await self.resource_monitor.check_resources()
+            if stats.get("status") == "safe":
+                logger.debug("影像上傳 - Job Queue 安全，跳過批次延遲 (%d 秒)", batch_delay)
+                return
+        await asyncio.sleep(batch_delay)
+
+    @staticmethod
+    def _normalize_to_records(
+        data: Union[pd.DataFrame, SequenceBatch, List[StandardImageRecord]],
+    ) -> List[StandardImageRecord]:
+        """將輸入統一轉為 `List[StandardImageRecord]`（向下相容 DataFrame 輸入）"""
+        if isinstance(data, SequenceBatch):
+            return list(data.records)
+        if isinstance(data, list):
+            return data
+        if isinstance(data, pd.DataFrame):
+            if data.empty:
+                return []
+            records: List[StandardImageRecord] = []
+            for rank, (_, row) in enumerate(data.iterrows(), start=1):
+                if pd.isna(row.get("KeyName")) or pd.isna(row.get("GPSTime")):
+                    continue
+                seq_pos = int(row["seq_position"]) if "seq_position" in row and not pd.isna(row["seq_position"]) else rank
+                records.append(StandardImageRecord.from_row(row, seq=seq_pos))
+            return records
+        return []
     
-    async def upload_sequence(self, df: pd.DataFrame, collection_id: str) -> Dict[str, int]:
-        """上傳完整序列 (整合資源管理與批次清理)"""
-        if df.empty:
+    async def upload_sequence(
+        self,
+        df: Union[pd.DataFrame, SequenceBatch, List[StandardImageRecord]],
+        collection_id: str,
+    ) -> Dict[str, int]:
+        """上傳完整序列 (接收標準化 `StandardImageRecord` 清單或 DataFrame，整合資源管理與批次清理)"""
+        records = self._normalize_to_records(df)
+        if not records:
             return {"successful": 0, "failed": 0, "total": 0}
 
         # 1. 取得批次配置 (動態或預設)
-        sequence_size = len(df)
+        sequence_size = len(records)
         if self.seq_handler:
             batch_config = self.seq_handler.get_batch_config(sequence_size)
         else:
@@ -522,15 +738,14 @@ class ImageUploader:
         logger.info("影像上傳 - 序列啟動: %d 張, Batch: %d, 併發限制: %d", sequence_size, batch_size, batch_config['max_concurrent'])
 
         # 2. 分批處理
-        batches = [df.iloc[i:i + batch_size] for i in range(0, len(df), batch_size)]
+        batches = [records[i:i + batch_size] for i in range(0, len(records), batch_size)]
         semaphore = asyncio.Semaphore(batch_config['max_concurrent'])
         
         total_successful = 0
         total_failed = 0
 
-        # 直接使用注入的 self.session
-        for batch_num, batch_df in enumerate(batches, 1):
-            logger.info("影像上傳 - 處理批次 %d/%d (資料筆數: %d)", batch_num, len(batches), len(batch_df))
+        for batch_num, batch_records in enumerate(batches, 1):
+            logger.info("影像上傳 - 處理批次 %d/%d (資料筆數: %d)", batch_num, len(batches), len(batch_records))
             
             # 資源預檢查
             if self.enable_resource_monitor and self.resource_monitor:
@@ -541,19 +756,13 @@ class ImageUploader:
 
             # 批次預載 KeyName 存在狀態：1 次 IN 查詢取代批次內逐張的個別查詢
             if self.enable_deduplication and self.dedup_checker:
-                batch_keynames = batch_df['KeyName'].dropna().tolist()
+                batch_keynames = [r.keyname for r in batch_records if r.keyname]
                 await self.dedup_checker.preload_keynames(batch_keynames)
 
-            tasks = []
-            for index, row in batch_df.iterrows():
-                # 欄位完整性檢查
-                if pd.isna(row.get('KeyName')) or pd.isna(row.get('GPSTime')):
-                    total_failed += 1
-                    continue
-
-                record = ImageRecord.from_row(row, int(index) + 1)
-                task = self.safe_upload_image(semaphore, collection_id, record)
-                tasks.append(task)
+            tasks = [
+                self.safe_upload_image(semaphore, collection_id, rec)
+                for rec in batch_records
+            ]
             
             if tasks:
                 results = await asyncio.gather(*tasks, return_exceptions=True)
@@ -562,15 +771,18 @@ class ImageUploader:
                 total_successful += batch_successful
                 total_failed += (len(tasks) - batch_successful)
                 
-                # 重要優化：顯式釋放任務物件記憶體並觸發 GC
+                # 顯式釋放任務物件記憶體並觸發 GC
                 tasks.clear()
                 self.memory_gc.collect_if_needed()
                 
-                logger.info("影像上傳 - 批次 %d 完成: 成功 %d, 失敗 %d", batch_num, batch_successful, len(results)-batch_successful)
+                logger.info(
+                    "影像上傳 - 批次 %d 完成: 成功 %d, 失敗 %d",
+                    batch_num, batch_successful, len(results) - batch_successful
+                )
 
-            # 批次延遲
+            # 資源感知批次延遲
             if batch_num < len(batches):
-                await asyncio.sleep(batch_delay)
+                await self._sleep_between_batches(batch_delay)
 
         self.memory_gc.collect_if_needed(force=True)
         
@@ -578,4 +790,99 @@ class ImageUploader:
             "successful": total_successful,
             "failed": total_failed,
             "total": total_successful + total_failed
+        }
+
+    async def backfill_sequence(
+        self,
+        records: List[StandardImageRecord],
+        uploaded_pictures: Dict[str, PictureDBRecord],
+        default_collection_id: Optional[str] = None,
+    ) -> Dict[str, int]:
+        """
+        針對已上傳至 GeoVisio 的既有照片，批次新增或智慧覆蓋更新 (Smart Upsert)
+        車頭方位角 (`heading`)、照片層級 `semantics` (`speed`, `ai_percentage` 等) 與物件標註 `annotations`
+
+        Args:
+            records: 標準化影像記錄清單
+            uploaded_pictures: 從 PostgreSQL 查出的 `{keyname: PictureDBRecord}` 映射（含既有 semantics 與 annotations）
+            default_collection_id: 預設 Collection ID
+
+        Returns:
+            統計結果 `{"successful": int, "failed": int, "skipped": int, "total": int}`
+        """
+        if not records:
+            return {"successful": 0, "failed": 0, "skipped": 0, "total": 0}
+
+        matched_pairs: List[tuple[StandardImageRecord, PictureDBRecord]] = []
+        skipped_count = 0
+        for rec in records:
+            db_pic = uploaded_pictures.get(rec.keyname)
+            if db_pic and (db_pic.collection_id or default_collection_id):
+                matched_pairs.append((rec, db_pic))
+            else:
+                skipped_count += 1
+
+        if not matched_pairs:
+            logger.warning("屬性回填 - 此序列在資料庫中找不到已上傳的照片 (略過 %d 張)", skipped_count)
+            return {
+                "successful": 0,
+                "failed": 0,
+                "skipped": skipped_count,
+                "total": len(records),
+            }
+
+        sequence_size = len(matched_pairs)
+        if self.seq_handler:
+            batch_config = self.seq_handler.get_batch_config(sequence_size)
+        else:
+            batch_config = {"batch_size": 50, "batch_delay": 5, "max_concurrent": 5}
+
+        batch_size = batch_config["batch_size"]
+        batch_delay = batch_config["batch_delay"]
+        semaphore = asyncio.Semaphore(max(batch_config["max_concurrent"], 5))
+
+        batches = [
+            matched_pairs[i : i + batch_size]
+            for i in range(0, len(matched_pairs), batch_size)
+        ]
+
+        total_successful = 0
+        total_failed = 0
+
+        async def _backfill_one(rec: StandardImageRecord, db_pic: PictureDBRecord) -> bool:
+            async with semaphore:
+                cid = db_pic.collection_id or default_collection_id
+                return await self._apply_post_upload_attributes(
+                    collection_id=cid,
+                    picture_id=db_pic.picture_id,
+                    record=rec,
+                    img_width=db_pic.width,
+                    img_height=db_pic.height,
+                    include_heading_patch=True,
+                    existing_db_record=db_pic,
+                )
+
+        for batch_num, batch_items in enumerate(batches, 1):
+            tasks = [_backfill_one(rec, db_pic) for rec, db_pic in batch_items]
+            results = await asyncio.gather(*tasks, return_exceptions=True)
+
+            batch_ok = sum(1 for r in results if r is True)
+            total_successful += batch_ok
+            total_failed += len(results) - batch_ok
+            tasks.clear()
+
+            if batch_num < len(batches):
+                await self._sleep_between_batches(batch_delay)
+
+        logger.info(
+            "屬性回填 - 序列回填/更新完成: 成功=%d, 失敗=%d, 未上傳略過=%d",
+            total_successful,
+            total_failed,
+            skipped_count,
+        )
+        return {
+            "successful": total_successful,
+            "failed": total_failed,
+            "skipped": skipped_count,
+            "total": len(records),
         }
