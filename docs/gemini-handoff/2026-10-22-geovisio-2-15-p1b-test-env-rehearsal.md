@@ -190,6 +190,9 @@ docker exec geovisio_test-db-pg-geovisio-1 psql -U gvs -d geovisio -c "SELECT (S
 ```powershell
 cd D:\geovisio_test
 docker compose -f docker-compose.test.yml -p geovisio_test up -d --no-build --no-deps migrations
+# auth 必須先起來並 healthy（約 60 秒），api-gunicorn 才能啟動；--no-deps 不會自動處理依賴順序
+docker compose -f docker-compose.test.yml -p geovisio_test up -d --no-build --no-deps auth
+docker compose -f docker-compose.test.yml -p geovisio_test ps auth
 docker compose -f docker-compose.test.yml -p geovisio_test up -d --no-build --no-deps api api-gunicorn website nginx
 docker ps --filter "name=geovisio_test" --format "table {{.Names}}\t{{.Image}}\t{{.Status}}"
 ```
@@ -272,6 +275,9 @@ docker compose -f docker-compose.test.yml -p geovisio_test logs migrations
 
 # 4. 啟動
 docker compose -f docker-compose.test.yml -p geovisio_test up -d --no-build --no-deps api api-gunicorn
+
+# api-gunicorn 被重建後 IP 可能改變，而 Nginx 啟動時只解析一次上游位址，不重啟會回 502
+docker compose -f docker-compose.test.yml -p geovisio_test restart nginx
 ```
 
 **遷移失敗時：** 不要重試，保留日誌，直接進 Task 10 回滾演練並回報。遷移失敗本身就是有價值的演練結果。
@@ -320,6 +326,9 @@ Measure-Command {
 
 # 把 D:\geovisio_test\.env 的 GEOVISIO_TEST_IMAGE_TAG 改回 2.9.0-backup
 docker compose -f docker-compose.test.yml -p geovisio_test up -d --no-build --no-deps api api-gunicorn
+
+# api-gunicorn 被重建後 IP 可能改變，而 Nginx 啟動時只解析一次上游位址，不重啟會回 502
+docker compose -f docker-compose.test.yml -p geovisio_test restart nginx
 ```
 
 重跑 Task 5 的驗證表：版本回到 2.9.0、筆數與 Task 7 快照一致、前端可用。記錄回滾總耗時。**這驗證了正式機回滾程序真的可行。**
