@@ -278,6 +278,7 @@ Gemini 從自己的機器驗證（唯讀）：
 6. 執行 `.venv\Scripts\python.exe -m src.main`。
 7. 驗證：照片數、semantics、annotations、heading；從 `http://192.168.61.1:15080/Geovisio/` 能看到這 2 個序列且縮圖與大圖正常。
 8. 記錄上傳耗時與 HTTP 請求次數（用於 P3 的效能比較）。
+9. **中斷續傳基準實驗（2.9.0）：** 用另一個全新序列（若只有一組新資料，改用序列 A 的另一個 CSV 區段），上傳到一半手動中斷（Ctrl+C），再重跑一次。重跑後查詢測試庫：該序列的照片是否全在**同一個** Collection？是否另外產生了標題相同的新 Collection？記錄結果。這是 Task 9 同一實驗在升級後的對照基準。實驗前先用預處理確認這組資料預期會分成幾個序列（機車 20 公尺閾值）。
 
 ## Task 7：演練升級準備（Peter 執行，Gemini 研究）
 
@@ -358,7 +359,7 @@ docker compose -f docker-compose.test.yml -p geovisio_test restart nginx
 - **現有 token 在 2.16.0 是否仍有效：** 上傳是否被 401 拒絕？同時記錄 2.16.0 是否有 `POST /api/users/me/tokens`（官方可直接產生 token，可取代容器內 `_generate_jwt_token()`）。**token 失效是阻擋性發現。**
 - **靜態審查發現的三個風險**（61.2 現行版本推測是 `main` 的 `e72b865`，2026-08-24，Peter 說是「昨天改動之前」；hash 待 Peter 確認）。以下都要**實測**，不要只憑推論下結論：
   1. 舊版 `create_collection` 送 `title`、`description`、`license`、`keywords`、`extent`；2.16.0 公開規格的 `POST /api/collections` 只收 `title` 與 `id`。確認多餘欄位是**被忽略**還是**被拒絕（400）**。若被拒絕，今天的正式上傳程式在升級後完全無法使用，**P2 不可先做**。
-  2. 舊版續傳靠 `find_collection_by_sequence` 比對 `keywords`。若 2.16.0 不保留 `keywords`（用 `GET /api/collections/{id}` 檢查回應有沒有這個欄位），中斷後重跑會**另建新的 Collection**。實測：上傳到一半手動中斷，再重跑，檢查是否產生重複的 Collection（同一段路出現兩個序列）。這種情況上傳不會失敗，但會悄悄產生重複資料，比失敗更危險。
+  2. **舊版續傳比對可能在 2.9.0 就一直沒生效。** `main` 的 `find_collection_by_sequence` **只比對 `keywords`**（不是 title），但內網 2.9.0 的規格裡 `POST /api/collections` 只收 `title`，且整份規格沒有出現 `keywords` 這個字，所以 GET 回應很可能不含 `keywords`。（Gemini 的原始碼審查認為「一直是靠 title 比對成功」，與 `main` 的程式碼不符，以實測為準。）佐證：測試庫（正式庫副本）4,811 個序列中，有 776 個標題重複、多出 784 個序列（約 16%）。**這不是證據**：同一天不同車次可能產生相同的標題（標題只含專案名、日期、序列編號）。要用**對照實驗**判定，且 2.9.0 與目標版本各做一次：上傳到一半手動中斷，再重跑，檢查是否另建了新的 Collection（同一段路出現兩個序列）。這種情況上傳不會失敗，但會悄悄產生重複序列，比失敗更危險。若 2.9.0 基準就會重複，代表這是**既有的問題**，不是升級造成的；若只有目標版本才重複，才是升級造成的回歸。
   3. 舊版 `get_all_collections` 只打一次 `GET /api/collections`，預設只回 100 筆；正式環境有 4,811 個序列，所以這個限制在 2.9.0 就存在，不是升級造成的。只需記錄，並在報告中註明分支版本已由 P1 修正。
 - 記錄：是否成功、HTTP 錯誤、`keywords` 被忽略的影響、semantics／annotations 是否正確寫入、heading 是否正確。
 - **若 legacy 上傳在 2.16.0 失敗或結果錯誤：這是阻擋性發現。** 在報告最上方明確標示「P2 不可先做，必須先完成 P3」。
