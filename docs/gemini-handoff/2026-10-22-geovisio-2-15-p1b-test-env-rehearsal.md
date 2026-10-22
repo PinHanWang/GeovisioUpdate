@@ -127,6 +127,7 @@ Task 11 的最終報告在兩階段都完成後撰寫。
 
 **`nginx.test.conf` 規格：**
 - `location /Geovisio/ { proxy_pass http://website:3000/; }`（結尾 `/` 砍掉前綴，**不得有 `sub_filter`**）。
+- `location /api/ { proxy_pass http://api-gunicorn:5000/api/; }`（**保留 `/api/` 路徑，不可砍前綴**），同樣加 `client_max_body_size 100m`、`proxy_read_timeout 300s` 與標頭。**正式環境的實際行為（2026-10-22 唯讀查證公開網址）：** `https://www.maas.tw/GeovisioBackend/api` 回傳的連結（`xyz`、`xyz-style`、`item-preview` 等）是 `https://www.maas.tw/api/...`，**沒有 `/GeovisioBackend` 前綴**，而且 `https://www.maas.tw/api/map/10/856/445.mvt` 在網域根路徑回 200。所以外層 Nginx 在根路徑也有 `/api/` 的轉發，這點 `MaasPanoramax/README.md` 沒有記載。地圖元件與前端會直接照這些連結抓圖磚、縮圖與大圖。 沒有這個 location，地圖圖磚、縮圖與大圖都會 404（第一階段 Peter 在瀏覽器看到地圖與照片出不來，就是這個原因，不是 2.9.0 或 2.16.0 的問題）。
 - `location /GeovisioBackend/ { proxy_pass http://api-gunicorn:5000/; }`，`client_max_body_size 100m`、`proxy_read_timeout 300s`。
 - 兩個 location 都加 `proxy_set_header Host $http_host;`、`X-Forwarded-Proto $scheme;`、`X-Forwarded-For $remote_addr;`。
 - 檔案開頭註明：**這是推測的設定**。正式 Nginx 由網管管理，Peter 無法取得，標頭與逾時可能和正式不同。**真實 Nginx 的行為只能在 P2 之後用正式網址驗證**；日後若網管提供，再回頭修正這份檔案。
@@ -342,11 +343,15 @@ docker compose -f docker-compose.test.yml -p geovisio_test restart nginx
 | Job 統計 | `GET :15000/api/jobs/stats` | 可回傳，記錄欄位名稱 |
 | 規格 | 下載 `:15000/api/docs/specs.json` 存到 `docs/api-specs/geovisio-2.16.0-specs.json` | 供 P3 Task 1 使用 |
 | 直連查詢 | 對 `duplicate_checker.py` 用到的每張表，在測試庫執行該模組的唯讀 SQL | 全部成功、欄位無缺 |
+| API 連結格式 | `GET :15080/GeovisioBackend/api` 的 `xyz`、`xyz-style`、`item-preview` | 與升級前（2.9.0）的格式相同（`http://192.168.61.1:15080/api/...`，無前綴），且照連結實際抓一張圖磚回 200。**2.16.0 若改變連結格式，正式機的地圖會壞，這是阻擋性發現** |
 | 容器 | `docker ps -a --filter "name=geovisio_test"` | 全部正常，沒有多出 worker |
 | 日誌 | `api`、`api-gunicorn` 日誌 | 無持續性錯誤 |
 
 > [!WARNING]
 > 第一階段 Gemini 對 8 張表的唯讀 SQL 是在**已回滾的 2.9.0** 測試庫上跑的，**不能證明 2.16.0 的 schema 相容**。第二階段重新升級後，必須在 2.16.0 上重跑，並記錄 `pictures`、`sequences` 的欄位清單與新增欄位（`visibility`、`upload_set_id` 等）。
+
+> [!WARNING]
+> **靜態檔案回 200 不等於前端可用。** 第一階段 Gemini 只用 HTTP 檢查就回報「地圖載入正常」，但 Peter 用瀏覽器看到地圖與照片都出不來。前端驗證必須由人用瀏覽器看，並開 F12 的 Network 頁籤，記錄所有失敗的請求網址與狀態碼。
 
 **前端（透過 `http://192.168.61.1:15080/Geovisio/`，需要人工目視；Gemini 沒有瀏覽器時，列成清單請 Peter 複查並回報，不要自己假設正常）：**
 - 瀏覽器開發者工具 Console 無 JS 錯誤、Network 無 4xx/5xx（記錄所有失敗請求的網址與狀態）。

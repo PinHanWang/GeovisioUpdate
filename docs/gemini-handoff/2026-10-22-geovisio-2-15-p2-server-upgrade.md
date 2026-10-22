@@ -200,6 +200,7 @@ docker cp geovisio_dev-db-pg-geovisio-1:/tmp/geovisio_pre_2_15_1.dump D:\geovisi
 | 前端相容 | 瀏覽器開發者工具 Console／Network；**因前端原始碼只有 3.1.7，要多測：地圖載入、點序列播放、搜尋、登入（若啟用）、上傳頁（若有使用）** | 無 4xx/5xx、無 JS 錯誤；任何異常都要在回滾判斷前先回報 |
 | 對外網址 | `https://www.maas.tw/Geovisio/` | 正常 |
 | 搜尋 API | `GET /api/search?limit=1` | 回傳正常 STAC |
+| **API 連結格式與圖磚** | `GET https://www.maas.tw/GeovisioBackend/api` 的 `xyz`、`item-preview` 連結，並實際抓 `https://www.maas.tw/api/map/10/856/445.mvt` | 連結格式與升級前相同（`https://www.maas.tw/api/...`），圖磚回 200。**升級前先記錄現況格式作為對照** |
 | Token | 若有啟用認證，用現有 `GEOVISIO_API_TOKEN` 打需認證的端點 | 仍有效 |
 | Job Queue 統計 | `GET /api/jobs/stats` | 可回傳 |
 | 直連查詢相容 | 對 `duplicate_checker.py` 用到的每張表執行唯讀 `SELECT ... LIMIT 1`（含該模組 SQL 用到的欄位） | 全部成功、欄位無缺 |
