@@ -17,14 +17,13 @@ import logging.config
 import aiohttp
 import asyncpg
 from pathlib import Path
-from typing import Any, Optional, Union
+from typing import Any, List, Optional, Union
 import pandas as pd
 
 # 導入自定義模組
 try:
     from src.adapters import get_upload_adapter, BaseUploadAdapter
     from src.models.schema import SequenceBatch, SequenceDBState, compute_semantics_upsert_diff
-    from src.preprocessing.gps_preprocessor import data_preprocessing
     from src.config.logging_config import LOGGING_CONFIG
     from src.config.settings import Settings
     from src.api.geovisio_api_client import GeoVisioAPIClient
@@ -36,7 +35,6 @@ try:
 except ImportError:
     from .adapters import get_upload_adapter, BaseUploadAdapter
     from .models.schema import SequenceBatch, SequenceDBState, compute_semantics_upsert_diff
-    from .preprocessing.gps_preprocessor import data_preprocessing
     from .config.logging_config import LOGGING_CONFIG
     from .config.settings import Settings
     from .api.geovisio_api_client import GeoVisioAPIClient
@@ -49,12 +47,6 @@ except ImportError:
 # 設定日誌配置
 logging.config.dictConfig(LOGGING_CONFIG)
 logger = logging.getLogger(__name__)
-
-# 各運具類型的序列分割閾值（保留向下相容）
-_VEHICLE_THRESHOLDS: dict[str, dict[str, float]] = {
-    "CAR":        {"time_threshold": 500, "distance_threshold": 200.0},
-    "MOTORCYCLE": {"time_threshold": 300, "distance_threshold": 20.0},
-}
 
 
 class GeoVisioUploadPipeline:
@@ -268,16 +260,6 @@ class GeoVisioUploadPipeline:
         logger.info("流程管理 - 開始透過 %s 前處理檔案: %s", type(self.adapter).__name__, csv_path)
         return await asyncio.to_thread(self.adapter.preprocess_to_dataframe, csv_path)
 
-    def group_by_date(self, df: pd.DataFrame) -> pd.core.groupby.DataFrameGroupBy:
-        """按日期分組資料"""
-        if 'GPSTime' not in df.columns:
-            raise KeyError("DataFrame 找不到 'GPSTime' 欄位")
-
-        df = df.copy()
-        df['GPSTime'] = pd.to_datetime(df['GPSTime'], errors='coerce')
-        df['Date'] = df['GPSTime'].dt.date
-        return df.groupby('Date')
-
     def should_skip_date(self, collection_date: datetime.date) -> bool:
         """
         檢查是否應該跳過指定日期
@@ -342,18 +324,18 @@ class GeoVisioUploadPipeline:
         subproj = subproject_name or self._current_subproject_name
         if isinstance(seq_data, SequenceBatch):
             batch = seq_data
-        else:
-            if seq_data.empty:
+        elif hasattr(self.adapter, "dataframe_to_batch"):
+            if getattr(seq_data, "empty", False):
                 logger.error("流程管理 - 序列資料為空: ID=%s", seq_id)
                 return None
-            batch = SequenceBatch.from_dataframe(
-                seq_df=seq_data,
+            batch = self.adapter.dataframe_to_batch(
+                df=seq_data,
                 seq_id=seq_id,
                 collection_date=collection_date,
-                project_name=Settings.PROJECT_NAME,
                 subproject_name=subproj,
-                vehicle_type=Settings.VEHICLE_TYPE,
             )
+        else:
+            raise TypeError(f"不支援的序列資料型別: {type(seq_data)}")
 
         if not batch.records:
             logger.error("流程管理 - 序列無有效影像記錄: ID=%s", seq_id)
@@ -506,10 +488,11 @@ class GeoVisioUploadPipeline:
     async def upload_date_group(
         self,
         collection_date: datetime.date,
-        group_data: pd.DataFrame
+        group_data: Union[List[SequenceBatch], pd.DataFrame]
     ) -> dict[str, Any]:
         """
         處理單日資料（支援 upload 與 backfill 模式）
+        接收已由 Adapter 封裝之 SequenceBatch 清單，亦向下相容傳入 DataFrame。
 
         Returns:
             結果統計
@@ -519,12 +502,19 @@ class GeoVisioUploadPipeline:
         if self.should_skip_date(collection_date):
             return {"date": collection_date, "total_seq": 0, "successful_seq": 0, "failed_seq": 0, "skipped": True}
 
-        if 'group_id' not in group_data.columns:
-            raise ValueError("DataFrame 中找不到 'group_id' 欄位")
+        batches: List[SequenceBatch] = []
+        if isinstance(group_data, list):
+            batches = group_data
+        elif hasattr(self.adapter, "build_date_sequence_batches") and hasattr(group_data, "groupby"):
+            # 向下相容傳入 DataFrame
+            subproj_path = Path(self._current_subproject_name or "legacy")
+            built = self.adapter.build_date_sequence_batches(group_data, source_path=subproj_path)
+            for _, b_list in built:
+                batches.extend(b_list)
+        else:
+            raise TypeError(f"不支援的群組資料型別: {type(group_data)}")
 
-        seq_data_groups = group_data.groupby('group_id')
-        total_seq = len(seq_data_groups)
-
+        total_seq = len(batches)
         if total_seq == 0:
             logger.warning("流程管理 - 無序列資料: %s", collection_date)
             return {"date": collection_date, "total_seq": 0, "successful_seq": 0, "failed_seq": 0, "skipped": False}
@@ -534,14 +524,15 @@ class GeoVisioUploadPipeline:
         successful_seq = 0
         failed_seq = 0
 
-        for count, (seq_id, seq_data) in enumerate(seq_data_groups, 1):
+        for count, batch in enumerate(batches, 1):
+            seq_id = batch.sequence_id
             logger.info(
                 "流程管理 - 處理序列 %d/%d: ID=%s, 日期=%s",
                 count, total_seq, seq_id, collection_date
             )
             try:
                 collection_id = await self.upload_single_sequence(
-                    seq_data=seq_data,
+                    seq_data=batch,
                     seq_id=seq_id,
                     collection_date=collection_date,
                     subproject_name=self._current_subproject_name,
@@ -583,33 +574,33 @@ class GeoVisioUploadPipeline:
         logger.info("=" * 60)
 
         self._current_subproject_name = csv_path.stem
-        processed_data = await self.process_csv_file(csv_path)
+        # 透過 Adapter load_batches 標準介面載入 [(date, [SequenceBatch, ...]), ...]
+        date_batches = await asyncio.to_thread(self.adapter.load_batches, csv_path)
 
-        if processed_data.empty:
-            logger.warning("流程管理 - CSV 無資料需處理: %s", csv_path.name)
+        if not date_batches:
+            logger.warning("流程管理 - 檔案無資料需處理: %s", csv_path.name)
             return
 
-        grouped_data = self.group_by_date(processed_data)
-        num_dates = len(grouped_data)
+        num_dates = len(date_batches)
         self.stats['total_dates'] += num_dates
 
-        logger.info("流程管理 - CSV %s 包含 %d 個日期組", csv_path.name, num_dates)
+        logger.info("流程管理 - 檔案 %s 包含 %d 個日期組", csv_path.name, num_dates)
 
-        for date_count, (collection_date, group) in enumerate(grouped_data, 1):
+        for date_count, (collection_date, seq_batches) in enumerate(date_batches, 1):
             logger.info(
-                "流程管理 - [CSV %d/%d] 日期進度 [%d/%d]: %s",
+                "流程管理 - [檔案 %d/%d] 日期進度 [%d/%d]: %s",
                 csv_index, csv_total, date_count, num_dates, collection_date
             )
 
             try:
-                result = await self.upload_date_group(collection_date, group)
+                result = await self.upload_date_group(collection_date, seq_batches)
                 if result:
                     self.data_results.append(result)
                     self.stats['total_sequences'] += result.get('total_seq', 0)
                     self.stats['successful_sequences'] += result.get('successful_seq', 0)
                     self.stats['failed_sequences'] += result.get('failed_seq', 0)
 
-                del group
+                del seq_batches
                 gc.collect()
 
                 if date_count < num_dates:
@@ -621,7 +612,7 @@ class GeoVisioUploadPipeline:
             except Exception as e:
                 logger.error("日期 %s 處理中斷: %s", collection_date, str(e))
 
-        del processed_data, grouped_data
+        del date_batches
         gc.collect()
         logger.info("流程管理 - CSV 處理完成: %s", csv_path.name)
 

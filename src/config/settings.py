@@ -77,6 +77,14 @@ def _env_str(env_key: str, cfg_path: str, default: str) -> str:
     return str(c) if c is not None else default
 
 
+def _env_float(env_key: str, cfg_path: str, default: float) -> float:
+    v = os.getenv(env_key)
+    if v is not None:
+        return float(v)
+    c = _cfg_get(cfg_path)
+    return float(c) if c is not None else default
+
+
 # ============================================================
 @dataclass(frozen=True)
 class BatchTier:
@@ -231,6 +239,16 @@ class Settings:
     DOCKER_CONTAINER_NAME: str       = _env_str("DOCKER_CONTAINER_NAME",       "docker.container_name",         "geovisio_dev-api-1")
     MONITOR_INTERVAL: int            = _env_int("MONITOR_INTERVAL",            "docker.monitor_interval",       300)
     MONITOR_MEM_THRESHOLD_MB: int    = _env_int("MONITOR_MEM_THRESHOLD_MB",    "docker.monitor_mem_threshold_mb", 3072)
+
+    # ========================================
+    # 標準資料轉接器 (StandardSchemaAdapter) 設定
+    # ========================================
+    STANDARD_TIME_THRESHOLD: float     = _env_float("STANDARD_TIME_THRESHOLD",     "adapter.standard.default_time_threshold",     300.0)
+    STANDARD_DISTANCE_THRESHOLD: float = _env_float("STANDARD_DISTANCE_THRESHOLD", "adapter.standard.default_distance_threshold", 100.0)
+    STANDARD_PROJECT_NAME: str         = _env_str("STANDARD_PROJECT_NAME",         "adapter.standard.default_project_name",         "StandardUpload")
+    STANDARD_TIMEZONE: str             = _env_str("STANDARD_TIMEZONE",             "adapter.standard.timezone",                     "Asia/Taipei")
+    STANDARD_AUTO_HEADING: bool        = _env_bool("STANDARD_AUTO_HEADING",        "adapter.standard.auto_heading",                True)
+    STANDARD_FALLBACK_IMAGE_SIZE: Optional[list[int]] = _cfg_get("adapter.standard.fallback_image_size")
 
     # ============================================================
 

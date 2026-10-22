@@ -344,6 +344,8 @@ docker compose -f docker-compose.test.yml -p geovisio_test restart nginx
 | 規格 | 下載 `:15000/api/docs/specs.json` 存到 `docs/api-specs/geovisio-2.16.0-specs.json` | 供 P3 Task 1 使用 |
 | 直連查詢 | 對 `duplicate_checker.py` 用到的每張表，在測試庫執行該模組的唯讀 SQL | 全部成功、欄位無缺 |
 | API 連結格式 | `GET :15080/GeovisioBackend/api` 的 `xyz`、`xyz-style`、`item-preview` | 與升級前（2.9.0）的格式相同（`http://192.168.61.1:15080/api/...`，無前綴），且照連結實際抓一張圖磚回 200。**2.16.0 若改變連結格式，正式機的地圖會壞，這是阻擋性發現** |
+| **可見度分布** | 測試庫：`SELECT visibility, count(*) FROM pictures GROUP BY 1`、`sequences` 同樣查；**不登入**（匿名）`GET /api/collections` 取得總數 | 既有照片與序列遷移後對匿名使用者仍可見，`sequences` 總數 4,811。若遷移把它們誤設成僅擁有者可見，沒登入的使用者將看不到任何資料，這是阻擋性發現 |
+| **前端補充檢查（Peter 瀏覽器）** | 搜尋地名；直接用網址開某個序列；新資料上傳後，照片檢視器是否顯示、前進後退箭頭是否切換 | 都正常。第一階段的短流程已確認底圖、網格、縮放、點選軌跡、Console 與 Network 正常 |
 | 容器 | `docker ps -a --filter "name=geovisio_test"` | 全部正常，沒有多出 worker |
 | 日誌 | `api`、`api-gunicorn` 日誌 | 無持續性錯誤 |
 
