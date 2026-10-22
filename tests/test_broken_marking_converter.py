@@ -4,7 +4,9 @@
 使用小型合成資料（不含任何真實設施資料），驗證：
 - 檔名、時間、座標、外框的解析
 - 重複外框去除、無效列處理、GeoVisio 找不到的照片略過
-- 模型名稱有指定才寫入、沒指定有明確標記
+- 案號轉成「YYYY年第N分案」並寫在照片層級；指定案號排除
+- 交通桿：類別去掉括號後綴、模型改為 TMS_RoadAssets、破損狀態來自括號後綴
+- 破損狀態欄位 condition：標線預設為破損，交通桿依括號後綴
 - 輸出能通過 StandardSchemaAdapter 的驗證並讀回，bbox_norm 保留到寫入時才換算
 """
 
@@ -16,15 +18,22 @@ from pathlib import Path
 from src.adapters.standard_adapter import StandardSchemaAdapter
 from src.tools.broken_marking_to_standard import (
     CASE_KEY,
+    CONDITION_BROKEN,
+    CONDITION_INTACT,
+    CONDITION_KEY,
     DEFAULT_MODEL_NAME,
     FACILITY_KEY,
     LABEL_KEY,
+    ROAD_ASSETS_MODEL_NAME,
+    case_to_label,
     convert_rows,
     extract_keyname,
     keyname_to_iso,
     main,
     parse_bbox,
     parse_point,
+    split_marking_name,
+    to_chinese_numeral,
 )
 
 KEY_A = "20260422103132809_S966JPEB0"
@@ -45,6 +54,14 @@ def make_row(keyname=KEY_A, facility="TPE-1", label="左轉箭頭", box=("0.4922
     }
     row.update(override)
     return row
+
+
+def extras_of(annotation):
+    return {e["key"]: e["value"] for e in annotation.get("extra_semantics", [])}
+
+
+def photo_cases(record):
+    return [s["value"] for s in record.get("semantics", []) if s["key"] == CASE_KEY]
 
 
 class TestParsing(unittest.TestCase):
@@ -75,6 +92,46 @@ class TestParsing(unittest.TestCase):
         self.assertIsNotNone(parse_bbox(make_row(w="1.000000")))  # 寬度剛好等於影像寬度是合法的
 
 
+class TestCaseLabel(unittest.TestCase):
+    """案號 → 「YYYY年第N分案」"""
+
+    def test_seven_digit_codes_carry_their_own_year(self):
+        self.assertEqual(case_to_label("2026001"), "2026年第一分案")
+        self.assertEqual(case_to_label("2026005"), "2026年第五分案")
+        self.assertEqual(case_to_label("2026006"), "2026年第六分案")
+
+    def test_short_codes_use_short_case_year(self):
+        self.assertEqual(case_to_label("1"), "2025年第一分案")
+        self.assertEqual(case_to_label("6"), "2025年第六分案")
+        self.assertEqual(case_to_label("3", short_case_year=2024), "2024年第三分案")
+
+    def test_chinese_numerals_for_two_digit_numbers(self):
+        self.assertEqual([to_chinese_numeral(n) for n in (1, 9, 10, 11, 19, 20, 21, 99)],
+                         ["一", "九", "十", "十一", "十九", "二十", "二十一", "九十九"])
+        self.assertEqual(case_to_label("2026010"), "2026年第十分案")
+        self.assertEqual(case_to_label("2026021"), "2026年第二十一分案")
+
+    def test_unrecognized_or_zero_returns_none(self):
+        for bad in ("2026000", "0", "abc", "", None, "20260001", "123"):
+            self.assertIsNone(case_to_label(bad), bad)
+
+    def test_whitespace_is_ignored(self):
+        self.assertEqual(case_to_label(" 2026001 "), "2026年第一分案")
+
+
+class TestSplitMarkingName(unittest.TestCase):
+    def test_pole_suffix_becomes_condition(self):
+        self.assertEqual(split_marking_name("交通桿(破損)"), ("交通桿", CONDITION_BROKEN))
+        self.assertEqual(split_marking_name("交通桿(未破損)"), ("交通桿", CONDITION_INTACT))
+
+    def test_fullwidth_parentheses(self):
+        self.assertEqual(split_marking_name("交通桿（破損）"), ("交通桿", CONDITION_BROKEN))
+
+    def test_plain_names_are_unchanged(self):
+        self.assertEqual(split_marking_name("車道線"), ("車道線", None))
+        self.assertEqual(split_marking_name("枕木紋行人穿越道線"), ("枕木紋行人穿越道線", None))
+
+
 class TestConvertRows(unittest.TestCase):
     def test_groups_rows_into_one_record_per_photo(self):
         rows = [
@@ -90,15 +147,16 @@ class TestConvertRows(unittest.TestCase):
         self.assertEqual(by_key[KEY_A]["capture_time"], "2026-04-22T10:31:32.809+08:00")
         self.assertEqual((by_key[KEY_A]["lon"], by_key[KEY_A]["lat"]), (121.507977, 25.022399))
 
-    def test_annotation_fields(self):
-        records, _ = convert_rows([make_row(KEY_A, "F1", "左轉箭頭", case="2026005")], model_name="YOLOv11/1.0")
+    def test_annotation_fields_for_a_marking(self):
+        records, _ = convert_rows([make_row(KEY_A, "F1", "左轉箭頭", case="2026005")], model_name=DEFAULT_MODEL_NAME)
         ann = records[0]["annotations"][0]
         self.assertEqual(ann["bbox_norm"], [0.4922, 0.7883, 0.0966, 0.1153])
         self.assertEqual(ann["label_key"], LABEL_KEY)
         self.assertEqual(ann["label_value"], "左轉箭頭")
-        self.assertEqual(ann["model_name"], "YOLOv11/1.0")
-        extras = {e["key"]: e["value"] for e in ann["extra_semantics"]}
-        self.assertEqual(extras, {FACILITY_KEY: "F1", CASE_KEY: "2026005"})
+        self.assertEqual(ann["model_name"], DEFAULT_MODEL_NAME)
+        # 案號在照片層級，辨識框上只有設施編號與破損狀態
+        self.assertEqual(extras_of(ann), {FACILITY_KEY: "F1", CONDITION_KEY: CONDITION_BROKEN})
+        self.assertEqual(photo_cases(records[0]), ["2026年第五分案"])
 
     def test_model_name_only_written_when_given(self):
         rows = [make_row()]
@@ -116,8 +174,7 @@ class TestConvertRows(unittest.TestCase):
         self.assertEqual(report["duplicate_boxes_dropped"], [
             {"keyname": KEY_A, "facility_id": "F2", "kept_facility_id": "F1"},
         ])
-        extras = {e["key"]: e["value"] for e in records[0]["annotations"][0]["extra_semantics"]}
-        self.assertEqual(extras[FACILITY_KEY], "F1")  # 保留第一筆
+        self.assertEqual(extras_of(records[0]["annotations"][0])[FACILITY_KEY], "F1")  # 保留第一筆
 
     def test_same_box_with_different_label_is_not_a_duplicate(self):
         rows = [make_row(KEY_A, "F1", "左轉箭頭"), make_row(KEY_A, "F2", "停止線")]
@@ -170,82 +227,203 @@ class TestConvertRows(unittest.TestCase):
         self.assertEqual([r["keyname"] for r in first], [KEY_B, KEY_C, KEY_A])  # 依拍攝時間由舊到新
 
 
+class TestCaseHandling(unittest.TestCase):
+    def test_case_is_written_on_the_photo_with_all_distinct_values(self):
+        """同一張照片的辨識框來自不同案號時，兩個案號都寫在照片上（同一個 key 多個值）"""
+        rows = [
+            make_row(KEY_A, "F1", "停止線", case="1"),
+            make_row(KEY_A, "F2", "車道線", box=("0.3", "0.4", "0.1", "0.2"), case="2026001"),
+            make_row(KEY_A, "F3", "車道線", box=("0.6", "0.4", "0.1", "0.2"), case="2026001"),  # 重複的案號只寫一次
+        ]
+        records, _ = convert_rows(rows)
+        self.assertEqual(photo_cases(records[0]), ["2025年第一分案", "2026年第一分案"])
+        for ann in records[0]["annotations"]:
+            self.assertNotIn(CASE_KEY, extras_of(ann))
+
+    def test_case_level_annotation_and_both(self):
+        row = make_row(case="2026001")
+        ann_only, _ = convert_rows([row], case_level="annotation")
+        both, _ = convert_rows([row], case_level="both")
+        self.assertEqual(photo_cases(ann_only[0]), [])
+        self.assertEqual(extras_of(ann_only[0]["annotations"][0])[CASE_KEY], "2026年第一分案")
+        self.assertEqual(photo_cases(both[0]), ["2026年第一分案"])
+        self.assertEqual(extras_of(both[0]["annotations"][0])[CASE_KEY], "2026年第一分案")
+
+    def test_case_2026000_is_excluded_by_default_and_reported(self):
+        rows = [make_row(KEY_A, "F-keep", case="2026001"), make_row(KEY_B, "F-drop", case="2026000")]
+        records, report = convert_rows(rows)
+        self.assertEqual([r["keyname"] for r in records], [KEY_A])
+        self.assertEqual(report["excluded_by_case"], [{"index": 1, "facility_id": "F-drop", "case": "2026000"}])
+
+    def test_excluded_cases_can_be_cleared(self):
+        records, report = convert_rows([make_row(case="2026000")], excluded_cases=())
+        self.assertEqual(len(records), 1)
+        self.assertEqual(report["excluded_by_case"], [])
+        # 2026000 無法轉成分案名稱，保留原值並列入報告
+        self.assertEqual(photo_cases(records[0]), ["2026000"])
+        self.assertEqual(report["unrecognized_case_values"], {"2026000": 1})
+
+    def test_photo_only_loses_the_excluded_rows(self):
+        rows = [make_row(KEY_A, "F1", "停止線", case="2026001"),
+                make_row(KEY_A, "F2", "車道線", box=("0.3", "0.4", "0.1", "0.2"), case="2026000")]
+        records, _ = convert_rows(rows)
+        self.assertEqual(len(records[0]["annotations"]), 1)
+        self.assertEqual(photo_cases(records[0]), ["2026年第一分案"])
+
+    def test_unrecognized_case_is_kept_raw_and_reported(self):
+        records, report = convert_rows([make_row(case="ABC-9")])
+        self.assertEqual(photo_cases(records[0]), ["ABC-9"])
+        self.assertEqual(report["unrecognized_case_values"], {"ABC-9": 1})
+
+    def test_empty_case_writes_no_case_semantics(self):
+        records, _ = convert_rows([make_row(case="")])
+        self.assertEqual(photo_cases(records[0]), [])
+
+    def test_report_lists_case_mapping(self):
+        rows = [make_row(KEY_A, "F1", case="1"), make_row(KEY_B, "F2", box=("0.3", "0.4", "0.1", "0.2"), case="2026001")]
+        _, report = convert_rows(rows)
+        self.assertEqual(report["case_mapping"], {
+            "1": {"label": "2025年第一分案", "rows": 1},
+            "2026001": {"label": "2026年第一分案", "rows": 1},
+        })
+
+
+class TestTrafficPoleAndCondition(unittest.TestCase):
+    def test_pole_gets_category_model_and_condition(self):
+        rows = [
+            make_row(KEY_A, "P1", "交通桿(破損)"),
+            make_row(KEY_B, "P2", "交通桿(未破損)", box=("0.5", "0.5", "0.2", "0.2")),
+        ]
+        records, _ = convert_rows(rows, model_name=DEFAULT_MODEL_NAME)
+        by_key = {r["keyname"]: r["annotations"][0] for r in records}
+        for key, cond in ((KEY_A, CONDITION_BROKEN), (KEY_B, CONDITION_INTACT)):
+            ann = by_key[key]
+            self.assertEqual(ann["label_value"], "交通桿")  # 括號後綴不留在類別名稱
+            self.assertEqual(ann["model_name"], ROAD_ASSETS_MODEL_NAME)
+            self.assertEqual(extras_of(ann)[CONDITION_KEY], cond)
+        self.assertEqual(ROAD_ASSETS_MODEL_NAME, "TMS_RoadAssets")
+
+    def test_marking_gets_default_model_and_default_condition(self):
+        records, _ = convert_rows([make_row(label="車道線")], model_name=DEFAULT_MODEL_NAME)
+        ann = records[0]["annotations"][0]
+        self.assertEqual(ann["model_name"], "TMS_TrafficLine_Broken")
+        self.assertEqual(extras_of(ann)[CONDITION_KEY], CONDITION_BROKEN)
+
+    def test_default_condition_can_be_disabled_but_poles_keep_theirs(self):
+        rows = [make_row(KEY_A, "M1", "車道線"), make_row(KEY_B, "P1", "交通桿(未破損)")]
+        records, _ = convert_rows(rows, default_condition=None)
+        by_key = {r["keyname"]: r["annotations"][0] for r in records}
+        self.assertNotIn(CONDITION_KEY, extras_of(by_key[KEY_A]))
+        self.assertEqual(extras_of(by_key[KEY_B])[CONDITION_KEY], CONDITION_INTACT)
+
+    def test_model_by_category_can_be_overridden(self):
+        records, _ = convert_rows([make_row(label="車道線")], model_name="X/1", model_by_category={"車道線": "Y/2"})
+        self.assertEqual(records[0]["annotations"][0]["model_name"], "Y/2")
+
+    def test_same_box_with_conflicting_conditions_is_not_merged(self):
+        """同照片同座標卻一個破損一個未破損，是矛盾資料，不能被當成重複而悄悄丟掉其中一個"""
+        rows = [make_row(KEY_A, "P1", "交通桿(破損)"), make_row(KEY_A, "P2", "交通桿(未破損)")]
+        _, report = convert_rows(rows)
+        self.assertEqual(report["output_annotations"], 2)
+        self.assertEqual(report["duplicate_boxes_dropped"], [])
+
+    def test_report_counts_category_and_condition(self):
+        rows = [make_row(KEY_A, "P1", "交通桿(破損)"), make_row(KEY_B, "P2", "交通桿(未破損)"),
+                make_row(KEY_C, "M1", "車道線")]
+        _, report = convert_rows(rows)
+        self.assertEqual(report["condition_counts"], {
+            "交通桿|破損": 1, "交通桿|未破損": 1, "車道線|破損": 1,
+        })
+        self.assertEqual(report["label_counts"], {"交通桿": 2, "車道線": 1})
+
+
 class TestEndToEndWithStandardAdapter(unittest.TestCase):
     """轉出的 JSONL 必須能通過標準 Adapter 的驗證，且 bbox_norm 保留到寫入時才換算"""
 
     def test_output_loads_through_standard_adapter(self):
         rows = [
-            make_row(KEY_A, "F1", "左轉箭頭"),
-            make_row(KEY_A, "F2", "停止線", box=("0.3", "0.4", "0.1", "0.2")),
-            make_row(KEY_B, "F3", "車道線", box=("0.5", "0.5", "0.2", "0.2"), case="1"),
+            make_row(KEY_A, "F1", "左轉箭頭", case="2026001"),
+            make_row(KEY_A, "F2", "交通桿(破損)", box=("0.3", "0.4", "0.1", "0.2"), case="1"),
+            make_row(KEY_B, "F3", "車道線", box=("0.5", "0.5", "0.2", "0.2"), case="6"),
         ]
         lookup = lambda names: {KEY_A: "seq-1", KEY_B: "seq-2"}  # noqa: E731
         with tempfile.TemporaryDirectory() as tmp:
-            src = Path(tmp) / "in.json"
             out = Path(tmp) / "out.jsonl"
-            src.write_text(json.dumps(rows, ensure_ascii=False), encoding="utf-8")
-            records, _ = convert_rows(rows, model_name="YOLOv11/1.0", sequence_lookup=lookup)
+            records, _ = convert_rows(rows, model_name=DEFAULT_MODEL_NAME, sequence_lookup=lookup)
             out.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in records), encoding="utf-8")
-
             batches = StandardSchemaAdapter(fallback_image_size=None).load_batches(out)
 
-        loaded = [rec for _, seqs in batches for b in seqs for rec in b.records]
+        loaded = {rec.keyname: rec for _, seqs in batches for b in seqs for rec in b.records}
         self.assertEqual(len(loaded), 2)
-        self.assertEqual(sum(len(r.annotations) for r in loaded), 3)  # 沒有任何辨識框被丟掉
-        ann = next(a for r in loaded if r.keyname == KEY_A for a in r.annotations if a.label_value == "左轉箭頭")
-        self.assertIsNone(ann.shape_px)  # 延後換算
-        self.assertEqual(ann.bbox_norm, (0.4922, 0.7883, 0.0966, 0.1153))
-        self.assertEqual(ann.model_name, "YOLOv11/1.0")
-        # 寫入時以資料庫寬高換算
-        payload = next(r for r in loaded if r.keyname == KEY_A).build_annotation_payloads(img_width=1920, img_height=1080)
-        keys = {s["key"] for p in payload for s in p["semantics"]}
-        self.assertIn(LABEL_KEY, keys)
-        self.assertIn(f"detection_model[{LABEL_KEY}=左轉箭頭]", keys)
-        self.assertIn(FACILITY_KEY, keys)
-        self.assertIn(CASE_KEY, keys)
+        self.assertEqual(sum(len(r.annotations) for r in loaded.values()), 3)  # 沒有任何辨識框被丟掉
+        a = loaded[KEY_A]
+        # 照片層級：兩個案號都在
+        self.assertEqual(sorted(s.value for s in a.semantics if s.key == CASE_KEY),
+                         ["2025年第一分案", "2026年第一分案"])
+        # bbox 延後換算
+        marking = next(x for x in a.annotations if x.label_value == "左轉箭頭")
+        self.assertIsNone(marking.shape_px)
+        self.assertEqual(marking.bbox_norm, (0.4922, 0.7883, 0.0966, 0.1153))
+        # 寫入端 payload：類別、模型、破損狀態、設施編號
+        sem_by_label = {}
+        for p in a.build_annotation_payloads(img_width=1920, img_height=1080):
+            sem = {s["key"]: s["value"] for s in p["semantics"]}
+            sem_by_label[sem[LABEL_KEY]] = sem
+        self.assertEqual(sem_by_label["左轉箭頭"]["detection_model[marking_type=左轉箭頭]"], "TMS_TrafficLine_Broken")
+        self.assertEqual(sem_by_label["左轉箭頭"][CONDITION_KEY], CONDITION_BROKEN)
+        self.assertEqual(sem_by_label["交通桿"]["detection_model[marking_type=交通桿]"], "TMS_RoadAssets")
+        self.assertEqual(sem_by_label["交通桿"][CONDITION_KEY], CONDITION_BROKEN)
+        self.assertEqual(sem_by_label["交通桿"][FACILITY_KEY], "F2")
+        self.assertNotIn(CASE_KEY, sem_by_label["交通桿"])  # 案號不在辨識框上
 
 
 class TestCli(unittest.TestCase):
-    def test_main_writes_jsonl_and_report_without_database(self):
+    def _run_cli(self, rows=None, *extra):
         with tempfile.TemporaryDirectory() as tmp:
             src = Path(tmp) / "in.json"
             out = Path(tmp) / "out.jsonl"
-            src.write_text(json.dumps([make_row()], ensure_ascii=False), encoding="utf-8")
-            code = main(["--input", str(src), "--output", str(out), "--model-name", "YOLOv11/1.0"])
-            self.assertEqual(code, 0)
-            lines = out.read_text(encoding="utf-8").strip().splitlines()
-            self.assertEqual(len(lines), 1)
-            report = json.loads(Path(str(out) + ".report.json").read_text(encoding="utf-8"))
-            self.assertEqual(report["output_annotations"], 1)
-            self.assertFalse(report["model_name_missing"])
-
-    def _run_cli(self, *extra):
-        with tempfile.TemporaryDirectory() as tmp:
-            src = Path(tmp) / "in.json"
-            out = Path(tmp) / "out.jsonl"
-            src.write_text(json.dumps([make_row()], ensure_ascii=False), encoding="utf-8")
+            src.write_text(json.dumps(rows or [make_row()], ensure_ascii=False), encoding="utf-8")
             self.assertEqual(main(["--input", str(src), "--output", str(out), *extra]), 0)
-            return json.loads(out.read_text(encoding="utf-8").strip().splitlines()[0])
+            report = json.loads(Path(str(out) + ".report.json").read_text(encoding="utf-8"))
+            return [json.loads(x) for x in out.read_text(encoding="utf-8").strip().splitlines()], report
+
+    def test_main_writes_jsonl_and_report_without_database(self):
+        records, report = self._run_cli()
+        self.assertEqual(len(records), 1)
+        self.assertEqual(report["output_annotations"], 1)
+        self.assertFalse(report["model_name_missing"])
 
     def test_default_model_name_is_tms_trafficline_broken(self):
-        """不指定 --model-name 時，辨識框預設帶 TMS_TrafficLine_Broken"""
-        rec = self._run_cli()
-        self.assertEqual(rec["annotations"][0]["model_name"], "TMS_TrafficLine_Broken")
+        records, _ = self._run_cli()
+        self.assertEqual(records[0]["annotations"][0]["model_name"], "TMS_TrafficLine_Broken")
         self.assertEqual(DEFAULT_MODEL_NAME, "TMS_TrafficLine_Broken")
 
     def test_model_name_can_be_overridden_or_cleared(self):
-        self.assertEqual(self._run_cli("--model-name", "Other/2.0")["annotations"][0]["model_name"], "Other/2.0")
-        self.assertNotIn("model_name", self._run_cli("--model-name", "")["annotations"][0])
+        self.assertEqual(self._run_cli(None, "--model-name", "Other/2.0")[0][0]["annotations"][0]["model_name"], "Other/2.0")
+        self.assertNotIn("model_name", self._run_cli(None, "--model-name", "")[0][0]["annotations"][0])
 
-    def test_model_name_becomes_detection_model_semantic(self):
-        """模型名稱最終寫入 GeoVisio 的位置：detection_model[marking_type=<類別>]"""
-        with tempfile.TemporaryDirectory() as tmp:
-            out = Path(tmp) / "out.jsonl"
-            records, _ = convert_rows([make_row(label="停止線")], model_name=DEFAULT_MODEL_NAME)
-            out.write_text(json.dumps(records[0], ensure_ascii=False), encoding="utf-8")
-            rec = [r for _, s in StandardSchemaAdapter(fallback_image_size=None).load_batches(out) for b in s for r in b.records][0]
-        sem = {s["key"]: s["value"] for s in rec.build_annotation_payloads(1920, 1080)[0]["semantics"]}
-        self.assertEqual(sem["detection_model[marking_type=停止線]"], "TMS_TrafficLine_Broken")
+    def test_poles_use_road_assets_model_by_default(self):
+        records, _ = self._run_cli([make_row(label="交通桿(破損)")])
+        self.assertEqual(records[0]["annotations"][0]["model_name"], "TMS_RoadAssets")
+
+    def test_model_override_option(self):
+        records, _ = self._run_cli([make_row(label="車道線")], "--model-override", "車道線=Z/1")
+        self.assertEqual(records[0]["annotations"][0]["model_name"], "Z/1")
+
+    def test_case_options(self):
+        rows = [make_row(case="2026001"), make_row(KEY_B, "F2", case="2026000")]
+        records, report = self._run_cli(rows)
+        self.assertEqual(len(records), 1)  # 2026000 預設排除
+        records, _ = self._run_cli(rows, "--no-exclude-case")
+        self.assertEqual(len(records), 2)
+        records, _ = self._run_cli([make_row(case="3")], "--short-case-year", "2024")
+        self.assertEqual(photo_cases(records[0]), ["2024年第三分案"])
+        records, _ = self._run_cli([make_row(case="2026001")], "--case-level", "annotation")
+        self.assertEqual(photo_cases(records[0]), [])
+
+    def test_default_condition_option(self):
+        records, _ = self._run_cli(None, "--default-condition", "")
+        self.assertNotIn(CONDITION_KEY, extras_of(records[0]["annotations"][0]))
 
     def test_main_rejects_non_array_input(self):
         with tempfile.TemporaryDirectory() as tmp:
