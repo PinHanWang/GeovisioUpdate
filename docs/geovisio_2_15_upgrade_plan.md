@@ -1,5 +1,9 @@
 # GeoVisio `2.9.0` ➔ `2.15.1` 全系統升級與 `GeovisioUpdate` 適配規劃書
 
+> [!IMPORTANT]
+> **目標版本更新（2026-10-22）：** 查證 Docker Hub，`panoramax/api` 最新正式版是 **2.16.0**（2026-10-01），本文件中的 2.15.1 為當時的假設，現為**備案**。執行以 `docs/gemini-handoff/` 下的交接文件為準。內網 2.9.0 實測已有精簡版 `/api/upload_sets`（見 `docs/api-specs/geovisio-2.9.0-specs.json`），本文件「UploadSet 是 2.15.1 新功能」的說法不精確。
+
+
 本規劃書評估將現行街景平台從 **GeoVisio `2.9.0`** 直接升級至最新穩定版 **`2.15.1`** 的完整工程方案，涵蓋兩大核心部分：
 1. **Part A — 伺服器端升級規劃**（`D:\MyProject\MaasPanoramax\docker-compose.yml` / 正式機 `192.168.61.1` `D:\geovisio_dev`）
 2. **Part B — 上傳與回填引擎升級規劃**（`D:\MyProject\GeovisioUpdate` 全面切換至 `2.15.1` 原生 `UploadSet` 一階段上傳與直達路由）

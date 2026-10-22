@@ -1,17 +1,17 @@
-# GeoVisio 2.15.1 升級 P1b：隔離測試環境與升級演練（交付 Gemini 執行）
+# GeoVisio 2.16.0 升級 P1b：隔離測試環境與升級演練（交付 Gemini 執行）
 
 **專案：** MaasPanoramax（`D:\MyProject\MaasPanoramax`，部署設定）＋ GeovisioUpdate（上傳引擎，用於測試上傳）
 
 **前置條件：** P0、P1 已完成，且 Peter 已回覆「繼續」。
 
-**背景：** 正式機 `192.168.61.1` 有 4,811 個序列、452,080 張照片，**資料不可遺失**。前端實際上是 2025-07-01 的上游 website 3.1.7 加上 TMS patch，與 GeoVisio 2.15.1 的相容性從未驗證。Peter 決定先在**同一台機器上建隔離測試環境**，用正式資料的副本完整演練一次升級，再動正式機。
+**背景：** 正式機 `192.168.61.1` 有 4,811 個序列、452,080 張照片，**資料不可遺失**。前端實際上是 2025-07-01 的上游 website 3.1.7 加上 TMS patch，與 GeoVisio 2.16.0 的相容性從未驗證。Peter 決定先在**同一台機器上建隔離測試環境**，用正式資料的副本完整演練一次升級，再動正式機。
 
 **這份文件的目標：**
 1. 建一組和正式環境完全隔離的測試堆疊（獨立專案名稱、port、資料庫、照片目錄）。
-2. 用正式資料庫的副本，先在 2.9.0 重現現況，再演練升級到 2.15.1，**實測遷移耗時、備份耗時、回滾耗時**。
-3. 驗證前端 3.1.7（含 TMS patch）在 2.15.1 後端下能否正常運作。
-4. 驗證**現行的 GeovisioUpdate（legacy 流程）能否上傳到 2.15.1**。若不行，P2 不能先做。
-5. 讓 P3 的開發與整合測試有 2.15.1 可打，**不必碰正式機**。
+2. 用正式資料庫的副本，先在 2.9.0 重現現況，再演練升級到 2.16.0，**實測遷移耗時、備份耗時、回滾耗時**。
+3. 驗證前端 3.1.7（含 TMS patch）在 2.16.0 後端下能否正常運作。
+4. 驗證**現行的 GeovisioUpdate（legacy 流程）能否上傳到 2.16.0**。若不行，P2 不能先做。
+5. 讓 P3 的開發與整合測試有 2.16.0 可打，**不必碰正式機**。
 
 ## 全域限制
 
@@ -39,7 +39,7 @@
 | `build:` | 共用區塊有 `build:` | **測試檔不得有 `build:`**，以免映像缺失時自行建置舊原始碼 |
 | GeovisioUpdate 的 `.env` | 指向正式 URL 與正式資料庫 | **不要修改 `.env`**。測試時用 PowerShell 臨時環境變數覆蓋，並先確認印出的設定（見 Task 6） |
 
-**GeovisioUpdate 實際上傳的目標是正式的 `api-gunicorn`（host port 3000），不是 5000 的 ssl-api。** 正式的 `api-gunicorn` 設了 `API_FORCE_AUTH_ON_UPLOAD: True` 與 OIDC，所以上傳要帶 token。測試環境必須走同一條認證路徑，才能驗證「2.15.1 之後現有 token 是否仍有效」。因此：
+**GeovisioUpdate 實際上傳的目標是正式的 `api-gunicorn`（host port 3000），不是 5000 的 ssl-api。** 正式的 `api-gunicorn` 設了 `API_FORCE_AUTH_ON_UPLOAD: True` 與 OIDC，所以上傳要帶 token。測試環境必須走同一條認證路徑，才能驗證「2.16.0 之後現有 token 是否仍有效」。因此：
 
 - **測試環境包含測試用 Keycloak（`auth`，port 18183）**，`api-gunicorn` 保留 OAuth 與強制上傳認證。
 - **測試環境刻意不包含：** `role-initializer`、`background-worker`。
@@ -80,7 +80,7 @@ Docker Hub 上 `panoramax/api` 的最新正式版是 **2.16.0**（2026-10-01）�
 測試資料庫是正式庫的副本，已上傳過的序列會被去重跳過，所以 Task 6／Task 9 的上傳測試必須用**尚未上傳到正式環境的新序列**。Peter 預計 1～2 天後才有。為了不空等，順序調整如下：
 
 **第一階段（現在，不需要新資料）：**
-1. Task 7（快照、拉取 2.15.1、breaking change 研究）。
+1. Task 7（快照、拉取 2.16.0、breaking change 研究）。
 2. Task 8（升級演練並計時。這是 P2 維護視窗最重要的數字）。
 3. Task 9 的「後端」與「前端基本檢查」（版本、筆數、直連查詢、地圖載入、搜尋）。**跳過所有需要上傳的項目。** 舊資料的縮圖與大圖會 404，屬預期。
 4. Task 10（回滾到 2.9.0 並驗證）。**測試環境停在 2.9.0。**
@@ -88,8 +88,8 @@ Docker Hub 上 `panoramax/api` 的最新正式版是 **2.16.0**（2026-10-01）�
 
 **第二階段（新資料到位後，需要 ≥ 2 個各 ≤ 20 張的全新小序列，並有對應 CSV）：**
 1. Task 6（在 2.9.0 上傳 1 個序列，建立基準；有 2 個可用時用 2 個）。
-2. 再次升級到 2.15.1（重跑 Task 8 的升級指令，不必重新計時）。
-3. Task 9 補做：新序列的縮圖／大圖／semantics／heading 顯示、**另一個全新序列**用現行引擎上傳到 2.15.1、現有 token 是否仍有效。
+2. 再次升級到 2.16.0（重跑 Task 8 的升級指令，不必重新計時）。
+3. Task 9 補做：新序列的縮圖／大圖／semantics／heading 顯示、**另一個全新序列**用現行引擎上傳到 2.16.0、現有 token 是否仍有效。
 
 Task 11 的最終報告在兩階段都完成後撰寫。
 
@@ -307,7 +307,7 @@ Gemini 從自己的機器驗證（唯讀）：
 
 ```powershell
 cd D:\geovisio_test
-# 1. 把測試堆疊的映像標籤改成 2.15.1（改 D:\geovisio_test\.env，加一行；不要改 compose）
+# 1. 把測試堆疊的映像標籤改成 2.16.0（改 D:\geovisio_test\.env，加一行；不要改 compose）
 #    GEOVISIO_TEST_IMAGE_TAG=2.16.0
 docker compose -f docker-compose.test.yml -p geovisio_test config | Select-String "image:"     # api 相關必須全是目標版本（預設 2.16.0）
 
@@ -328,7 +328,7 @@ docker compose -f docker-compose.test.yml -p geovisio_test restart nginx
 
 **遷移失敗時：** 不要重試，保留日誌，直接進 Task 10 回滾演練並回報。遷移失敗本身就是有價值的演練結果。
 
-## Task 9：2.15.1 驗證矩陣
+## Task 9：2.16.0 驗證矩陣
 
 **後端（Gemini 從自己的機器檢查）：**
 
@@ -339,7 +339,7 @@ docker compose -f docker-compose.test.yml -p geovisio_test restart nginx
 | 搜尋 | `GET :15000/api/search?limit=1` | 正常 STAC |
 | 集合分頁 | `GET :15000/api/collections?limit=5` 與 `rel=next` | 正常，格式與 2.9.0 比較有無變化 |
 | Job 統計 | `GET :15000/api/jobs/stats` | 可回傳，記錄欄位名稱 |
-| 規格 | 下載 `:15000/api/docs/specs.json` 存到 `docs/api-specs/geovisio-2.15.1-specs.json` | 供 P3 Task 1 使用 |
+| 規格 | 下載 `:15000/api/docs/specs.json` 存到 `docs/api-specs/geovisio-2.16.0-specs.json` | 供 P3 Task 1 使用 |
 | 直連查詢 | 對 `duplicate_checker.py` 用到的每張表，在測試庫執行該模組的唯讀 SQL | 全部成功、欄位無缺 |
 | 容器 | `docker ps -a --filter "name=geovisio_test"` | 全部正常，沒有多出 worker |
 | 日誌 | `api`、`api-gunicorn` 日誌 | 無持續性錯誤 |
@@ -353,15 +353,15 @@ docker compose -f docker-compose.test.yml -p geovisio_test restart nginx
 - 直接以網址開啟某個序列、某張照片。
 - **未涵蓋：** 登入網頁流程、使用者個人頁、上傳頁。Peter 已確認目前無人使用登入，未來才可能加入，報告列為已知缺口。
 
-**現行引擎對 2.15.1 的相容性（最重要，決定 P2 能否先做）：**
-- 重複 Task 6，用**同一份現行 legacy 引擎**再上傳 1 個 ≤ 20 張的新序列到 `:13000`（2.15.1，帶同一個 token、`ENABLE_AUTH=true`）。
-- **現有 token 在 2.15.1 是否仍有效：** 上傳是否被 401 拒絕？同時記錄 2.15.1 是否有 `POST /api/users/me/tokens`（官方可直接產生 token，可取代容器內 `_generate_jwt_token()`）。**token 失效是阻擋性發現。**
+**現行引擎對 2.16.0 的相容性（最重要，決定 P2 能否先做）：**
+- 重複 Task 6，用**同一份現行 legacy 引擎**再上傳 1 個 ≤ 20 張的新序列到 `:13000`（2.16.0，帶同一個 token、`ENABLE_AUTH=true`）。
+- **現有 token 在 2.16.0 是否仍有效：** 上傳是否被 401 拒絕？同時記錄 2.16.0 是否有 `POST /api/users/me/tokens`（官方可直接產生 token，可取代容器內 `_generate_jwt_token()`）。**token 失效是阻擋性發現。**
 - **靜態審查發現的三個風險**（61.2 現行版本推測是 `main` 的 `e72b865`，2026-08-24，Peter 說是「昨天改動之前」；hash 待 Peter 確認）。以下都要**實測**，不要只憑推論下結論：
-  1. 舊版 `create_collection` 送 `title`、`description`、`license`、`keywords`、`extent`；2.15.1 公開規格的 `POST /api/collections` 只收 `title` 與 `id`。確認多餘欄位是**被忽略**還是**被拒絕（400）**。若被拒絕，今天的正式上傳程式在升級後完全無法使用，**P2 不可先做**。
-  2. 舊版續傳靠 `find_collection_by_sequence` 比對 `keywords`。若 2.15.1 不保留 `keywords`（用 `GET /api/collections/{id}` 檢查回應有沒有這個欄位），中斷後重跑會**另建新的 Collection**。實測：上傳到一半手動中斷，再重跑，檢查是否產生重複的 Collection（同一段路出現兩個序列）。這種情況上傳不會失敗，但會悄悄產生重複資料，比失敗更危險。
+  1. 舊版 `create_collection` 送 `title`、`description`、`license`、`keywords`、`extent`；2.16.0 公開規格的 `POST /api/collections` 只收 `title` 與 `id`。確認多餘欄位是**被忽略**還是**被拒絕（400）**。若被拒絕，今天的正式上傳程式在升級後完全無法使用，**P2 不可先做**。
+  2. 舊版續傳靠 `find_collection_by_sequence` 比對 `keywords`。若 2.16.0 不保留 `keywords`（用 `GET /api/collections/{id}` 檢查回應有沒有這個欄位），中斷後重跑會**另建新的 Collection**。實測：上傳到一半手動中斷，再重跑，檢查是否產生重複的 Collection（同一段路出現兩個序列）。這種情況上傳不會失敗，但會悄悄產生重複資料，比失敗更危險。
   3. 舊版 `get_all_collections` 只打一次 `GET /api/collections`，預設只回 100 筆；正式環境有 4,811 個序列，所以這個限制在 2.9.0 就存在，不是升級造成的。只需記錄，並在報告中註明分支版本已由 P1 修正。
 - 記錄：是否成功、HTTP 錯誤、`keywords` 被忽略的影響、semantics／annotations 是否正確寫入、heading 是否正確。
-- **若 legacy 上傳在 2.15.1 失敗或結果錯誤：這是阻擋性發現。** 在報告最上方明確標示「P2 不可先做，必須先完成 P3」。
+- **若 legacy 上傳在 2.16.0 失敗或結果錯誤：這是阻擋性發現。** 在報告最上方明確標示「P2 不可先做，必須先完成 P3」。
 
 ## Task 10：回滾演練並計時（Peter 執行，測試環境）
 
@@ -392,13 +392,13 @@ docker compose -f docker-compose.test.yml -p geovisio_test restart nginx
 2. **P2 維護視窗建議**：依實測數據估算（備份 + 遷移 + 驗證 + 緩衝），並說明估算依據。
 3. Task 7 的 breaking change 表。
 4. Task 9 的完整驗證結果（後端、前端、legacy 引擎相容性）；需人工目視而尚未確認的項目要標「待確認」。
-5. 前端 3.1.7 與 2.15.1 的相容性結論（相容／有問題／部分有問題＋具體現象）。
+5. 前端 3.1.7 與 2.16.0 的相容性結論（相容／有問題／部分有問題＋具體現象）。
 6. 測試環境未涵蓋的範圍：登入網頁流程（目前無人使用，未來才可能加入）、上傳頁、`background-worker`、真實 Nginx 設定差異（網管管理，無法取得，只能在 P2 後用正式網址驗證）。
 7. **P2 的 Go／No-Go 建議與理由。**
 
 **Commit（在 GeovisioUpdate）：** `docs(upgrade): 記錄隔離測試環境升級演練結果`
 
-**測試環境保留不拆除。** P3 的整合測試會用到它（升級到 2.15.1 的狀態）。拆除由 Peter 另行決定，指令如下，**Gemini 不得代為執行**：
+**測試環境保留不拆除。** P3 的整合測試會用到它（升級到 2.16.0 的狀態）。拆除由 Peter 另行決定，指令如下，**Gemini 不得代為執行**：
 ```powershell
 cd D:\geovisio_test
 docker compose -f docker-compose.test.yml -p geovisio_test config --volumes      # 必須全部以 geovisio_test 開頭，否則不得繼續
@@ -414,7 +414,7 @@ docker compose -f docker-compose.test.yml -p geovisio_test down -v
 1. Gate A 的對照表（隔離檢查）。
 2. Task 11 報告中的實測數據表與 Go／No-Go 建議。
 3. 兩個 repo 的 commit hash 與首行。
-4. **阻擋性發現**（若有）：遷移失敗、legacy 上傳在 2.15.1 失敗、前端嚴重不相容。
+4. **阻擋性發現**（若有）：遷移失敗、legacy 上傳在 2.16.0 失敗、前端嚴重不相容。
 5. 需要 Peter 人工目視確認的項目清單。
 6. 任何和文件描述不符、你停下來沒處理的地方。
 

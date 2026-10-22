@@ -1,4 +1,4 @@
-# GeoVisio 2.15.1 升級 P4：文件同步與收尾（交付 Gemini 執行）
+# GeoVisio 2.16.0 升級 P4：文件同步與收尾（交付 Gemini 執行）
 
 **專案：** GeovisioUpdate、MaasPanoramax（`D:\MyProject\MaasPanoramax`）
 
@@ -26,12 +26,12 @@
 3. 「設定」補上新設定：`PIPELINE_MODE`、`INPUT_ADAPTER`、`USE_UPLOAD_SET_API`、`DEFAULT_VISIBILITY`、`RELATIVE_HEADING`、`USE_JOBS_STATS_API`，數值以 `python -m src.config.settings` 實際輸出為準。
 4. 「常用指令」補上 `pytest -q`、回填模式的啟動方式（以 `README.md`／`main.py` 實際行為為準）。
 5. 「目前開發狀態」：把「進行中」「已知問題」兩個 HTML 註解佔位符填成實際內容（可由 P0～P3 的報告整理；沒有的就寫「無」，不要編造）。
-6. 「環境資訊」：GeoVisio 版本改為 2.15.1；備註 `:5000` 為 API、`:5001` 為前端。
+6. 「環境資訊」：GeoVisio 版本改為 2.16.0；備註 `:5000` 為 API、`:5001` 為前端。
 7. 保留 GitNexus 區塊**原樣**，其中的統計數字不要手改。
 
 **驗證：** 逐項 `grep`／實際輸出核對，`git diff` 只有 `CLAUDE.md`。
 
-**Commit：** `docs: 同步 CLAUDE.md 至 2.15.1 與標準化架構`
+**Commit：** `docs: 同步 CLAUDE.md 至 2.16.0 與標準化架構`
 
 ## Task 2：更新架構與能力文件
 
@@ -44,26 +44,26 @@
    - 第 6 節「潛在問題」逐項標註：已修／已確認不存在／仍存在（依 P1 與 P3 的結果）。
    - 第 7 節 Git 狀態更新為實際情況。
 2. `docs/panoramax_capabilities.md`：
-   - 第 7.1 節：版本改為 2.15.1，註明升級日期。
-   - 第 7.2、7.4 節標示「2.9.0」的地方，確認哪些在 2.15.1 已不適用（例如已有 `/api/pictures/{id}` 直達路由），逐段改或加註。
+   - 第 7.1 節：版本改為 2.16.0，註明升級日期。
+   - 第 7.2、7.4 節標示「2.9.0」的地方，確認哪些在 2.16.0 已不適用（例如已有 `/api/pictures/{id}` 直達路由），逐段改或加註。
    - 第 6.2 節「續傳比對風險」標註現況（已改 DB 反查）。
 3. `docs/geovisio_2_15_upgrade_plan.md`：
    - 檔案開頭加「狀態：已執行（日期）」。
    - 「待確認決策事項」改為「已確認決策」，填入實際決定。
-   - Task 1 對照表修正過的地方，要和 `docs/api-specs/geovisio-2.15.1-endpoints.md` 一致。
+   - Task 1 對照表修正過的地方，要和 `docs/api-specs/geovisio-2.16.0-endpoints.md` 一致。
 
 **驗證：** 抽查至少 5 處敘述，用實際程式或環境核對；`git diff` 只有上述 3 個檔案。
 
-**Commit：** `docs: 更新架構與能力文件至 2.15.1 現況`
+**Commit：** `docs: 更新架構與能力文件至 2.16.0 現況`
 
 ## Task 3：更新使用說明與設定範本
 
 **檔案：** `README.md`、`.env.example`、`src/*/README.md`（只改和這次變更有關的）
 
-1. `README.md`：新增「2.15.1 UploadSet 模式」「回填模式」使用說明、版本需求（需要 GeoVisio ≥ 2.15 才能開 `USE_UPLOAD_SET_API`）、`USE_UPLOAD_SET_API` 預設為 `false` 的說明與切換方式。
+1. `README.md`：新增「2.16.0 UploadSet 模式」「回填模式」使用說明、版本需求（`/api/upload_sets` 在 2.9.0 已有精簡版，但 files 端點不支援 `semantics`／`annotations`；以 P3 Task 1 的規格對照表標明的版本為準，說明 `USE_UPLOAD_SET_API` 需要哪個版本以上）、`USE_UPLOAD_SET_API` 預設為 `false` 的說明與切換方式。
 2. `.env.example`：補上這次新增、屬於「環境特定值」的設定（可調參數在 `config.toml`，不要重複放）。
 3. 各模組 `README.md`（`src/api/README.md`、`src/optimization/README.md` 等）：補上新方法與新行為，已不存在的方法要移除（例如 P1 之後 `get_all_collections` 有分頁）。
-4. 新增一節「Token 取得」：註明 2.15.1 可用 `POST /api/users/me/tokens` 產生 JWT（先以實際規格確認，**不要寫成已驗證如果你沒有驗證**），並保留原本容器內 `_generate_jwt_token()` 的三步驟作為備案。
+4. 新增一節「Token 取得」：註明 2.16.0 可用 `POST /api/users/me/tokens` 產生 JWT（先以實際規格確認，**不要寫成已驗證如果你沒有驗證**），並保留原本容器內 `_generate_jwt_token()` 的三步驟作為備案。
 
 **驗證：** README 範例指令實際可執行（`python -m src.config.settings`）；`git diff` 只有文件與 `.env.example`。
 
@@ -73,12 +73,12 @@
 
 **檔案：** `D:\MyProject\MaasPanoramax\README.md`
 
-1. 後端版本說明改為 2.15.1，註明前端維持不升級；**版本以 P2 Task 3.0 確認的結果為準**（P0 發現原始碼是 3.1.7、image tag 寫 3.7.1，兩者不一致），並把這個矛盾與結論寫進 README與「相容性已於 P2 驗證」（若 P2 驗證有項目需人工複查而尚未確認，如實寫「待確認」）。
+1. 後端版本說明改為 2.16.0，註明前端維持不升級；**版本以 P2 Task 3.0 確認的結果為準**（P0 發現原始碼是 3.1.7、image tag 寫 3.7.1，兩者不一致），並把這個矛盾與結論寫進 README與「相容性已於 P2 驗證」（若 P2 驗證有項目需人工複查而尚未確認，如實寫「待確認」）。
 2. 新增「升級紀錄」小節，指向 GeovisioUpdate 的 `docs/UPGRADE_LOG_2_15.md`。
 3. 新增「未來升級前端」的注意事項：重新套用子路徑 `/Geovisio/` patch、白標化、router base 修正（沿用 README 第 4、5 節的說明，不要重寫）。
 4. 確認 `docker-compose.yml` 內沒有殘留 `latest` 標籤；有的話**只記錄在報告，不要在這個 Task 修改**。
 
-**Commit（在 MaasPanoramax）：** `docs: 記錄後端升級至 2.15.1`
+**Commit（在 MaasPanoramax）：** `docs: 記錄後端升級至 2.16.0`
 
 ## Task 5：清理與最終檢查
 

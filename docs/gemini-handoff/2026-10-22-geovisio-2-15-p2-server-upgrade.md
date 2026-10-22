@@ -1,16 +1,18 @@
-# GeoVisio 2.9.0 → 2.15.1 升級 P2：正式機伺服器升級（高風險，交付 Gemini 執行）
+# GeoVisio 2.9.0 → 2.16.0 升級 P2：正式機伺服器升級（高風險，交付 Gemini 執行）
 
 **專案：** GeovisioUpdate（上傳引擎）＋ MaasPanoramax（`D:\MyProject\MaasPanoramax`，部署設定與前端 fork）
 
 **前置條件：** P0、P1、**P1b（隔離測試環境演練）** 已完成，`docs/TEST_ENV_REHEARSAL_2_15.md` 已提交，其 Go／No-Go 建議為 Go，且 Peter 已回覆「繼續」。
 
+**目標版本：2.16.0**（官方最新，2026-10-01 發布）；**備案 2.15.1**。若 2.16.0 演練失敗或驗證不通過，改以 2.15.1 在**測試環境**重新演練，通過後才可用於正式機。compose 的映像標籤一律鎖定明確版本，**不得使用 `latest`**（它現在指向 2.16.0）。
+
 **演練結果如何影響這份文件：**
 - 維護視窗長度、備份／遷移／回滾的預估耗時，一律以演練的實測數據為準。
-- 演練中若發現「現行 legacy 引擎上傳到 2.15.1 失敗」，**不得進 P2**，先完成 P3。
+- 演練中若發現「現行 legacy 引擎上傳到 2.16.0 失敗」，**不得進 P2**，先完成 P3。
 - Task 2 的 breaking change 盤點已在 P1b Task 7 完成，直接沿用，只需確認沒有新的發現。
 - 演練用的是正式資料的副本，**不等於正式環境**：正式 Nginx、Keycloak 登入、真實使用者流量都沒被涵蓋。這些項目在 Task 5 驗證時仍要實測。**P0 報告必須已確認：** Gemini 是否在 `192.168.61.1` 上、API 實際版本為 2.9.0、前端實際 tag。
 
-**背景：** 內網 GeoVisio 後端部署在 `192.168.61.1`（`D:\geovisio_dev`，compose 檔 `docker-compose-new.yml`），P0 實測為 4,811 個序列、452,080 張照片（資料庫 1,940 MB），`pic_data` 內有大量照片，**資料不可遺失**。本階段把 `api`、`api-gunicorn`、`migrations` 從 2.9.0 升到 2.15.1。`background-worker` 目前**沒有在跑**（見下方「worker 現況」），升級後維持不啟動。資料庫映像 `postgis/postgis:16-3.4`、前端（image tag `3.7.1`，但原始碼版本是 3.1.7，見下方「前端版本」）、Keycloak `auth` **都不升級**。
+**背景：** 內網 GeoVisio 後端部署在 `192.168.61.1`（`D:\geovisio_dev`，compose 檔 `docker-compose-new.yml`），P0 實測為 4,811 個序列、452,080 張照片（資料庫 1,940 MB），`pic_data` 內有大量照片，**資料不可遺失**。本階段把 `api`、`api-gunicorn`、`migrations` 從 2.9.0 升到 2.16.0。`background-worker` 目前**沒有在跑**（見下方「worker 現況」），升級後維持不啟動。資料庫映像 `postgis/postgis:16-3.4`、前端（image tag `3.7.1`，但原始碼版本是 3.1.7，見下方「前端版本」）、Keycloak `auth` **都不升級**。
 
 > [!CAUTION]
 > 這是正式環境。每個 Gate 都要停下來等 Peter 明確回覆。**備份驗證成功前，絕不能執行 `migrations`。**
@@ -29,7 +31,7 @@
 
 ## 前端版本（P0 發現的矛盾）
 
-`package.json` 與 `CHANGELOG.md` 都是 3.1.7，但 `docker-compose.yml` 的 image tag 是 `tms-panoramax-website:geovisio-3.7.1`，README 也寫 3.7.1。已核對：該 image 建於 2026-10-12 04:16 UTC（台灣 12:16），與 `MaasPanoramax` 的 fork 提交時間（當天 10:30～14:15）吻合，所以它是用目前 repo 原始碼建置的。版本號 3.1.7 是上游自帶、fork 時沒有被改過；「3.7.1」很可能只是 image 標籤命名，但**仍無直接證據**。不論版本號是多少，前端比 2.15.1 早約一年，相容性都要在 Task 5 實測。
+`package.json` 與 `CHANGELOG.md` 都是 3.1.7，但 `docker-compose.yml` 的 image tag 是 `tms-panoramax-website:geovisio-3.7.1`，README 也寫 3.7.1。已核對：該 image 建於 2026-10-12 04:16 UTC（台灣 12:16），與 `MaasPanoramax` 的 fork 提交時間（當天 10:30～14:15）吻合，所以它是用目前 repo 原始碼建置的。版本號 3.1.7 是上游自帶、fork 時沒有被改過；「3.7.1」很可能只是 image 標籤命名，但**仍無直接證據**。不論版本號是多少，前端比 2.16.0 早約一年，相容性都要在 Task 5 實測。
 
 ## worker 現況（P0 後續盤點發現）
 
@@ -75,29 +77,29 @@
 
 1. 在 `D:\MyProject\MaasPanoramax` 開分支 `upgrade/geovisio-2.15`。先 `git status` 確認乾淨，不乾淨就停下來回報。
 2. 修改 `docker-compose.yml`：
-   - `api`、`api-gunicorn`、`migrations`（以及 `background-worker`，雖然目前不跑，但共用同一個 anchor）共用的 image 改為 `panoramax/api:${GEOVISIO_IMAGE_TAG:-2.15.1}`，**不得使用 `latest`**。
+   - `api`、`api-gunicorn`、`migrations`（以及 `background-worker`，雖然目前不跑，但共用同一個 anchor）共用的 image 改為 `panoramax/api:${GEOVISIO_IMAGE_TAG:-2.16.0}`，**不得使用 `latest`**。
    - **把 `x-base-geovisio` 底下的 `build:` 區塊整段註解掉**（`context`、`dockerfile`、`cache_from`），避免映像缺失時 compose 自行建置舊原始碼。`website` 服務自己的 `build:` **不要動**。
    - 前端 `website` 的 image tag **不動**。
-3. 在 `.env.example` 補上 `GEOVISIO_IMAGE_TAG=2.15.1` 與說明。
-4. 在 README 的版本說明處，標註後端升級為 2.15.1。
+3. 在 `.env.example` 補上 `GEOVISIO_IMAGE_TAG=2.16.0` 與說明。
+4. 在 README 的版本說明處，標註後端升級為 2.16.0。
 5. 執行 `docker compose config` 驗證語法（不啟動任何容器）。
 6. **不要直接覆蓋正式機的 `docker-compose-new.yml`**。兩份檔案關鍵行列號相同但未逐行 diff。正式機那份在 Task 4 只改 image 標籤與 `x-base-geovisio` 的 `build:` 區塊，並由 Gemini 提供精確的 PowerShell `-replace` 指令交給 Peter 執行。
 
 **驗證：** `docker compose -f docker-compose.yml config` 無錯誤；`git diff` 只有上述 3 個檔案。
 
-**Commit（在 MaasPanoramax）：** `build(docker): 鎖定 GeoVisio API 映像為 2.15.1`
+**Commit（在 MaasPanoramax）：** `build(docker): 鎖定 GeoVisio API 映像為 2.16.0`
 
 ## Task 2：拉取映像並盤點 breaking change（不影響服務）
 
 ```powershell
-docker pull panoramax/api:2.15.1
-docker image inspect panoramax/api:2.15.1 --format "{{.Id}} {{.Created}}"
+docker pull panoramax/api:2.16.0
+docker image inspect panoramax/api:2.16.0 --format "{{.Id}} {{.Created}}"
 ```
 
 拉取不會影響運行中的容器。
 
 > [!WARNING]
-> compose 共用區塊同時有 `image:` 和 `build:`。若本機沒有 `panoramax/api:2.15.1`，compose 會**改用本機 Dockerfile 自行建置**，可能用舊原始碼建出一個叫 2.15.1 的映像。所以：
+> compose 共用區塊同時有 `image:` 和 `build:`。若本機沒有 `panoramax/api:2.16.0`，compose 會**改用本機 Dockerfile 自行建置**，可能用舊原始碼建出一個叫 2.16.0 的映像。所以：
 > 1. 一定要先 `docker pull` 成功，並確認 `docker image inspect` 的 `RepoDigests` 有值、`Created` 是近期日期。
 > 2. `build:` 區塊要註解掉（Task 1）。
 > 3. 之後所有 `up` 都加 `--no-build`。
@@ -110,7 +112,7 @@ docker image inspect panoramax/api:2.15.1 --format "{{.Id}} {{.Created}}"
 3. `POST /api/collections` 對 `keywords`、`description` 的處理（上傳引擎目前只送 `title`）。
 4. 資料庫 migration 是否全為新增型（additive）？有沒有刪欄位、改型別、需長時間鎖表的？
 5. 本專案 `duplicate_checker.py` 直連查詢的表（`pictures`、`sequences`、`sequences_pictures`、`pictures_semantics`、`annotations`、`annotations_semantics`、`sequences_semantics`、`job_queue`）有沒有被改名或改欄位？
-6. 前端與後端 2.15.1 的相容性有沒有官方說明。**P0 實測前端原始碼版本是 3.1.7（2025-07-01），比文件原先假設的 3.7.1 舊**，所以「前端可直接讀寫 2.15.1 API」這個假設未經驗證，要特別查 website 3.1.x 對應的 API 版本範圍。
+6. 前端與後端 2.16.0 的相容性有沒有官方說明。**P0 實測前端原始碼版本是 3.1.7（2025-07-01），比文件原先假設的 3.7.1 舊**，所以「前端可直接讀寫 2.16.0 API」這個假設未經驗證，要特別查 website 3.1.x 對應的 API 版本範圍。
 
 **若發現計畫書沒預料到的 breaking change：停止並回報，不要繼續。** 把結果整理成表格交給 Peter，等回覆。
 
@@ -172,7 +174,7 @@ docker cp geovisio_dev-db-pg-geovisio-1:/tmp/geovisio_pre_2_15_1.dump D:\geovisi
    - 先複製備份：`Copy-Item docker-compose-new.yml D:\geovisio_backup\docker-compose-new.yml.pre-2_15_1`。
    - 由 Gemini 提供精確的 `-replace` 指令（先用 `Select-String -Path docker-compose-new.yml -Pattern "image:|build:" -Context 0,5` 確認第 15～20 行的實際內容再寫，不要憑 repo 那份假設），Peter 執行。
    - 檢查 `GEOVISIO_IMAGE_TAG` 有沒有被覆蓋：`Select-String -Path .env -Pattern GEOVISIO_IMAGE_TAG`、`echo $env:GEOVISIO_IMAGE_TAG`。
-   - 驗證：`docker compose -f docker-compose-new.yml config | Select-String "image: panoramax"`，每一筆都必須是 `panoramax/api:2.15.1`。**不是就不要往下。**
+   - 驗證：`docker compose -f docker-compose-new.yml config | Select-String "image: panoramax"`，每一筆都必須是 `panoramax/api:2.16.0`。**不是就不要往下。**
 3. 執行遷移並確認成功退出：
    ```powershell
    docker compose -f docker-compose-new.yml up --no-build --no-deps migrations
@@ -190,7 +192,7 @@ docker cp geovisio_dev-db-pg-geovisio-1:/tmp/geovisio_pre_2_15_1.dump D:\geovisi
 
 | 項目 | 方法 | 預期 |
 |---|---|---|
-| 版本 | `Invoke-RestMethod http://192.168.61.1:5000/api/configuration` | `version` = 2.15.1 |
+| 版本 | `Invoke-RestMethod http://192.168.61.1:5000/api/configuration` | `version` = 2.16.0 |
 | 筆數 | 查 `pictures`、`sequences` | 與 Task 3.5 基準一致 |
 | 既有照片 | 開 `http://192.168.61.1:5001`，隨機點 3 個序列看縮圖與大圖 | 正常顯示 |
 | 前端相容 | 瀏覽器開發者工具 Console／Network；**因前端原始碼只有 3.1.7，要多測：地圖載入、點序列播放、搜尋、登入（若啟用）、上傳頁（若有使用）** | 無 4xx/5xx、無 JS 錯誤；任何異常都要在回滾判斷前先回報 |
@@ -228,7 +230,7 @@ docker compose -f docker-compose-new.yml up -d --no-build --no-deps api api-guni
 
 內容：實際執行的指令、日期時間、備份檔位置與大小、升級前後的筆數基準、驗證表結果、遇到的問題與處理、回滾方式。**不得寫入 token、密碼。**
 
-**Commit（在 GeovisioUpdate）：** `docs(upgrade): 記錄 2.15.1 伺服器升級過程`
+**Commit（在 GeovisioUpdate）：** `docs(upgrade): 記錄 2.16.0 伺服器升級過程`
 
 ---
 
@@ -244,4 +246,4 @@ docker compose -f docker-compose-new.yml up -d --no-build --no-deps api api-guni
 6. 若有回滾，完整說明原因與回滾後的驗證結果。
 7. 任何和文件描述不符、你停下來沒處理的地方。
 
-**回報後停止，等 Peter 回覆「繼續」才能進入 P3。** P3 的整合測試需要 2.15.1 已穩定運行。
+**回報後停止，等 Peter 回覆「繼續」才能進入 P3。** P3 的整合測試需要 2.16.0 已穩定運行。
