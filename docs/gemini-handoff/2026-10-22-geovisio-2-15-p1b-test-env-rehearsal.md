@@ -63,6 +63,18 @@
 
 ---
 
+## 目標版本（2026-10-22 更新）
+
+Docker Hub 上 `panoramax/api` 的最新正式版是 **2.16.0**（2026-10-01），`latest` 標籤現在指向它；2.15.1 發布於 2026-07-16。Peter 的需求是「更新到最新官方支援的版本」，所以**目標版本改為 2.16.0，2.15.1 作為備案**。
+
+- 本文件與後續文件中出現的「2.15.1」，在演練時一律讀作「**目標版本**」，預設 2.16.0。
+- 從 2.9.0 到 2.16.0 跨了 7 個次要版本（2.10 ~ 2.16），遷移與行為變更比原先評估的多，Task 7 的 breaking change 研究範圍擴大為 2.10 ~ 2.16.0。
+- 遷移腳本是累積的，對 2.16.0 的演練結果同時涵蓋 2.15.1 的遷移路徑。若 2.16.0 演練出問題，再以回滾快照改試 2.15.1。
+- 最終採用哪個版本，由 Peter 看演練報告後決定。
+- 正式環境的 compose 現在用 `panoramax/api:${GEOVISIO_IMAGE_TAG:-latest}`。**`latest` 已經不是 2.9.0 了**，任何人在正式機重新 `pull` 或重建，都會拿到 2.16.0。升級前一律鎖定明確標籤。
+
+---
+
 ## 執行順序調整（2026-10-22，因目前沒有尚未上傳的測試資料）
 
 測試資料庫是正式庫的副本，已上傳過的序列會被去重跳過，所以 Task 6／Task 9 的上傳測試必須用**尚未上傳到正式環境的新序列**。Peter 預計 1～2 天後才有。為了不空等，順序調整如下：
@@ -274,13 +286,15 @@ Gemini 從自己的機器驗證（唯讀）：
    docker exec geovisio_test-db-pg-geovisio-1 pg_dump -U gvs -d geovisio -F c -f /tmp/test_pre_2_15_1.dump
    docker cp geovisio_test-db-pg-geovisio-1:/tmp/test_pre_2_15_1.dump D:\geovisio_backup\test\test_pre_2_15_1.dump
    ```
-2. **拉取 2.15.1 映像並驗證**（對正式環境無影響）：
+2. **拉取目標版本映像並驗證**（2.16.0 與備案 2.15.1 都拉；對正式環境無影響）：
    ```powershell
+   docker pull panoramax/api:2.16.0
    docker pull panoramax/api:2.15.1
+   docker image inspect panoramax/api:2.16.0 --format "{{.Id}} {{.Created}} {{.RepoDigests}}"
    docker image inspect panoramax/api:2.15.1 --format "{{.Id}} {{.Created}} {{.RepoDigests}}"
    ```
    `RepoDigests` 必須有值、`Created` 是近期日期。否則停下來回報。
-3. **Gemini 查閱 GeoVisio 2.10 ~ 2.15 的 release notes／CHANGELOG（官方 GitLab `panoramax/server/api`）**，逐版列出與本專案有關的變更：
+3. **Gemini 查閱 GeoVisio 2.10 ~ 2.16.0 的 release notes／CHANGELOG（官方 GitLab `panoramax/server/api`）**，逐版列出與本專案有關的變更：
    - 新增必填環境變數？
    - `FLASK_SECRET_KEY`／token 機制是否變動？
    - `POST /api/collections` 對 `keywords`、`description` 的處理。
@@ -294,8 +308,8 @@ Gemini 從自己的機器驗證（唯讀）：
 ```powershell
 cd D:\geovisio_test
 # 1. 把測試堆疊的映像標籤改成 2.15.1（改 D:\geovisio_test\.env，加一行；不要改 compose）
-#    GEOVISIO_TEST_IMAGE_TAG=2.15.1
-docker compose -f docker-compose.test.yml -p geovisio_test config | Select-String "image:"     # api 相關必須全是 2.15.1
+#    GEOVISIO_TEST_IMAGE_TAG=2.16.0
+docker compose -f docker-compose.test.yml -p geovisio_test config | Select-String "image:"     # api 相關必須全是目標版本（預設 2.16.0）
 
 # 2. 只停測試的 api 與 gunicorn
 docker compose -f docker-compose.test.yml -p geovisio_test stop api api-gunicorn
@@ -320,7 +334,7 @@ docker compose -f docker-compose.test.yml -p geovisio_test restart nginx
 
 | 項目 | 方法 | 預期 |
 |---|---|---|
-| 版本 | `GET :15000/api/configuration` | 2.15.1 |
+| 版本 | `GET :13000/api/configuration` | 目標版本（預設 2.16.0） |
 | 筆數 | 測試庫 `pictures`、`sequences` | 與升級前一致（含 Task 6 新上傳的） |
 | 搜尋 | `GET :15000/api/search?limit=1` | 正常 STAC |
 | 集合分頁 | `GET :15000/api/collections?limit=5` 與 `rel=next` | 正常，格式與 2.9.0 比較有無變化 |
