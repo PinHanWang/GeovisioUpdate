@@ -252,6 +252,7 @@ class ImageUploader:
         self.enable_md5_check = Settings.ENABLE_MD5_CHECK
         self.enable_resource_monitor = Settings.ENABLE_RESOURCE_MONITOR
         self.enable_semantics_upload = Settings.ENABLE_SEMANTICS_UPLOAD
+        self.enable_keyname_semantic = Settings.ENABLE_KEYNAME_SEMANTIC
         self.enable_annotations_upload = Settings.ENABLE_ANNOTATIONS_UPLOAD
         self.enable_heading_calculation = Settings.ENABLE_HEADING_CALCULATION
         self.overwrite_existing_semantics = Settings.OVERWRITE_EXISTING_SEMANTICS
@@ -332,7 +333,7 @@ class ImageUploader:
         # =========================================================
         semantics_payload: Optional[List[Dict[str, str]]] = None
         if self.enable_semantics_upload:
-            desired_sem = record.build_picture_semantics()
+            desired_sem = record.build_picture_semantics(include_keyname=self.enable_keyname_semantic)
             if existing_db_record is not None and self.overwrite_existing_semantics:
                 semantics_payload = compute_semantics_upsert_diff(
                     existing_pairs=existing_db_record.existing_semantics,

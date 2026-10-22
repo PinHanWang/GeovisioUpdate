@@ -306,13 +306,17 @@ class StandardImageRecord:
         h = int(round(float(self.heading))) % 360
         return h
 
-    def build_picture_semantics(self) -> List[Dict[str, str]]:
+    def build_picture_semantics(self, include_keyname: bool = True) -> List[Dict[str, str]]:
         """
         組合單張照片的全局 `semantics` 陣列，供 `PATCH /api/collections/{cid}/items/{iid}` 使用
+
+        Args:
+            include_keyname: 是否加入 `keyname` 標籤（預設 True，維持原行為）。
+                回填既有照片、不想多寫標籤時傳 False。
         """
         tags: List[SemanticTag] = []
 
-        if self.keyname:
+        if include_keyname and self.keyname:
             tags.append(SemanticTag(key="keyname", value=str(self.keyname)))
 
         if _is_valid_number(self.speed):

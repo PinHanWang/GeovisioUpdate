@@ -224,7 +224,11 @@ class GeoVisioUploadPipeline:
         若啟用 `OVERWRITE_EXISTING_SEMANTICS`，自動與 `db_state.collection_semantics` 比對差異，
         僅在有變更時發送 `delete` 舊值 + `add` 新值，完全一致時直接跳過 API 呼叫。
         """
-        if not collection_id or not Settings.ENABLE_SEMANTICS_UPLOAD:
+        if (
+            not collection_id
+            or not Settings.ENABLE_SEMANTICS_UPLOAD
+            or not Settings.ENABLE_COLLECTION_SEMANTICS_UPLOAD
+        ):
             return
 
         desired_col_sem = batch.build_collection_semantics()
