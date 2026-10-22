@@ -213,6 +213,15 @@ class TestStandardSchemaAdapter(unittest.TestCase):
             adapter.load_batches(fpath)
         self.assertTrue(any("不一致的 sequence_semantics" in err for err in cm.exception.errors))
 
+    def test_invalid_timezone_raises_value_error(self):
+        """驗證傳入無效時區名稱時，建構 Adapter 會拋出明確繁體中文 ValueError，而不是退回 UTC"""
+        bad_tz = "Invalid/Nonexistent_Timezone"
+        with self.assertRaises(ValueError) as cm:
+            StandardSchemaAdapter(timezone_str=bad_tz)
+        err_msg = str(cm.exception)
+        self.assertIn("無效的時區名稱", err_msg)
+        self.assertIn(bad_tz, err_msg)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -163,11 +163,17 @@ class StandardSchemaAdapter(BaseUploadAdapter):
         self.auto_heading = auto_heading if auto_heading is not None else getattr(Settings, "STANDARD_AUTO_HEADING", True)
         self._warned_unknown_fields: Set[str] = set()
 
-    def _get_tz(self) -> datetime.tzinfo:
+        # 嚴格驗證時區合法性：建構時若無法解析即拋出明確繁體中文 ValueError，不得靜默退回 UTC
         try:
-            return zoneinfo.ZoneInfo(self.timezone_str)
-        except Exception:
-            return datetime.timezone.utc
+            self._tz: datetime.tzinfo = zoneinfo.ZoneInfo(self.timezone_str)
+        except Exception as e:
+            raise ValueError(
+                f"無效的時區名稱: '{self.timezone_str}'，請確認時區名稱是否正確 (例如 'Asia/Taipei')"
+            ) from e
+
+    def _get_tz(self) -> datetime.tzinfo:
+        """取得已驗證之時區物件"""
+        return self._tz
 
     def preprocess_to_dataframe(self, file_path: Path) -> pd.DataFrame:
         """向下相容 BaseUploadAdapter 抽象方法：將輸入資料載入為平面 DataFrame"""
