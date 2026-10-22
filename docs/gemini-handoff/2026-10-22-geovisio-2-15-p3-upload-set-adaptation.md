@@ -2,7 +2,7 @@
 
 **專案：** GeovisioUpdate（Python 3.10、全非同步 `asyncio + aiohttp + asyncpg`）
 
-**前置條件：** P0、P1、P2 已完成，**伺服器已穩定運行 2.15.1**，且 Peter 已回覆「繼續」。
+**前置條件：** P0、P1、P1b 已完成（隔離測試環境已升到 2.15.1 並通過驗證），且 Peter 已回覆「繼續」。**P2（正式機升級）不是前置條件**：P3 的開發與整合測試一律對**測試環境**（`http://192.168.61.1:15000`、資料庫 `:15446`）進行，不碰正式機。P2 完成後才可能對正式機做簡短的冒煙測試，且需 Peter 另外同意。
 
 **背景：** 2.9.0 的上傳流程，每張照片要 2~5 次 HTTP 請求（建 collection → PATCH semantics → POST item → PATCH item → 逐一 POST annotations）。2.15.1 的 UploadSet 可以在 `POST /api/upload_sets/{id}/files` 一次帶齊圖片、GPS、時間、照片層級 semantics 與 annotations；回填也有 `/api/pictures/{id}`、`/api/annotations/{id}` 直達路由。本階段在**不破壞現有 legacy 流程**的前提下新增 UploadSet 模式。主計畫是 `docs/geovisio_2_15_upgrade_plan.md` 的 Part B，這份文件以它為基礎，**但欄位名稱一律以 Task 1 查到的實際規格為準**。
 
@@ -16,7 +16,7 @@
 - 程式碼注釋、commit 說明用繁體中文。Commit 前讀 `~/.gitmessage`；首行 ≤ 50 字元；一個 commit 一件事。
 - 驗證：`.venv\Scripts\python.exe -m pytest -q`，加上 `.venv\Scripts\python.exe -m ruff check <改動的檔案>`。
 - **改任何 symbol 前，有 GitNexus 就先跑 `impact`；沒有就 grep 全部呼叫端，列在 commit 說明。** impact 為 HIGH／CRITICAL 時，先回報再改。
-- **單元測試一律用 mock，不得打正式機。** 只有 Task 9 的整合測試可以打正式機，且需要 Peter 同意。
+- **單元測試一律用 mock。** 只有 Task 9 的整合測試可以打**測試環境**（API `:15000`、資料庫 `:15446`）。**絕不對正式機（`:5000`／`:5001`／`:5446`）做任何寫入。** 執行 GeovisioUpdate 前，必須用 PowerShell 臨時環境變數覆蓋 `TMS_GEOVISIO_URL`、`DATABASE_URL`（不要改 `.env`），並先跑 `python -m src.config.settings` 確認指向測試環境。
 - **不要刪除或改變 legacy 流程的行為**，`USE_UPLOAD_SET_API=false` 時必須和現在完全一致。
 - 修改前先讀檔確認目前實際內容，用函式／類別名稱搜尋定位，不要用行號。
 - **測試風格：** 現有測試繼承 `unittest.IsolatedAsyncioTestCase`（P0 實測 6 個全過），新測試沿用同一風格，**不要新增 `asyncio_mode` 設定、不要新增 pytest 設定檔**。
@@ -47,7 +47,7 @@
 
 **檔案：** `docs/geovisio_2_15_upgrade_plan.md`、新增 `docs/api-specs/geovisio-2.15.1-endpoints.md`
 
-1. 取得規格（唯讀）：`Invoke-RestMethod http://192.168.61.1:5000/api/docs/specs.json`。
+1. 取得規格（唯讀）：優先使用 P1b 已存好的 `docs/api-specs/geovisio-2.15.1-specs.json`；若不存在，再 `Invoke-RestMethod http://192.168.61.1:15000/api/docs/specs.json`（**測試環境**，不是正式的 `:5000`）。
 2. 只整理本階段要用的端點，寫成對照表（方法、路徑、必填欄位、選填欄位、型別、回應重點）：
    - `POST /api/upload_sets`（`title`、`estimated_nb_files`、`no_split`、`no_deduplication`、`relative_heading`、`visibility`、`semantics`、`metadata`）
    - `POST /api/upload_sets/{id}/files`（`file`、`override_latitude`、`override_longitude`、`override_capture_time`、`isBlurred`、`semantics`、`annotations`，以及有沒有 `position`）
@@ -114,6 +114,9 @@
 
 **Commit：** `feat(api): 新增 UploadSet 與直達路由端點封裝`
 
+**另外順手修正 P1 審查發現的缺陷（獨立 commit）：** `get_all_collections` 在第 2 頁以後的請求失敗時，目前會 `break` 並把不完整的清單快取成完整結果，而且沒有警告。改成：記錄 warning，且**不寫入快取**（呼叫端才不會把殘缺清單當成完整）。補單元測試（mock 第 2 頁失敗）。
+**Commit：** `fix(api): 分頁中途失敗時不快取不完整結果`
+
 ## Task 5：`ImageUploader` 支援 UploadSet 一階段上傳
 
 **檔案：** `src/api/image_uploader.py`、必要時 `src/upload_pipeline.py`
@@ -166,9 +169,11 @@
 
 ---
 
-## Task 9：整合測試（🚦 需要 Peter 同意才能執行）
+## Task 9：整合測試（對測試環境，🚦 需要 Peter 同意才能執行）
 
-**開始前先停下來，向 Peter 確認：**「要在正式機建立測試序列，標題前綴 `__test_2_15_`，≤ 20 張照片。是否同意？」**沒有明確回覆不得執行。**
+**開始前先停下來，向 Peter 確認：**「要對測試環境（`192.168.61.1:15000`）建立測試序列，標題前綴 `__test_2_15_`，≤ 20 張照片。是否同意？」**沒有明確回覆不得執行。**
+
+**安全檢查（不通過不得執行）：** 用 PowerShell 臨時環境變數把 `TMS_GEOVISIO_URL` 設為 `http://192.168.61.1:15000`、`DATABASE_URL` 設為測試庫（`:15446`），執行 `.venv\Scripts\python.exe -m src.config.settings`，輸出必須是 `:15000` 與 `:15446`。看到 `:5000`、`:5001`、`:5446` 任何一個就停止並回報。
 
 1. 選 1 個很小的序列（≤ 20 張），標題加前綴 `__test_2_15_`。
 2. `USE_UPLOAD_SET_API=true` 上傳。

@@ -2,7 +2,13 @@
 
 **專案：** GeovisioUpdate（上傳引擎）＋ MaasPanoramax（`D:\MyProject\MaasPanoramax`，部署設定與前端 fork）
 
-**前置條件：** P0、P1 已完成，且 Peter 已回覆「繼續」。**P0 報告必須已確認：** Gemini 是否在 `192.168.61.1` 上、API 實際版本為 2.9.0、前端實際 tag。
+**前置條件：** P0、P1、**P1b（隔離測試環境演練）** 已完成，`docs/TEST_ENV_REHEARSAL_2_15.md` 已提交，其 Go／No-Go 建議為 Go，且 Peter 已回覆「繼續」。
+
+**演練結果如何影響這份文件：**
+- 維護視窗長度、備份／遷移／回滾的預估耗時，一律以演練的實測數據為準。
+- 演練中若發現「現行 legacy 引擎上傳到 2.15.1 失敗」，**不得進 P2**，先完成 P3。
+- Task 2 的 breaking change 盤點已在 P1b Task 7 完成，直接沿用，只需確認沒有新的發現。
+- 演練用的是正式資料的副本，**不等於正式環境**：正式 Nginx、Keycloak 登入、真實使用者流量都沒被涵蓋。這些項目在 Task 5 驗證時仍要實測。**P0 報告必須已確認：** Gemini 是否在 `192.168.61.1` 上、API 實際版本為 2.9.0、前端實際 tag。
 
 **背景：** 內網 GeoVisio 後端部署在 `192.168.61.1`（`D:\geovisio_dev`，compose 檔 `docker-compose-new.yml`），P0 實測為 4,811 個序列、452,080 張照片（資料庫 1,940 MB），`pic_data` 內有大量照片，**資料不可遺失**。本階段把 `api`、`api-gunicorn`、`migrations` 從 2.9.0 升到 2.15.1。`background-worker` 目前**沒有在跑**（見下方「worker 現況」），升級後維持不啟動。資料庫映像 `postgis/postgis:16-3.4`、前端（image tag `3.7.1`，但原始碼版本是 3.1.7，見下方「前端版本」）、Keycloak `auth` **都不升級**。
 

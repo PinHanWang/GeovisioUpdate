@@ -3,7 +3,7 @@
 請完整讀取並嚴格依照這份任務清單執行：
 `docs/gemini-handoff/2026-10-22-geovisio-2-15-p3-upload-set-adaptation.md`
 
-這是 GeoVisio 2.9.0 → 2.15.1 升級計畫的第四階段（P3），要讓上傳引擎新增 UploadSet 一階段上傳模式與直達路由回填。**伺服器此時已經升級到 2.15.1。**
+這是 GeoVisio 2.9.0 → 2.15.1 升級計畫的第四階段（P3），要讓上傳引擎新增 UploadSet 一階段上傳模式與直達路由回填。**隔離測試環境（`192.168.61.1:15000`）已升級到 2.15.1，P3 一律對它開發與測試，不碰正式機。**
 
 執行規則：
 
@@ -14,7 +14,7 @@
 5. 每個 Task 開始前，先讀檔確認你要改的檔案「目前實際內容」，用函式／類別名稱搜尋定位，不要用行號。
 6. 改任何 symbol 前，有 GitNexus 就先跑 `impact`；沒有就 grep 全部呼叫端並列在 commit 說明。impact 為 HIGH／CRITICAL 時，先回報再改。
 7. 設定只能走 `Settings`，不得在其他模組呼叫 `os.getenv()`；`ClientSession` 由 pipeline 注入；重試用 `tenacity`。
-8. 單元測試一律用 mock，**不得打正式機**。
+8. 單元測試一律用 mock。整合測試只能打**測試環境**（`:15000`／`:15446`），**絕不對正式機（`:5000`／`:5001`／`:5446`）寫入**。執行 GeovisioUpdate 前用 PowerShell 臨時環境變數覆蓋 `TMS_GEOVISIO_URL`、`DATABASE_URL`（不要改 `.env`），並先跑 `python -m src.config.settings` 確認指向測試環境。
 9. 每個 Task 做完後跑 `.venv\Scripts\python.exe -m pytest -q` 與 `ruff check` 改動的檔案，再用文件指定的 commit message 建立獨立 commit。commit 前先讀 `~/.gitmessage`。
 10. **Task 9 整合測試前，必須先停下來問我同意。** 測試序列標題前綴 `__test_2_15_`，≤ 20 張。**測試序列不要自己刪除**，把 ID 與刪除指令列給我。**不要自己把 `USE_UPLOAD_SET_API` 改成 `true`。**
 11. 如果任何一步和文件描述的程式碼現況不符，或實際規格和計畫不一致，停下來回報差異，不要自己亂猜著改。
