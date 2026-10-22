@@ -3,7 +3,7 @@
 請完整讀取並嚴格依照這份任務清單執行：
 `docs/gemini-handoff/2026-10-22-geovisio-2-15-p2-server-upgrade.md`
 
-這是 GeoVisio 2.9.0 → 2.15.1 升級計畫的第三階段（P2），要在**正式環境**（`192.168.61.1`，約 3,128 個序列，資料不可遺失）升級後端。這是整個計畫風險最高的階段。
+這是 GeoVisio 2.9.0 → 2.15.1 升級計畫的第三階段（P2），要在**正式環境**（`192.168.61.1`，4,811 個序列、452,080 張照片，資料不可遺失）升級後端。這是整個計畫風險最高的階段。
 
 執行規則：
 
@@ -15,7 +15,8 @@
 6. Task 4 只停 `api`、`api-gunicorn`、`background-worker`。**不要停資料庫、前端、`auth`。** 遷移失敗時不要重試、不要手動改資料庫，直接進 Task 6 回滾並回報。
 7. 不要升級前端映像檔，不要動 Keycloak，不要動外層 Nginx，不要刪除 `pic_data` 或備份檔，不要把 token、密碼寫進 commit 或文件。
 8. 沒有瀏覽器工具的話，Task 5 中需要目視確認的項目要在報告裡明確列出，請我複查，不要自己假設正常。
-9. 兩個 repo 都在分支 `upgrade/geovisio-2.15`（MaasPanoramax 要自己開同名分支）。commit 前讀 `~/.gitmessage`，用文件指定的 commit message。**絕不 push、絕不 merge 到 `main`。**
-10. 任何和文件描述不符的狀況，停下來回報，不要自己決定。
+9. 兩個 repo 都在分支 `upgrade/geovisio-2.15`（MaasPanoramax 要自己從 `master` 開同名分支）。commit 前讀 `~/.gitmessage`，用文件指定的 commit message。**絕不 push、絕不 merge 到 `main`（GeovisioUpdate），也絕不 push、絕不 merge 到 `master`（MaasPanoramax 的預設分支叫 `master`）。**
+10. 前端原始碼版本是 3.1.7、image tag 卻是 3.7.1，P0 推測是誤植但沒有證據。Task 3.0 要確認實際版本；Task 5 前端驗證要多測幾項，因為前端比預期舊。
+11. 任何和文件描述不符的狀況，停下來回報，不要自己決定。
 
 全部做完後，請依照文件最後「完成後請回報」的格式給我總結。**回報後停止，等我回覆「繼續」才能進入 P3。**

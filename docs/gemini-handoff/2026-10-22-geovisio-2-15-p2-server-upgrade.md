@@ -4,14 +4,14 @@
 
 **前置條件：** P0、P1 已完成，且 Peter 已回覆「繼續」。**P0 報告必須已確認：** Gemini 是否在 `192.168.61.1` 上、API 實際版本為 2.9.0、前端實際 tag。
 
-**背景：** 內網 GeoVisio 後端部署在 `192.168.61.1`（`D:\geovisio_dev`，compose 檔 `docker-compose-new.yml`），約 3,128 個序列、`pic_data` 內有大量照片，**資料不可遺失**。本階段把 `api`、`api-gunicorn`、`background-worker`（5 replicas）、`migrations` 從 2.9.0 升到 2.15.1。資料庫映像 `postgis/postgis:16-3.4`、前端 `3.7.1`、Keycloak `auth` **都不升級**。
+**背景：** 內網 GeoVisio 後端部署在 `192.168.61.1`（`D:\geovisio_dev`，compose 檔 `docker-compose-new.yml`），P0 實測為 4,811 個序列、452,080 張照片（資料庫 1,940 MB），`pic_data` 內有大量照片，**資料不可遺失**。本階段把 `api`、`api-gunicorn`、`background-worker`（5 replicas）、`migrations` 從 2.9.0 升到 2.15.1。資料庫映像 `postgis/postgis:16-3.4`、前端（image tag `3.7.1`，但原始碼版本是 3.1.7，見下方「前端版本」）、Keycloak `auth` **都不升級**。
 
 > [!CAUTION]
 > 這是正式環境。每個 Gate 都要停下來等 Peter 明確回覆。**備份驗證成功前，絕不能執行 `migrations`。**
 
 ## 全域限制
 
-- `GeovisioUpdate`、`MaasPanoramax` 兩個 repo 都在分支 `upgrade/geovisio-2.15` 上工作（`MaasPanoramax` 要自己開同名分支）。**絕不 push、絕不 merge 到 `main`。**
+- `GeovisioUpdate`、`MaasPanoramax` 兩個 repo 都在分支 `upgrade/geovisio-2.15` 上工作（`MaasPanoramax` 要自己從 `master` 開同名分支）。**絕不 push、絕不 merge 到 `main`（GeovisioUpdate），也絕不 push、絕不 merge 到 `master`（MaasPanoramax 的預設分支叫 `master`）。**
 - **若 P0 判定你不在 61.1 上：所有 docker／資料庫指令都由 Peter 在 61.1 執行，你只負責準備檔案、整理指令、驗證 HTTP 與解讀 Peter 貼回的輸出。**
 - **不要升級前端映像檔，不要動 Keycloak，不要動外層 Nginx（不在 repo 內）。**
 - 不要手動修改資料庫資料或 schema，不要刪除 `pic_data` 內任何檔案。
@@ -20,6 +20,10 @@
 - 未取得 Peter 同意，不得停止或重啟正式機容器。
 - 遇到文件沒預料到的狀況：**停下來回報，不要自己決定。**
 - 回應、注釋、commit 說明一律繁體中文。Commit 前讀 `~/.gitmessage`，首行 ≤ 50 字元。
+
+## 前端版本（P0 發現的矛盾）
+
+`package.json` 與 `CHANGELOG.md` 都是 3.1.7，但 `docker-compose.yml` 的 image tag 是 `tms-panoramax-website:geovisio-3.7.1`，README 也寫 3.7.1。P0 報告推測是 tag 誤植，**這只是推測，沒有證據**。升級前由 Peter 在 61.1 確認實際運行的 image 內容（見 Task 3 的 3.0）。
 
 ## 環境事實
 
@@ -67,11 +71,18 @@ docker image inspect panoramax/api:2.15.1 --format "{{.Id}} {{.Created}}"
 3. `POST /api/collections` 對 `keywords`、`description` 的處理（上傳引擎目前只送 `title`）。
 4. 資料庫 migration 是否全為新增型（additive）？有沒有刪欄位、改型別、需長時間鎖表的？
 5. 本專案 `duplicate_checker.py` 直連查詢的表（`pictures`、`sequences`、`sequences_pictures`、`pictures_semantics`、`annotations`、`annotations_semantics`、`sequences_semantics`、`job_queue`）有沒有被改名或改欄位？
-6. 前端 3.7.1 與後端 2.15.1 的相容性有沒有官方說明。
+6. 前端與後端 2.15.1 的相容性有沒有官方說明。**P0 實測前端原始碼版本是 3.1.7（2025-07-01），比文件原先假設的 3.7.1 舊**，所以「前端可直接讀寫 2.15.1 API」這個假設未經驗證，要特別查 website 3.1.x 對應的 API 版本範圍。
 
 **若發現計畫書沒預料到的 breaking change：停止並回報，不要繼續。** 把結果整理成表格交給 Peter，等回覆。
 
 ## Task 3：維護視窗前置與備份（Gate 前）
+
+**3.0 確認前端實際版本（Peter 在 61.1 執行，Gemini 解讀）：**
+```powershell
+docker ps --format "table {{.Names}}	{{.Image}}" | findstr website
+docker image inspect tms-panoramax-website:geovisio-3.7.1 --format "{{.Id}} {{.Created}}"
+```
+再進該容器找 `package.json` 的 `version` 欄位。結果寫進報告，並釐清 3.1.7 與 3.7.1 哪個才是實際版本。
 
 **3.1 先請 Peter 完成（你要明確提醒，並等待確認）：**
 1. 停掉 `192.168.61.2` 上正在跑的 `GeovisioUpdate`。
@@ -139,7 +150,7 @@ docker cp geovisio_dev-db-pg-geovisio-1:/tmp/geovisio_pre_2_15_1.dump D:\geovisi
 | 版本 | `Invoke-RestMethod http://192.168.61.1:5000/api/configuration` | `version` = 2.15.1 |
 | 筆數 | 查 `pictures`、`sequences` | 與 Task 3.5 基準一致 |
 | 既有照片 | 開 `http://192.168.61.1:5001`，隨機點 3 個序列看縮圖與大圖 | 正常顯示 |
-| 前端相容 | 瀏覽器開發者工具 Console／Network | 無 4xx/5xx、無 JS 錯誤 |
+| 前端相容 | 瀏覽器開發者工具 Console／Network；**因前端原始碼只有 3.1.7，要多測：地圖載入、點序列播放、搜尋、登入（若啟用）、上傳頁（若有使用）** | 無 4xx/5xx、無 JS 錯誤；任何異常都要在回滾判斷前先回報 |
 | 對外網址 | `https://www.maas.tw/Geovisio/` | 正常 |
 | 搜尋 API | `GET /api/search?limit=1` | 回傳正常 STAC |
 | Token | 若有啟用認證，用現有 `GEOVISIO_API_TOKEN` 打需認證的端點 | 仍有效 |

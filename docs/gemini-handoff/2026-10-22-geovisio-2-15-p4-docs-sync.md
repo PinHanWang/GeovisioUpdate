@@ -9,7 +9,7 @@
 ## 全域限制
 
 - **只改文件（`.md`）與 `.env.example`，不改 `src/`、`tests/`、`config.toml`、compose 檔。** 發現程式碼有問題，記錄在報告，不要順手改。
-- 兩個 repo 都在分支 `upgrade/geovisio-2.15`。**絕不 push、絕不 merge 到 `main`。**
+- 兩個 repo 都在分支 `upgrade/geovisio-2.15`（`MaasPanoramax` 從 `master` 開出）。**絕不 push、絕不 merge 到 `main`（GeovisioUpdate），也絕不 push、絕不 merge 到 `master`（MaasPanoramax 的預設分支叫 `master`）。**
 - 文件內容必須和**實際程式碼與實際環境**一致：寫之前先讀檔、先查（`grep`、`python -m src.config.settings`），**不要憑計畫書或印象寫**。
 - 不得寫入 token、密碼、內網帳密。
 - 回應、文件一律繁體中文，技術詞彙與識別字維持原文。
@@ -71,7 +71,7 @@
 
 **檔案：** `D:\MyProject\MaasPanoramax\README.md`
 
-1. 後端版本說明改為 2.15.1，註明前端維持 `3.7.1`（以 P0 實際確認的 tag 為準）與「相容性已於 P2 驗證」（若 P2 驗證有項目需人工複查而尚未確認，如實寫「待確認」）。
+1. 後端版本說明改為 2.15.1，註明前端維持不升級；**版本以 P2 Task 3.0 確認的結果為準**（P0 發現原始碼是 3.1.7、image tag 寫 3.7.1，兩者不一致），並把這個矛盾與結論寫進 README與「相容性已於 P2 驗證」（若 P2 驗證有項目需人工複查而尚未確認，如實寫「待確認」）。
 2. 新增「升級紀錄」小節，指向 GeovisioUpdate 的 `docs/UPGRADE_LOG_2_15.md`。
 3. 新增「未來升級前端」的注意事項：重新套用子路徑 `/Geovisio/` patch、白標化、router base 修正（沿用 README 第 4、5 節的說明，不要重寫）。
 4. 確認 `docker-compose.yml` 內沒有殘留 `latest` 標籤；有的話**只記錄在報告，不要在這個 Task 修改**。

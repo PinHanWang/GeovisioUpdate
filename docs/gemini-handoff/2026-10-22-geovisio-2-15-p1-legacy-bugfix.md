@@ -34,7 +34,7 @@
 
 **檔案：** `src/api/geovisio_api_client.py`
 
-**問題：** `get_all_collections` 只呼叫一次 `GET /api/collections`，沒有跟隨回應中的 `links`（`rel="next"`）。Collection 數量多（正式機約 3,128 個序列）時，只會拿到第一頁，`find_collection_by_sequence` 因此可能找不到既有 Collection。目前它只在「無資料庫連線的 fallback」才會用到，風險有限，但仍要修好。
+**問題：** `get_all_collections` 只呼叫一次 `GET /api/collections`，沒有跟隨回應中的 `links`（`rel="next"`）。Collection 數量多（正式機 P0 實測為 4,811 個序列、452,080 張照片）時，只會拿到第一頁，`find_collection_by_sequence` 因此可能找不到既有 Collection。目前它只在「無資料庫連線的 fallback」才會用到，風險有限，但仍要修好。
 
 **修法（先診斷，再動手）：**
 

@@ -14,6 +14,6 @@
 5. 不得寫入 token、密碼、內網帳密。
 6. 兩個 repo 都在分支 `upgrade/geovisio-2.15`。每個 Task 用文件指定的 commit message 建立獨立 commit，commit 前先讀 `~/.gitmessage`。
 7. 如果任何一步和文件描述的現況不符，停下來回報差異，不要自己亂猜著改。
-8. **絕不 push、不建立 PR、不 merge 到 `main`。**
+8. **絕不 push、不建立 PR、不 merge 到 `main`（GeovisioUpdate）或 `master`（MaasPanoramax）。**
 
 全部做完後，請依照文件最後「完成後請回報」的格式給我總結。**回報後停止**，是否合併到 `main`、是否把 `USE_UPLOAD_SET_API` 改為預設 `true`，由我決定。
