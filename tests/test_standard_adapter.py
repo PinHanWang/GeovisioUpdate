@@ -118,8 +118,10 @@ class TestStandardSchemaAdapter(unittest.TestCase):
         self.assertAlmostEqual(batches[0].records[0].heading, 90.0, delta=1.0)
         self.assertAlmostEqual(batches[0].records[1].heading, 90.0, delta=1.0)
 
-    def test_missing_image_dimensions_skips_bbox_norm(self):
-        """驗證缺影像寬高且無 fallback_image_size 時，略過 bbox_norm 不寫入並記錄警告"""
+    def test_missing_image_dimensions_defers_bbox_norm(self):
+        """驗證缺影像寬高且無 fallback_image_size 時，bbox_norm 不丟棄，延後到寫入時以實際寬高換算
+
+        舊行為是讀檔時直接略過，導致回填模式（沒有照片檔，寬高在資料庫）的 bbox_norm 全部遺失。"""
         item = {
             "keyname": "NO_DIM_01",
             "capture_time": "2026-10-22T08:00:00.000Z",
@@ -139,9 +141,14 @@ class TestStandardSchemaAdapter(unittest.TestCase):
         date_batches = adapter.load_batches(file_path)
         records = date_batches[0][1][0].records
 
-        # bbox_norm 被略過，但 shape_px 正常保留
-        self.assertEqual(len(records[0].annotations), 1)
-        self.assertEqual(records[0].annotations[0].label_value, "長條椅")
+        # bbox_norm 被保留（尚未換算成像素），shape_px 照常保留
+        self.assertEqual(len(records[0].annotations), 2)
+        deferred, direct = records[0].annotations
+        self.assertEqual(deferred.label_value, "路燈")
+        self.assertIsNone(deferred.shape_px)
+        self.assertEqual(deferred.bbox_norm, (0.5, 0.5, 0.2, 0.2))
+        self.assertEqual(direct.label_value, "長條椅")
+        self.assertEqual(direct.shape_px, [10, 20, 30, 40])
 
     def test_validation_errors_fail_fast(self):
         """驗證各項前置校驗規則：缺失必填、重複 keyname、缺少時區、多邊形未閉合、信心度越界等"""

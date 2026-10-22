@@ -443,6 +443,9 @@ class StandardSchemaAdapter(BaseUploadAdapter):
         if not items:
             return []
 
+        # 讀檔時沒有影像寬高、延後到寫入時才換算的 bbox_norm 數量（結尾彙總成一行日誌）
+        deferred_bbox_count = 0
+
         # 檢查是否帶有 sequence_id
         has_explicit_seq = any("sequence_id" in it["raw"] and it["raw"]["sequence_id"] is not None for it in items)
 
@@ -528,12 +531,11 @@ class StandardSchemaAdapter(BaseUploadAdapter):
                             shape_px = [minx, miny, maxx, maxy]
                             bbox_norm = tuple(float(x) for x in ann["bbox_norm"])
                         elif not has_shape:
-                            # 缺圖檔寬高且無 fallback_image_size，跳過此 bbox_norm
-                            logger.warning(
-                                "照片 %s 缺少實體影像寬高且未設定 fallback_image_size，已略過 bbox_norm 標註",
-                                it["keyname"]
-                            )
-                            continue
+                            # 讀檔時沒有影像寬高（沒有圖檔、也沒設 fallback_image_size）：
+                            # 不丟棄，保留 bbox_norm，等寫入時再用伺服器回應或資料庫的實際寬高換算。
+                            # 回填模式沒有照片檔，寬高只存在於資料庫，必須走這條路才不會遺失辨識框。
+                            bbox_norm = tuple(float(x) for x in ann["bbox_norm"])
+                            deferred_bbox_count += 1
 
                     # extra_semantics
                     extra_sem: List[SemanticTag] = []
@@ -622,5 +624,12 @@ class StandardSchemaAdapter(BaseUploadAdapter):
                 extra_semantics=seq_extra_semantics,
             )
             batches.append(batch)
+
+        if deferred_bbox_count:
+            logger.info(
+                "StandardSchemaAdapter: %d 個 bbox_norm 辨識框讀檔時無影像寬高，已保留並延後到寫入時換算（日期 %s）",
+                deferred_bbox_count,
+                collection_date,
+            )
 
         return batches
