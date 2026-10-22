@@ -232,8 +232,11 @@ docker cp D:\geovisio_backup\geovisio_pre_2_15_1.dump geovisio_dev-db-pg-geovisi
 docker exec geovisio_dev-db-pg-geovisio-1 psql -U gvs -d postgres -c "DROP DATABASE IF EXISTS geovisio WITH (FORCE);"
 docker exec geovisio_dev-db-pg-geovisio-1 psql -U gvs -d postgres -c "CREATE DATABASE geovisio OWNER gvs;"
 
-# 4. 啟用 PostGIS（逐字指令以 docs/TEST_ENV_REHEARSAL_2_15.md 記錄的演練實際用法為準；與此不同時以演練的為準）
-docker exec geovisio_dev-db-pg-geovisio-1 psql -U gvs -d geovisio -c "CREATE EXTENSION IF NOT EXISTS postgis;"
+# 4. 啟用擴充（演練實測的逐字做法；用 Here-String 經 stdin 傳入，避免 PowerShell 引號跳脫失真）
+@'
+CREATE EXTENSION IF NOT EXISTS postgis;
+CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
+'@ | docker exec -i geovisio_dev-db-pg-geovisio-1 psql -U gvs -d geovisio
 
 # 5. 還原（不可加 --clean）
 docker exec geovisio_dev-db-pg-geovisio-1 pg_restore -U gvs -d geovisio --no-owner /tmp/geovisio_pre_2_15_1.dump
@@ -245,6 +248,9 @@ docker exec geovisio_dev-db-pg-geovisio-1 psql -U gvs -d geovisio -c "SELECT (SE
 $env:GEOVISIO_IMAGE_TAG = "2.9.0-backup"
 docker compose -f docker-compose-new.yml up -d --no-build --no-deps api api-gunicorn
 ```
+
+> [!NOTE]
+> 演練環境的回滾指令最後有 `restart nginx`，那是測試環境自建的仿正式 Nginx 容器。**正式機的 compose 沒有這個服務**（外層 Nginx 由網管管理，轉發固定的 host port，容器重建後不需要重啟），**請勿在正式機執行**。
 
 1. 還原正式機 `docker-compose-new.yml` 為 Task 4 備份的版本。
 2. 重跑 Task 5 的驗證表，確認回到 2.9.0 且資料筆數與基準一致。

@@ -345,6 +345,9 @@ docker compose -f docker-compose.test.yml -p geovisio_test restart nginx
 | 容器 | `docker ps -a --filter "name=geovisio_test"` | 全部正常，沒有多出 worker |
 | 日誌 | `api`、`api-gunicorn` 日誌 | 無持續性錯誤 |
 
+> [!WARNING]
+> 第一階段 Gemini 對 8 張表的唯讀 SQL 是在**已回滾的 2.9.0** 測試庫上跑的，**不能證明 2.16.0 的 schema 相容**。第二階段重新升級後，必須在 2.16.0 上重跑，並記錄 `pictures`、`sequences` 的欄位清單與新增欄位（`visibility`、`upload_set_id` 等）。
+
 **前端（透過 `http://192.168.61.1:15080/Geovisio/`，需要人工目視；Gemini 沒有瀏覽器時，列成清單請 Peter 複查並回報，不要自己假設正常）：**
 - 瀏覽器開發者工具 Console 無 JS 錯誤、Network 無 4xx/5xx（記錄所有失敗請求的網址與狀態）。
 - 首頁地圖載入、縮放、底圖切換。
@@ -361,6 +364,7 @@ docker compose -f docker-compose.test.yml -p geovisio_test restart nginx
   1. 舊版 `create_collection` 送 `title`、`description`、`license`、`keywords`、`extent`；2.16.0 公開規格的 `POST /api/collections` 只收 `title` 與 `id`。確認多餘欄位是**被忽略**還是**被拒絕（400）**。若被拒絕，今天的正式上傳程式在升級後完全無法使用，**P2 不可先做**。
   2. **舊版續傳比對可能在 2.9.0 就一直沒生效。** `main` 的 `find_collection_by_sequence` **只比對 `keywords`**（不是 title），但內網 2.9.0 的規格裡 `POST /api/collections` 只收 `title`，且整份規格沒有出現 `keywords` 這個字，所以 GET 回應很可能不含 `keywords`。（Gemini 的原始碼審查認為「一直是靠 title 比對成功」，與 `main` 的程式碼不符，以實測為準。）佐證：測試庫（正式庫副本）4,811 個序列中，有 776 個標題重複、多出 784 個序列（約 16%）。**這不是證據**：同一天不同車次可能產生相同的標題（標題只含專案名、日期、序列編號）。要用**對照實驗**判定，且 2.9.0 與目標版本各做一次：上傳到一半手動中斷，再重跑，檢查是否另建了新的 Collection（同一段路出現兩個序列）。這種情況上傳不會失敗，但會悄悄產生重複序列，比失敗更危險。若 2.9.0 基準就會重複，代表這是**既有的問題**，不是升級造成的；若只有目標版本才重複，才是升級造成的回歸。
   3. 舊版 `get_all_collections` 只打一次 `GET /api/collections`，預設只回 100 筆；正式環境有 4,811 個序列，所以這個限制在 2.9.0 就存在，不是升級造成的。只需記錄，並在報告中註明分支版本已由 P1 修正。
+  - **靜態證據（已用 `docs/api-specs/` 的 2.9.0 與 2.16.0 規格比對）：** 沒有任何路徑或方法被移除；舊上傳程式用到的 `POST /api/collections`、`POST .../items`（multipart）、兩個 `GET`、`PATCH .../items/{id}`、`PATCH .../collections/{id}`，請求欄位都是舊版的**超集**（只新增選填的 `id`、`pitch`、`roll`、`yaw`、`visibility`）；兩版規格裡都完全沒有 `keywords`；`main` 完全沒有用到 annotations 與 semantics 端點。所以**契約層面推論相容**。Task 9 要驗證的是運行時行為：多餘的 JSON 欄位（`description`、`license`、`keywords`、`extent`）是否仍被靜默忽略、現有 token 是否有效、multipart 上傳是否正常。
 - 記錄：是否成功、HTTP 錯誤、`keywords` 被忽略的影響、semantics／annotations 是否正確寫入、heading 是否正確。
 - **若 legacy 上傳在 2.16.0 失敗或結果錯誤：這是阻擋性發現。** 在報告最上方明確標示「P2 不可先做，必須先完成 P3」。
 
@@ -375,7 +379,10 @@ docker compose -f docker-compose.test.yml -p geovisio_test stop api api-gunicorn
 # 第一階段演練實測可行的方式：強制刪除並重建資料庫，再還原（約 24 秒）。
 docker exec geovisio_test-db-pg-geovisio-1 psql -U gvs -d postgres -c "DROP DATABASE IF EXISTS geovisio WITH (FORCE);"
 docker exec geovisio_test-db-pg-geovisio-1 psql -U gvs -d postgres -c "CREATE DATABASE geovisio OWNER gvs;"
-docker exec geovisio_test-db-pg-geovisio-1 psql -U gvs -d geovisio -c "CREATE EXTENSION IF NOT EXISTS postgis;"
+@'
+CREATE EXTENSION IF NOT EXISTS postgis;
+CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
+'@ | docker exec -i geovisio_test-db-pg-geovisio-1 psql -U gvs -d geovisio
 Measure-Command {
   docker exec geovisio_test-db-pg-geovisio-1 pg_restore -U gvs -d geovisio --no-owner /tmp/test_pre_2_15_1.dump
 }

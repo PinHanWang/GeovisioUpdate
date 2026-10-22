@@ -33,6 +33,20 @@
 4. `heading`：UploadSet 的 files 端點沒有單張 `override_heading`。預設 `relative_heading: 0`，由伺服器在 complete 時依 GPS 軌跡計算；只有在 `StandardImageRecord` 帶有明確 heading／pitch／roll／yaw 且設定為強制覆寫時，才在取得 `picture_id` 後呼叫 `PATCH /api/pictures/{id}`。
 5. **續傳不能只靠記憶體。** 中斷後重跑要能靠 PostgreSQL 反查（`get_sequence_db_state`）與 `GET /api/upload_sets/{id}` 接續。
 
+## 規格事實（已用 `docs/api-specs/` 的 2.9.0 與 2.16.0 規格比對）
+
+| 項目 | 2.9.0 | 2.16.0 |
+|---|---|---|
+| `POST /api/upload_sets/{id}/files` 欄位 | `extra_exif`、`file`、`isBlurred`、`override_*` | 另有 **`semantics`、`annotations`、`picture_id`** |
+| `POST /api/upload_sets` 欄位 | 無 `semantics`、`relative_heading`、`visibility` | 新增這三個 |
+| `PATCH` 照片欄位 | `capture_time`、`heading`、`latitude`、`longitude`、`semantics`、`visible` | 另有 `pitch`、`roll`、`yaw`、`visibility` |
+| `POST` 標註的 body | `account_id`、`picture_id`、`semantics`、`shape` | **只有 `id`、`semantics`、`shape`**（`account_id`、`picture_id` 已移除）。現行分支只送 `shape` 與 `semantics`，兩版皆相容 |
+| 直達路由 | 無 | `PATCH /api/pictures/{itemId}`、`POST /api/pictures/{itemId}/annotations`、`GET/PATCH/DELETE /api/annotations/{annotationId}`、`GET /api/pictures/{pictureId}` |
+| 其他 | 無 | `GET /api/jobs/stats`、`GET/POST /api/users/me/tokens`、`/api/transfers` |
+| 舊端點 | — | **沒有任何路徑或方法被移除**，舊端點請求欄位皆為超集 |
+
+其他已知行為（Gemini 研究，待實測）：2.16.0 起 `PICTURE_PROCESS_DERIVATES_STRATEGY` 預設為 `PREPROCESS`；360° 切片上限與品質降低；`pictures` 時間欄位改 IANA 時區（只影響新寫入）。
+
 ## 現有符號（已核對，供定位）
 
 | 檔案 | 現有符號 |
