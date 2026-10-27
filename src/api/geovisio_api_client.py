@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Optional, List, Dict, Any
 import aiohttp
 import aiofiles
+from tenacity import AsyncRetrying, RetryError, retry_if_result, stop_after_delay, wait_exponential
 
 # 從獨立模組導入異常類別
 try:
@@ -316,6 +317,51 @@ class GeoVisioAPIClient:
             )
             return True
         return False
+
+    async def wait_item_ready(
+        self,
+        collection_id: str,
+        item_id: str,
+        timeout: Optional[float] = None,
+        initial_wait: float = 0.5,
+        max_wait: float = 4.0,
+    ) -> bool:
+        """
+        等待照片處理完成 (`geovisio:status` 變成 `ready`)。
+
+        GeoVisio 2.9.0 對處理中 (waiting-for-process) 的照片會拒絕任何 PATCH，
+        所以上傳後要先等到 ready 才能寫屬性。用 tenacity 指數退避輪詢。
+
+        Returns:
+            True: 已 ready（dry-run 直接回傳 True）
+            False: 照片 broken、逾時，或查詢持續失敗
+        """
+        if self.dry_run:
+            return True
+        if not collection_id or not item_id:
+            return False
+
+        timeout = Settings.ITEM_READY_TIMEOUT if timeout is None else timeout
+
+        async def _status() -> Optional[str]:
+            data = await self._request("GET", f"/api/collections/{collection_id}/items/{item_id}")
+            if not isinstance(data, dict):
+                return None  # 查詢失敗，視為未就緒繼續輪詢
+            return (data.get("properties") or {}).get("geovisio:status")
+
+        retryer = AsyncRetrying(
+            stop=stop_after_delay(timeout),
+            wait=wait_exponential(multiplier=initial_wait, max=max_wait),
+            retry=retry_if_result(lambda status: status not in ("ready", "broken")),
+        )
+        try:
+            status = await retryer(_status)
+        except RetryError:
+            logger.warning("API 請求 - Item %s 在 %s 秒內未處理完成", item_id, timeout)
+            return False
+        if status == "broken":
+            logger.warning("API 請求 - Item %s 處理失敗 (broken)", item_id)
+        return status == "ready"
 
     async def update_item_metadata(
         self,

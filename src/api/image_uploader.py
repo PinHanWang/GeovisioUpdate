@@ -244,6 +244,9 @@ class ImageUploader:
         self.image_base_path = Settings.IMAGE_BASE_PATH
         self.max_concurrent = Settings.MAX_CONCURRENT_UPLOADS
         self.upload_timeout = Settings.UPLOAD_TIMEOUT
+        self.item_ready_timeout = Settings.ITEM_READY_TIMEOUT
+        # 照片已上傳成功，但屬性或辨識框沒寫成功的 KeyName（不重傳照片，之後用回填模式補寫）
+        self.attribute_failures: List[str] = []
         self.default_width = Settings.DEFAULT_IMAGE_WIDTH
         self.default_height = Settings.DEFAULT_IMAGE_HEIGHT
         
@@ -297,6 +300,11 @@ class ImageUploader:
             self.enable_heading_calculation,
         )
 
+    def record_attribute_result(self, keyname: str, result: Optional[Dict[str, Any]]) -> None:
+        """記錄上傳後屬性寫入的結果；失敗的 KeyName 會累積到 attribute_failures，不再被悄悄丟棄"""
+        if result is not None and not result.get("ok", True):
+            self.attribute_failures.append(keyname)
+
     async def _apply_post_upload_attributes(
         self,
         collection_id: str,
@@ -307,11 +315,13 @@ class ImageUploader:
         include_heading_patch: bool = False,
         existing_db_record: Optional[PictureDBRecord] = None,
         dry_run: Optional[bool] = None,
+        wait_ready: bool = False,
     ) -> Dict[str, Any]:
         """
         將標準記錄中的照片層級 Semantics、車頭方位角 (Backfill 時) 與物件 Annotations
         寫入或智慧覆蓋更新 (Upsert) 至 GeoVisio API。
         dry_run 模式下僅比對與計算差異統計，不送出任何 PATCH/POST/DELETE。
+        wait_ready=True（上傳路徑）時，先等照片處理完成才寫入；回填的照片早已 ready，不必等。
         """
         if not collection_id or not picture_id:
             return {
@@ -357,6 +367,34 @@ class ImageUploader:
                 ):
                     heading_val = desired_heading
                     heading_patched = 1
+
+        # GeoVisio 對「處理中」(waiting-for-process) 的照片會拒絕任何 PATCH，上傳後要先等到 ready
+        has_work = (
+            bool(semantics_payload)
+            or heading_val is not None
+            or (self.enable_annotations_upload and bool(record.annotations))
+        )
+        if wait_ready and has_work and not is_dry:
+            ready = await self.api_client.wait_item_ready(
+                collection_id, picture_id, timeout=self.item_ready_timeout
+            )
+            if not ready:
+                logger.warning(
+                    "影像屬性 - 照片未在 %d 秒內處理完成，略過屬性與辨識框寫入: KeyName=%s, PicID=%s",
+                    self.item_ready_timeout,
+                    record.keyname,
+                    picture_id,
+                )
+                return {
+                    "ok": False,
+                    "semantics_added": 0,
+                    "semantics_deleted": 0,
+                    "annotations_added": 0,
+                    "annotations_deleted": 0,
+                    "annotations_updated": 0,
+                    "heading_patched": 0,
+                    "unchanged": False,
+                }
 
         if semantics_payload or heading_val is not None:
             if not is_dry:
@@ -596,14 +634,16 @@ class ImageUploader:
 
                         # 3. 上傳成功後，若啟用 Semantics 或 Annotations，立即寫入該照片的附加屬性
                         if picture_id and (self.enable_semantics_upload or self.enable_annotations_upload):
-                            await self._apply_post_upload_attributes(
+                            attr_result = await self._apply_post_upload_attributes(
                                 collection_id=collection_id,
                                 picture_id=picture_id,
                                 record=record,
                                 img_width=img_w,
                                 img_height=img_h,
                                 include_heading_patch=False,
+                                wait_ready=True,
                             )
+                            self.record_attribute_result(keyname, attr_result)
 
                         logger.debug("影像上傳 - 成功: KeyName=%s, PicID=%s", keyname, picture_id)
                         return True

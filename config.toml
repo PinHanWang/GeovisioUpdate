@@ -27,6 +27,10 @@ max_concurrent = 10
 # 單張圖片上傳超時（秒）
 timeout = 60
 
+# 上傳後等待照片處理完成才寫入屬性的最長秒數
+#   GeoVisio 2.9.0 對處理中的照片拒絕任何 PATCH；逾時則略過該張的屬性寫入並記為失敗
+item_ready_timeout = 60
+
 # 序列間延遲（秒）—— 同一天內不同序列的間隔
 sequence_delay = 2
 

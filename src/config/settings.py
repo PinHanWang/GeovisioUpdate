@@ -156,6 +156,8 @@ class Settings:
     DEFAULT_IMAGE_HEIGHT: int   = _env_int("DEFAULT_IMAGE_HEIGHT",   "upload.default_image_height", 1080)
     MAX_CONCURRENT_UPLOADS: int = _env_int("MAX_CONCURRENT_UPLOADS", "upload.max_concurrent", 10)
     UPLOAD_TIMEOUT: int        = _env_int("UPLOAD_TIMEOUT",          "upload.timeout",        60)
+    # 上傳後等待照片處理完成（geovisio:status = ready）才寫屬性的最長秒數
+    ITEM_READY_TIMEOUT: int    = _env_int("ITEM_READY_TIMEOUT",      "upload.item_ready_timeout", 60)
     SEQUENCE_DELAY: int        = _env_int("SEQUENCE_DELAY",          "upload.sequence_delay", 2)
     BATCH_DELAY: int           = _env_int("BATCH_DELAY",             "upload.batch_delay",    120)
 

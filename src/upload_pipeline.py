@@ -746,6 +746,16 @@ class GeoVisioUploadPipeline:
             logger.info("%-30s: %10d", "上傳失敗", self.failure_tracker.get_upload_failure_count())
             logger.info("%-30s: %10d", "Collection 失敗", self.failure_tracker.get_collection_failure_count())
 
+        if self.uploader is not None:
+            attr_failures = len(self.uploader.attribute_failures)
+            logger.info("%-30s: %10d", "屬性寫入失敗(照片已上傳)", attr_failures)
+            if attr_failures:
+                logger.warning(
+                    "流程管理 - %d 張照片已上傳但屬性或辨識框未寫入，可用回填模式補寫。前 5 筆: %s",
+                    attr_failures,
+                    ", ".join(self.uploader.attribute_failures[:5]),
+                )
+
         logger.info("=" * 80)
 
         if self.dedup_checker:
