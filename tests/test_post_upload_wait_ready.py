@@ -73,6 +73,45 @@ class TestWaitItemReady(unittest.IsolatedAsyncioTestCase):
         client._request.assert_not_awaited()
 
 
+class TestProcessingResponseIsNotAnError(unittest.IsolatedAsyncioTestCase):
+    """
+    照片還在處理時，GeoVisio 2.9.0 對 GET item 回 `HTTP/1.1 102 PROCESSING`，
+    aiohttp 無法解析 1xx 而丟出 ClientResponseError。這是「還在處理」的正常現象，
+    輪詢時不該記成 ERROR（上傳 2,680 張曾因此產生約 2,870 行假 ERROR，淹沒真正的錯誤）。
+    """
+
+    def _client_with_failing_session(self):
+        import aiohttp
+
+        client = _client()
+        client.auth_config = None
+        err = aiohttp.ClientResponseError(MagicMock(), (), status=400, message="Expected HTTP/, RTSP/ or ICE/")
+        cm = MagicMock()
+        cm.__aenter__ = AsyncMock(side_effect=err)
+        cm.__aexit__ = AsyncMock(return_value=False)
+        client.session = MagicMock()
+        client.session.request = MagicMock(return_value=cm)
+        return client
+
+    async def test_quiet_request_does_not_log_error(self):
+        client = self._client_with_failing_session()
+        with self.assertNoLogs("src.api.geovisio_api_client", level="ERROR"):
+            result = await client._request("GET", "/api/x", quiet=True)
+        self.assertIsNone(result)
+
+    async def test_default_request_still_logs_error(self):
+        client = self._client_with_failing_session()
+        with self.assertLogs("src.api.geovisio_api_client", level="ERROR"):
+            await client._request("GET", "/api/x")
+
+    async def test_wait_item_ready_polls_quietly(self):
+        client = _client()
+        client._request = AsyncMock(side_effect=[None, _item("ready")])
+        await client.wait_item_ready("c", "i", timeout=5, initial_wait=0.01, max_wait=0.02)
+        for call in client._request.await_args_list:
+            self.assertTrue(call.kwargs.get("quiet"), "輪詢請求必須用 quiet=True")
+
+
 class TestUploaderWaitsBeforePatching(unittest.IsolatedAsyncioTestCase):
     def _uploader(self, ready):
         api = MagicMock()
@@ -127,6 +166,40 @@ class TestUploaderWaitsBeforePatching(unittest.IsolatedAsyncioTestCase):
         up.record_attribute_result("K1", {"ok": False})
         up.record_attribute_result("K2", {"ok": True})
         self.assertEqual(up.attribute_failures, ["K1"])
+
+
+class TestCollectionSemanticsFailureIsRecorded(unittest.IsolatedAsyncioTestCase):
+    """序列屬性 PATCH 失敗（例如連線中斷）曾完全不計入統計，最終仍顯示「Collection 失敗 0」"""
+
+    def _pipeline(self, ok):
+        import datetime
+
+        from src.models.schema import SequenceBatch, SequenceDBState
+        from src.upload_pipeline import GeoVisioUploadPipeline
+
+        pipeline = GeoVisioUploadPipeline(adapter_name="standard")
+        pipeline.api_client = MagicMock()
+        pipeline.api_client.update_collection_semantics = AsyncMock(return_value=ok)
+        batch = SequenceBatch(
+            sequence_id="seq-1", collection_date=datetime.date(2026, 4, 22), title="t", project_name="P",
+            records=[StandardImageRecord(keyname="K1", gps_time="2026-04-22T10:31:32.809+08:00",
+                                         gps_x=121.5, gps_y=25.0, seq=1)],
+        )
+        return pipeline, batch, SequenceDBState()
+
+    async def test_failure_is_recorded(self):
+        pipeline, batch, state = self._pipeline(ok=False)
+        with patch.object(Settings, "ENABLE_SEMANTICS_UPLOAD", True), \
+                patch.object(Settings, "ENABLE_COLLECTION_SEMANTICS_UPLOAD", True):
+            await pipeline._sync_collection_semantics("col-1", batch, state)
+        self.assertEqual(pipeline.collection_semantics_failures, ["col-1"])
+
+    async def test_success_is_not_recorded(self):
+        pipeline, batch, state = self._pipeline(ok=True)
+        with patch.object(Settings, "ENABLE_SEMANTICS_UPLOAD", True), \
+                patch.object(Settings, "ENABLE_COLLECTION_SEMANTICS_UPLOAD", True):
+            await pipeline._sync_collection_semantics("col-1", batch, state)
+        self.assertEqual(pipeline.collection_semantics_failures, [])
 
 
 class TestSettings(unittest.TestCase):

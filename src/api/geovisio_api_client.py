@@ -104,7 +104,13 @@ class GeoVisioAPIClient:
     async def _request(self, method: str, path: str, **kwargs) -> Optional[Any]:
         """
         統一請求處理封裝（帶 OAuth 認證）
+
+        傳入 `quiet=True` 時，失敗只記 DEBUG 不記 ERROR（供輪詢使用：照片處理中時
+        GeoVisio 2.9.0 回 `102 PROCESSING`，aiohttp 無法解析，屬於預期的「還沒好」）。
         """
+        quiet = kwargs.pop("quiet", False)
+        fail_log = logger.debug if quiet else logger.error
+
         if self.dry_run and method.upper() in ("POST", "PATCH", "PUT", "DELETE"):
             logger.debug("[DRY-RUN] API 客戶端最底層已攔截寫入請求: %s %s", method, path)
             return {}
@@ -149,13 +155,13 @@ class GeoVisioAPIClient:
                     return await response.json()
                 else:
                     error_text = await response.text()
-                    logger.error(
+                    fail_log(
                         "API 請求失敗 - Method: %s, Path: %s, Status: %d, Error: %s",
                         method, path, response.status, error_text
                     )
                     return None
         except Exception as e:
-            logger.error("API 請求發生異常 - Path: %s, Error: %s", path, str(e))
+            fail_log("API 請求發生異常 - Path: %s, Error: %s", path, str(e))
             return None
 
     async def _save_json_output(self, data: Dict, filename: str):
@@ -344,9 +350,11 @@ class GeoVisioAPIClient:
         timeout = Settings.ITEM_READY_TIMEOUT if timeout is None else timeout
 
         async def _status() -> Optional[str]:
-            data = await self._request("GET", f"/api/collections/{collection_id}/items/{item_id}")
+            data = await self._request(
+                "GET", f"/api/collections/{collection_id}/items/{item_id}", quiet=True
+            )
             if not isinstance(data, dict):
-                return None  # 查詢失敗，視為未就緒繼續輪詢
+                return None  # 處理中 (102) 或查詢失敗，視為未就緒繼續輪詢
             return (data.get("properties") or {}).get("geovisio:status")
 
         retryer = AsyncRetrying(

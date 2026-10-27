@@ -74,6 +74,8 @@ class GeoVisioUploadPipeline:
         self.db_pool: asyncpg.Pool | None = None           # 全域共用 PostgreSQL 連線池
         self.api_client: GeoVisioAPIClient | None = None
         self.uploader: ImageUploader | None = None
+        # 序列層級屬性寫入失敗的 Collection ID（序列已建立，但屬性沒寫成功；重跑續傳會補寫）
+        self.collection_semantics_failures: list[str] = []
         self.failure_tracker = None
         self.dedup_checker = None
         self.resource_monitor = None
@@ -242,10 +244,13 @@ class GeoVisioUploadPipeline:
 
         if col_sem_ops:
             if not self.dry_run:
-                await self.api_client.update_collection_semantics(
+                updated = await self.api_client.update_collection_semantics(
                     collection_id=collection_id,
                     semantics=col_sem_ops,
                 )
+                if not updated:
+                    logger.warning("流程管理 - 序列層級屬性寫入失敗: Collection=%s", collection_id)
+                    self.collection_semantics_failures.append(collection_id)
             else:
                 logger.info(
                     "[DRY-RUN] 序列層級 Semantics 預計更新 (%d 筆標籤操作，略過 API 寫入): Collection=%s",
@@ -745,6 +750,14 @@ class GeoVisioUploadPipeline:
         if self.failure_tracker:
             logger.info("%-30s: %10d", "上傳失敗", self.failure_tracker.get_upload_failure_count())
             logger.info("%-30s: %10d", "Collection 失敗", self.failure_tracker.get_collection_failure_count())
+
+        logger.info("%-30s: %10d", "序列屬性寫入失敗", len(self.collection_semantics_failures))
+        if self.collection_semantics_failures:
+            logger.warning(
+                "流程管理 - %d 個序列已建立但序列屬性未寫入，重跑續傳會補寫。前 5 筆: %s",
+                len(self.collection_semantics_failures),
+                ", ".join(self.collection_semantics_failures[:5]),
+            )
 
         if self.uploader is not None:
             attr_failures = len(self.uploader.attribute_failures)
