@@ -96,7 +96,7 @@ docker cp D:\geovisio_backup\test\test_pre_2_15_1.dump geovisio_test-db-pg-geovi
 docker exec geovisio_test-db-pg-geovisio-1 pg_restore -l /tmp/test_pre_2_15_1.dump | Select-Object -First 5
 ```
 
-**預期：** 目前筆數 `pictures` 約 454,760（452,080 + 2,680）、`sequences` 約 4,969（4,811 + 158）、`annotations` 約 41,830；兩個 dump 檔存在且大小合理。
+**預期：** 目前筆數 `pictures` 約 454,760（452,080 + 2,680）、`sequences` **4,972**（4,811 + 158 個正式序列 + 3 個 Claude 連線實驗留下、狀態為 `deleted` 的暫時序列 `probe-*`；2.9.0 的刪除只是改狀態，行仍在）、`annotations` 41,830；兩個 dump 檔存在且大小合理。
 
 **若 `test_pre_2_15_1.dump` 不存在或讀不出內容：停下來回報。** 備案是重新對正式庫 `pg_dump`（唯讀，需 Peter 確認離峰，等同第一階段 Gate B），不要用目前的測試庫當作「原始狀態」。
 
