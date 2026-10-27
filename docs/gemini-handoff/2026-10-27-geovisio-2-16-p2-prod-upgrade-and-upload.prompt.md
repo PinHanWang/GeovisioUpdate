@@ -17,7 +17,7 @@
 5. **重建 `api-gunicorn` 前，先確認 `docker compose ... config` 沒有 `variable is not set` 警告。** 密鑰若為空，所有 token 失效（401）。
 6. **不得貼出或寫進任何檔案或報告：token、密碼、`FLASK_SECRET_KEY`、資料庫連線字串。** 這些由我自己在 PowerShell 設定環境變數；不要要求我貼給你，只回報「是／否符合」。
 7. **不得用 API 刪除正式環境的任何序列或照片。** 回滾只用「強制刪除並重建資料庫再還原」，**禁止 `pg_restore --clean`、禁止 `DROP SCHEMA public CASCADE`**。回滾指令**不含** `restart nginx`（那只在測試環境）。
-8. **Part B 必須使用 `upgrade/geovisio-2.15` 分支（且必須包含 commit `5581258`，即重試後判定已存在的修正）**，不是 `main`。上傳前的「正式目標」安全檢查必須逐項做：API 位址必須剛好是 `:3000`，**看到 `:13000`、`:5000`、`:5001` 就停止**；`PROJECT_NAME` 必須是我指定的正式名稱，**絕不能是測試用的 `UploadLogicTest115`**。
+8. **Part B 必須使用 `upgrade/geovisio-2.15` 分支（且必須包含 commit `5581258`，即重試後判定已存在的修正）**，不是 `main`。上傳前的「正式目標」安全檢查必須逐項做：API 位址必須剛好是 `:3000`，**看到 `:13000`、`:5000`、`:5001` 就停止**；`PROJECT_NAME` 必須剛好是 `交工專案_115年_標線型人行道`，**絕不能是測試用的 `UploadLogicTest115`**。
 9. **低負載**：並發 2、不要對主機做持續性輪詢（例如迴圈 `docker stats`）。觸發文件的中止條件（大量 ERROR、主機明顯變慢、記憶體告警、`api-gunicorn` 重啟、`job_queue` 不消化）就停止並回報。
 10. 前端與 `www.maas.tw` 的驗證在正式機**必須做**（不適用測試環境「Nginx 暫時忽略」的規則），但 Nginx 由網管管理，發現問題**只回報、不要嘗試修**。需要人工目視的項目，明確列給我，**不要自己假設正常**。
 11. 兩個 repo 的分支都是 `upgrade/geovisio-2.15`。commit 前讀 `~/.gitmessage`，用文件指定的 commit message，繁體中文。**絕不 push、絕不 merge 到 `main`／`master`。**

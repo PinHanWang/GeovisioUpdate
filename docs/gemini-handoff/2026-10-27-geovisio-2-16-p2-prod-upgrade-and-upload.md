@@ -114,7 +114,7 @@
 | # | 要 Peter 決定的事 | 預設／備註 |
 |---|---|---|
 | 1 | **資料範圍** | 預設只上傳 `D:\MyProject\GeovisioUpdate\115年路線編碼_新增路段_輸出.csv`（3,115 張不重複照片；照片已下載到 `D:\MyProject\GeovisioUpdate\data\images_115_new\`，2,680 張）。**`第6期路線編碼＿輸出.csv` 的照片尚未下載，不在本次範圍**，除非 Peter 另行指定 |
-| 2 | **`PROJECT_NAME`（正式專案名稱）** | **必須由 Peter 指定。** 它會寫進每個序列的 `project` 屬性，上傳後要改很麻煩。**測試時用的 `UploadLogicTest115` 絕不能帶到正式環境** |
+| 2 | **`PROJECT_NAME`（正式專案名稱）** | **Peter 已指定（2026-10-27）：`交工專案_115年_標線型人行道`。** 它會寫進每個序列的 `project` 屬性，上傳後要改很麻煩。**測試時用的 `UploadLogicTest115` 絕不能帶到正式環境** |
 | 3 | **車種** | 預設 `MOTORCYCLE`（300 秒／20 公尺；離線預覽 168 個序列，與 CSV 的 163 個項次最接近）。若是汽車請明說，會影響序列切分 |
 | 4 | 寫入範圍 | 預設：照片屬性 `keyname`、`speed` ＋序列屬性；**不寫辨識框、不寫 `ai_percentage`**（Peter 先前指示）。有變更要明說 |
 | 5 | 上傳時段 | 避開同事使用尖峰；估計時間見下方 |
@@ -167,7 +167,7 @@ $env:GEOVISIO_API_TOKEN = "<Peter 自行設定，勿貼出>"
 $env:CSV_FOLDER_PATH  = "D:\MyProject\GeovisioUpdate\data\upload_in_115"
 $env:IMAGE_BASE_PATH  = "D:\MyProject\GeovisioUpdate\data\images_115_new"
 $env:VEHICLE_TYPE     = "MOTORCYCLE"                    # 依 Gate B0 第 3 項
-$env:PROJECT_NAME     = "<依 Gate B0 第 2 項>"
+$env:PROJECT_NAME     = "交工專案_115年_標線型人行道"                  # Peter 指定
 $env:PIPELINE_MODE    = "upload"
 # 低負載：同機有同事在用其他容器
 $env:MAX_CONCURRENT_UPLOADS = "2"
@@ -187,7 +187,7 @@ $env:ENABLE_HEADING_CALCULATION = "true"
 
 1. API 位址必須**剛好是正式 `api-gunicorn`（`:3000`）**。**看到 `:13000`（測試 gunicorn）或 `:5000`／`:5001`（ssl-api／前端）都停止並回報。**（冒號後完整數字相同才算。）
 2. `ENABLE_AUTH` 為 `true`，`GEOVISIO_API_TOKEN` 已設定（只確認「已設定」，**不要看內容**）。
-3. `PROJECT_NAME` 是 Peter 指定的正式名稱，**不是 `UploadLogicTest115`**。
+3. `PROJECT_NAME` 必須**剛好等於** `交工專案_115年_標線型人行道`（Peter 指定），**不是 `UploadLogicTest115`**。
 4. 車種、並發（2）、辨識框（關）、`ai_percentage`（關）與 Gate B0 一致。
 5. 確認 Docker 監控與 Discord 設定：`DOCKER_CONTAINER_NAME` 要指向正式的 `api-gunicorn` 容器；Discord 告警是否要啟用由 Peter 決定。**不確定就問，不要猜。**
 6. 記錄**上傳前基準**（Peter 在 61.1 執行唯讀查詢，貼回筆數）：`pictures`、`sequences`、`job_queue`，以及 `pictures` 與 `sequences` 的狀態分布。
