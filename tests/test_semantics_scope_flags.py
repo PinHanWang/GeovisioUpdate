@@ -72,6 +72,38 @@ class TestKeynameSemanticFlag(unittest.IsolatedAsyncioTestCase):
         sem = rec.build_picture_semantics(include_keyname=False)
         self.assertEqual(sem, [{"key": "case_no", "value": "2026年第一分案", "action": "add"}])
 
+    def test_default_includes_ai_percentage_tag(self):
+        rec = _record(speed=24.0, ai_percentage=54.81)
+        sem = {s["key"]: s["value"] for s in rec.build_picture_semantics()}
+        self.assertEqual(sem["ai_percentage"], "54.81")
+
+    def test_can_exclude_ai_percentage_and_keep_speed(self):
+        rec = _record(speed=24.0, ai_percentage=54.81)
+        sem = {s["key"]: s["value"] for s in rec.build_picture_semantics(include_ai_percentage=False)}
+        self.assertNotIn("ai_percentage", sem)
+        self.assertEqual(sem["speed"], "24")
+        self.assertIn("keyname", sem)
+
+    async def test_uploader_honours_ai_percentage_flag(self):
+        mock_api = MagicMock()
+        mock_api.session = MagicMock()
+        mock_api.update_item_metadata = AsyncMock(return_value=True)
+        uploader = ImageUploader(api_client=mock_api)
+        uploader.enable_semantics_upload = True
+        uploader.enable_annotations_upload = False
+        uploader.enable_ai_percentage_semantic = False
+
+        await uploader._apply_post_upload_attributes(
+            collection_id="col-1", picture_id="pic-1", record=_record(speed=24.0, ai_percentage=54.81),
+            img_width=1920, img_height=1080,
+        )
+        keys = [s["key"] for s in mock_api.update_item_metadata.await_args.kwargs["semantics"]]
+        self.assertNotIn("ai_percentage", keys)
+        self.assertIn("speed", keys)
+
+    def test_settings_default_keeps_ai_percentage(self):
+        self.assertTrue(Settings.ENABLE_AI_PERCENTAGE_SEMANTIC)
+
     async def test_uploader_honours_flag_when_patching_photo(self):
         from src.models.schema import SemanticTag
 

@@ -306,13 +306,16 @@ class StandardImageRecord:
         h = int(round(float(self.heading))) % 360
         return h
 
-    def build_picture_semantics(self, include_keyname: bool = True) -> List[Dict[str, str]]:
+    def build_picture_semantics(
+        self, include_keyname: bool = True, include_ai_percentage: bool = True
+    ) -> List[Dict[str, str]]:
         """
         組合單張照片的全局 `semantics` 陣列，供 `PATCH /api/collections/{cid}/items/{iid}` 使用
 
         Args:
             include_keyname: 是否加入 `keyname` 標籤（預設 True，維持原行為）。
                 回填既有照片、不想多寫標籤時傳 False。
+            include_ai_percentage: 是否加入 `ai_percentage` 標籤（預設 True，維持原行為）。
         """
         tags: List[SemanticTag] = []
 
@@ -324,7 +327,7 @@ class StandardImageRecord:
             spd_str = str(int(spd)) if spd.is_integer() else f"{spd:.2f}".rstrip("0").rstrip(".")
             tags.append(SemanticTag(key="speed", value=spd_str))
 
-        if _is_valid_number(self.ai_percentage):
+        if include_ai_percentage and _is_valid_number(self.ai_percentage):
             ai_pct = float(self.ai_percentage)
             tags.append(
                 SemanticTag(

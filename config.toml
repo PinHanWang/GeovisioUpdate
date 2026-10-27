@@ -132,6 +132,7 @@ enable_resource_monitor = true
 enable_semantics_upload = true        # 自動寫入序列與照片層級 Semantics (speed, ai_percentage 等)
 enable_collection_semantics_upload = true  # enable_semantics_upload 開啟時，是否「也」寫入序列層級屬性 (project, capture_date, sequence_id 等)。回填既有序列時建議關閉，避免污染正式序列
 enable_keyname_semantic = true        # 照片層級屬性是否帶 keyname 標籤。回填既有照片、不想多寫標籤時關閉
+enable_ai_percentage_semantic = true  # 照片層級屬性是否帶 ai_percentage（辨識信心度）。這批資料先不寫時關閉
 enable_annotations_upload = true      # 自動寫入物件辨識外框與標註 Annotations (xc, yc, w, h, label)
 enable_heading_calculation = true     # 自動由前後 GPS 座標計算車頭方位角 (heading / GPSImgDirection)
 overwrite_existing_semantics = true   # 更新既有照片/序列時，若同 key 已有不同舊值，自動先 delete 舊值再 add 新值

@@ -231,6 +231,7 @@ class Settings:
     ENABLE_SEMANTICS_UPLOAD: bool        = _env_bool("ENABLE_SEMANTICS_UPLOAD",        "features.enable_semantics_upload",        True)
     ENABLE_COLLECTION_SEMANTICS_UPLOAD: bool = _env_bool("ENABLE_COLLECTION_SEMANTICS_UPLOAD", "features.enable_collection_semantics_upload", True)
     ENABLE_KEYNAME_SEMANTIC: bool        = _env_bool("ENABLE_KEYNAME_SEMANTIC",        "features.enable_keyname_semantic",        True)
+    ENABLE_AI_PERCENTAGE_SEMANTIC: bool  = _env_bool("ENABLE_AI_PERCENTAGE_SEMANTIC",  "features.enable_ai_percentage_semantic",  True)
     ENABLE_ANNOTATIONS_UPLOAD: bool      = _env_bool("ENABLE_ANNOTATIONS_UPLOAD",      "features.enable_annotations_upload",      True)
     ENABLE_HEADING_CALCULATION: bool     = _env_bool("ENABLE_HEADING_CALCULATION",     "features.enable_heading_calculation",     True)
     OVERWRITE_EXISTING_SEMANTICS: bool   = _env_bool("OVERWRITE_EXISTING_SEMANTICS",   "features.overwrite_existing_semantics",   True)
