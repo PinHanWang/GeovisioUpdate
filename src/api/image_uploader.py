@@ -247,6 +247,9 @@ class ImageUploader:
         self.item_ready_timeout = Settings.ITEM_READY_TIMEOUT
         # 照片已上傳成功，但屬性或辨識框沒寫成功的 KeyName（不重傳照片，之後用回填模式補寫）
         self.attribute_failures: List[str] = []
+        # 本次執行中，上傳曾因網路錯誤進入重試的 KeyName。伺服器可能已收下照片只是回應遺失，
+        # 重試時若被判定「已存在」而跳過，屬性就沒人寫了
+        self._retried_keynames: set[str] = set()
         self.default_width = Settings.DEFAULT_IMAGE_WIDTH
         self.default_height = Settings.DEFAULT_IMAGE_HEIGHT
         
@@ -709,6 +712,13 @@ class ImageUploader:
                 return True if result else False
 
             except ImageAlreadyExistsError:
+                if record.keyname in self._retried_keynames:
+                    # 先前的上傳因網路錯誤中斷，伺服器其實已收下，屬性沒有人寫；記錄下來避免靜默遺失
+                    logger.warning(
+                        "影像屬性 - 重試後判定照片已存在，屬性未寫入（上一次上傳可能已成功）: KeyName=%s",
+                        record.keyname,
+                    )
+                    self.attribute_failures.append(record.keyname)
                 return True
             except Exception as e:
                 # 只有非重試類型的異常才會到這裡
@@ -728,6 +738,7 @@ class ImageUploader:
         keyname = "Unknown"
         if hasattr(retry_state, 'args') and len(retry_state.args) >= 2:
             keyname = retry_state.args[1].keyname
+            self._retried_keynames.add(keyname)
 
         logger.warning(
             "影像上傳 - 重試中: KeyName=%s, 第 %d 次嘗試, 等待 %.1f 秒, 錯誤類型=%s",

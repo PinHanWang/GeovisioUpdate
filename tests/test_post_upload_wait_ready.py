@@ -11,6 +11,7 @@
   2. 等不到 ready（逾時或 broken）時不寫、記錄為屬性寫入失敗，不再悄悄吞掉
 """
 
+import asyncio
 import unittest
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -166,6 +167,51 @@ class TestUploaderWaitsBeforePatching(unittest.IsolatedAsyncioTestCase):
         up.record_attribute_result("K1", {"ok": False})
         up.record_attribute_result("K2", {"ok": True})
         self.assertEqual(up.attribute_failures, ["K1"])
+
+
+class TestExistsAfterRetryIsNotSilent(unittest.IsolatedAsyncioTestCase):
+    """
+    第一次上傳因網路錯誤中斷，但伺服器其實已收下；重試時重複性檢查發現檔名已存在而「跳過」，
+    屬性從頭到尾沒寫，也沒有任何記錄（2.16.0 實測：3 張照片因此缺 keyname/speed，統計卻只回報其他 3 張）。
+    """
+
+    def _uploader(self):
+        api = MagicMock()
+        api.session = MagicMock()
+        return ImageUploader(api_client=api)
+
+    def _record(self):
+        return StandardImageRecord(keyname="K1", gps_time="2026-04-22T10:31:32.809+08:00",
+                                   gps_x=121.5, gps_y=25.0, seq=1)
+
+    def _fake_retry_state(self, record):
+        state = MagicMock()
+        state.outcome.exception.return_value = ConnectionError("aborted")
+        state.attempt_number = 1
+        state.next_action.sleep = 1.0
+        state.args = ("col-1", record)
+        return state
+
+    async def test_exists_after_a_retry_is_recorded_as_attribute_failure(self):
+        from src.api.exceptions import ImageAlreadyExistsError
+
+        up = self._uploader()
+        rec = self._record()
+        up._log_retry_attempt(self._fake_retry_state(rec))      # 第一次上傳因網路錯誤進入重試
+        up._upload_with_retry = AsyncMock(side_effect=ImageAlreadyExistsError("檔名重複"))
+        ok = await up.safe_upload_image(asyncio.Semaphore(1), "col-1", rec)
+        self.assertTrue(ok)                                      # 照片確實在庫，仍算上傳成功
+        self.assertEqual(up.attribute_failures, ["K1"])          # 但屬性沒寫，必須留下記錄
+
+    async def test_ordinary_duplicate_is_not_recorded(self):
+        """續傳時照片本來就存在（沒有重試過）是正常情況，不算失敗"""
+        from src.api.exceptions import ImageAlreadyExistsError
+
+        up = self._uploader()
+        up._upload_with_retry = AsyncMock(side_effect=ImageAlreadyExistsError("檔名重複"))
+        ok = await up.safe_upload_image(asyncio.Semaphore(1), "col-1", self._record())
+        self.assertTrue(ok)
+        self.assertEqual(up.attribute_failures, [])
 
 
 class TestCollectionSemanticsFailureIsRecorded(unittest.IsolatedAsyncioTestCase):
