@@ -13,8 +13,10 @@
 import hashlib
 import json
 import os
+import re
 import asyncio
 import logging
+from datetime import datetime, timedelta
 from pathlib import Path
 from collections import OrderedDict, Counter
 from typing import Optional, Set, Tuple, List, Dict, Any
@@ -47,6 +49,45 @@ MD5_DOWNLOAD_RETRYABLE_EXCEPTIONS = (
     OSError,
 )
 
+
+
+_KEYNAME_TS_RE = re.compile(r"^(\d{14})(\d{3})")
+
+
+def parse_keyname_time(name: str) -> Optional[datetime]:
+    """解析 KeyName／檔名前綴 `YYYYMMDDHHMMSSmmm` 為時間；格式不符回傳 None"""
+    m = _KEYNAME_TS_RE.match(name or "")
+    if not m:
+        return None
+    try:
+        return datetime.strptime(m.group(1), "%Y%m%d%H%M%S") + timedelta(milliseconds=int(m.group(2)))
+    except ValueError:
+        return None
+
+
+def has_foreign_pictures(
+    existing_filenames: List[str],
+    own_filenames: Set[str],
+    time_range: Optional[Tuple[datetime, datetime]],
+    margin_seconds: int,
+) -> bool:
+    """
+    判斷既有 Collection 內是否有別批資料。
+
+    不在本序列 CSV 內、且拍攝時間落在「本序列時間範圍 ± margin」之外的照片，視為別批資料。
+    無法判斷時間範圍時不做限制（回傳 False）。
+    """
+    if not time_range:
+        return False
+    lo = time_range[0] - timedelta(seconds=margin_seconds)
+    hi = time_range[1] + timedelta(seconds=margin_seconds)
+    for fn in existing_filenames:
+        if fn in own_filenames:
+            continue
+        ts = parse_keyname_time(fn)
+        if ts is not None and not (lo <= ts <= hi):
+            return True
+    return False
 
 class LRUCache:
     """
@@ -446,23 +487,63 @@ class DuplicateChecker:
                         existing_annotations=tuple(pic_ann_map.get(pid, [])),
                     )
 
-                if seq_counter:
-                    state.collection_id = seq_counter.most_common(1)[0][0]
-                elif title:
-                    # Fallback: 檢查 sequences 表是否已建立過同名且未刪除的 Collection
-                    existing_cid = await conn.fetchval(
+                own_filenames = set(filenames)
+                times = [t for t in (parse_keyname_time(f) for f in filenames) if t]
+                time_range = (min(times), max(times)) if times else None
+                margin = Settings.COLLECTION_REUSE_TIME_MARGIN
+
+                async def is_foreign(cid: str) -> bool:
+                    """既有 Collection 是否混有別批資料（同標題但不同 CSV 的序列）"""
+                    names = await conn.fetch(
                         """
-                        SELECT id::text
+                        SELECT p.metadata->>'originalFileName' AS filename
+                        FROM sequences_pictures sp
+                        JOIN pictures p ON p.id = sp.pic_id
+                        WHERE sp.seq_id = $1::uuid
+                        """,
+                        cid,
+                    )
+                    return has_foreign_pictures(
+                        [r["filename"] for r in names if r["filename"]],
+                        own_filenames,
+                        time_range,
+                        margin,
+                    )
+
+                for cid, _ in seq_counter.most_common():
+                    if await is_foreign(cid):
+                        logger.warning(
+                            "重複性檢查 - Collection %s 含有別批資料（時間範圍不符），不重用: %s",
+                            cid,
+                            title or "",
+                        )
+                        continue
+                    state.collection_id = cid
+                    break
+
+                if not state.collection_id and not seq_counter and title:
+                    # Fallback: 檢查 sequences 表是否已建立過同名且未刪除的 Collection
+                    # 只重用空的或僅含本序列照片的 Collection，避免併入不同 CSV 的同名序列
+                    candidates = await conn.fetch(
+                        """
+                        SELECT id::text AS id
                         FROM sequences
                         WHERE metadata->>'title' = $1
                           AND status != 'deleted'
                         ORDER BY inserted_at DESC
-                        LIMIT 1
                         """,
                         title,
                     )
-                    if existing_cid:
-                        state.collection_id = existing_cid
+                    for cand in candidates:
+                        if await is_foreign(cand["id"]):
+                            logger.warning(
+                                "重複性檢查 - 同名 Collection %s 含有別批資料，不重用: %s",
+                                cand["id"],
+                                title,
+                            )
+                            continue
+                        state.collection_id = cand["id"]
+                        break
 
                 # 若找到 collection_id，一併查詢該序列現有的 sequences_semantics
                 if state.collection_id:

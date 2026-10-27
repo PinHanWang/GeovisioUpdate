@@ -447,6 +447,14 @@ class GeoVisioUploadPipeline:
                 len(pending_records),
             )
         else:
+            # 照片已在其他 Collection（例如被誤併入別批序列）時不重複上傳
+            pending_records = [
+                r for r in batch.records if r.keyname not in db_state.uploaded_pictures
+            ]
+            if not pending_records and db_state.uploaded_pictures:
+                logger.info("流程管理 - 序列照片皆已在庫（分屬其他 Collection），不新建: ID=%s", seq_id)
+                return next(iter(db_state.uploaded_pictures.values())).collection_id or "existing"
+
             # 新序列：建立新 Collection
             collection_id = await self.api_client.create_collection(title=batch.title)
             if not collection_id:
@@ -456,8 +464,12 @@ class GeoVisioUploadPipeline:
             # 寫入序列層級 Semantics (project, subproject, transport, capture_date, sequence_id)
             await self._sync_collection_semantics(collection_id, batch, db_state)
 
-            pending_records = batch.records
-            logger.info("流程管理 - 新建 Collection: %s, 待上傳=%d 張", collection_id, csv_total)
+            logger.info(
+                "流程管理 - 新建 Collection: %s, 待上傳=%d 張（CSV 共 %d 張）",
+                collection_id,
+                len(pending_records),
+                csv_total,
+            )
 
         # 4. 執行影像上傳
         uploaded_result = await self.uploader.upload_sequence(pending_records, collection_id)

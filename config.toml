@@ -31,6 +31,11 @@ timeout = 60
 #   GeoVisio 2.9.0 對處理中的照片拒絕任何 PATCH；逾時則略過該張的屬性寫入並記為失敗
 item_ready_timeout = 60
 
+# 續傳時重用既有 Collection 的時間容許值（秒）
+#   既有 Collection 內若有照片的拍攝時間落在本序列時間範圍（前後各加此秒數）之外，視為別批資料，不重用
+#   避免不同 CSV 的序列標題相同（日期＋序列編號）而被誤併入同一個 Collection
+collection_reuse_time_margin = 600
+
 # 序列間延遲（秒）—— 同一天內不同序列的間隔
 sequence_delay = 2
 
