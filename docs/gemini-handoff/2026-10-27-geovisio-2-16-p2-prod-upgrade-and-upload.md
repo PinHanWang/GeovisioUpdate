@@ -57,7 +57,7 @@
 | 照片處理中 `PATCH` | 2.9.0 回 400；**2.16.0 回 200**。上傳引擎的「等 ready 再寫屬性」在 2.16.0 非必要但無害 |
 | 重複新增已存在的標籤 | 兩個版本都回 400；連線中斷後**不能直接重送** PATCH |
 | 連線偶發中斷 | 兩個版本都有（約每 2,700 張出現 3 次 `Server disconnected`），原因不明 |
-| 上傳引擎 | 已修正四個既有缺陷（等 ready、靜默失敗統計、`ai_percentage` 開關、重試後判定已存在的屬性遺失）。**必須使用 `upgrade/geovisio-2.15` 分支（commit `5525096` 之後）**，不是 `main` |
+| 上傳引擎 | 已修正四個既有缺陷（等 ready、靜默失敗統計、`ai_percentage` 開關、重試後判定已存在的屬性遺失）。**必須使用 `upgrade/geovisio-2.15` 分支（且必須包含 commit `5581258`，即重試後判定已存在的修正）**，不是 `main` |
 | 未測過 | 61.2 現行的 `main` 程式在 2.16.0 上的行為。**本次不使用 61.2**，上傳改在這台開發電腦用分支程式 |
 | 未涵蓋 | 登入網頁流程、上傳頁、`background-worker`、真實 Nginx 的細節 |
 
@@ -130,7 +130,7 @@
    ```powershell
    cd D:\MyProject\GeovisioUpdate
    git branch --show-current          # 必須是 upgrade/geovisio-2.15
-   git log -1 --oneline               # 必須在 5525096 之後（含「重試後判定已存在」的修正）
+   git log --oneline -12 | Select-String 5581258   # 必須有輸出（含「重試後判定已存在」的修正）
    git status --short                 # 不得有影響 src/ 的未提交修改
    ```
    **若分支不是 `upgrade/geovisio-2.15`，或在 `main` 上，停止並回報。**
