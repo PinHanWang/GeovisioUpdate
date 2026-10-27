@@ -111,8 +111,11 @@ python -m src.main
 | ⑥ 寫屬性 | 成功後從回應取得 `picture_id` 與影像寬高（取不到就用預設 1920×1080），立刻寫屬性 |
 
 第 ⑥ 步依序做：
+0. **先等照片處理完成**：輪詢 `GET` 照片的 `geovisio:status`，等到 `ready` 才繼續（上限 `item_ready_timeout`，預設 60 秒）。GeoVisio 2.9.0 對處理中的照片拒絕任何 `PATCH`（HTTP 400），而處理中的 `GET` 會回 `102 PROCESSING`。等不到就略過寫入並記為「屬性寫入失敗」。回填模式不等待，因為照片早已 ready。
 1. `PATCH` 照片屬性（`speed`、`ai_percentage`、`keyname`）。
 2. 對每個辨識框 `POST` 一次：正規化座標乘以影像寬高轉成像素，附上標籤、信心度、模型名稱。
+
+**失敗不會被吞掉：** 最終統計有「序列屬性寫入失敗」與「屬性寫入失敗(照片已上傳)」兩行。這兩種都不會重傳照片；重跑續傳會補寫序列屬性，照片屬性用回填模式補寫。
 
 **請求數：** 舊版每張照片 1 次；現行是 1 次上傳，加 1 次屬性，加「辨識框數」次。每張平均 2 個框就是約 4 次。
 
@@ -148,6 +151,9 @@ python -m src.main
 |---|---|
 | `enable_semantics_upload` | 寫入序列與照片屬性 |
 | `enable_annotations_upload` | 寫入物件辨識框 |
+| `enable_ai_percentage_semantic` | 照片屬性是否帶 `ai_percentage`（辨識信心度） |
+| `enable_keyname_semantic` | 照片屬性是否帶 `keyname` 標籤 |
+| `enable_collection_semantics_upload` | 是否寫入序列層級屬性（回填既有序列時建議關閉） |
 | `enable_heading_calculation` | 計算並寫入車頭方位角 |
 | `overwrite_existing_semantics` | 同 key 有不同舊值時，先刪舊值再加新值 |
 | `overwrite_existing_annotations` | 舊外框不在新結果中時清除 |
@@ -205,7 +211,9 @@ python -m src.main --adapter standard
 
 ## 八、尚未驗證的事項
 
-- 新的屬性寫入、回填、智慧覆寫：只有 mock 測試，未對真實伺服器實跑。
+- 新的屬性寫入、回填、智慧覆寫：**已對測試環境副本（2.9.0）實跑**（2026-10-27，交工 CSV 3,115 張、168 個序列、機車）；尚未對正式環境或 2.16.0 實跑。
+- 同一個 `PATCH` 重複新增已存在的標籤會回 400，所以連線中斷後不能直接重送。上傳 2,680 張中有 2 張照片屬性與 1 個序列屬性因 `Server disconnected` 失敗，目前靠重跑／回填補寫，尚未做自動重試。
+- 回填模式比對方位角時要求完全相等，但伺服器端會有 ±1° 的取整差異，導致約八成照片被判定要更新。回填交工 CSV 時請關閉 `enable_heading_calculation`。
 - 現行上傳程式對 2.16.0 的運行時行為（token、多餘 JSON 欄位、續傳）。
 - 照片檢視器與新照片上傳後的顯示。
 - 舊版續傳在 2.9.0 是否真的會另建重複序列（需做中斷續傳的對照實驗）。
