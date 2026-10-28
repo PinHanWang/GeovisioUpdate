@@ -109,7 +109,7 @@ pip install -r requirements.txt
 # ========================================
 # 必要設定
 # ========================================
-TMS_GEOVISIO_URL=http://192.168.61.1:5001
+TMS_GEOVISIO_URL=http://192.168.61.1:3000   # 正式環境：強制認證的 api-gunicorn（GeoVisio 2.16.0）
 CSV_FOLDER_PATH=D:\path\to\your\csv_folder
 IMAGE_BASE_PATH=D:\path\to\your\images
 
@@ -122,7 +122,7 @@ GEOVISIO_API_TOKEN=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9...
 # ========================================
 # 資料庫 (去重檢查用)
 # ========================================
-DATABASE_URL=postgresql://user:password@192.168.61.3:5432/geovisio
+DATABASE_URL=postgresql://user:password@192.168.61.1:5446/geovisio   # 正式環境資料庫
 ```
 
 ---
@@ -197,7 +197,7 @@ docker exec geovisio_dev-api-1 bash -c "python -c \"from geovisio import create_
 ### 驗證 Token
 
 ```powershell
-Invoke-WebRequest -Uri "http://192.168.61.1:5001/api/users/me" `
+Invoke-WebRequest -Uri "http://192.168.61.1:3000/api/users/me" `
   -Headers @{"Authorization"="Bearer <YOUR_JWT_TOKEN>"}
 ```
 
@@ -222,6 +222,20 @@ Invoke-WebRequest -Uri "http://192.168.61.1:5001/api/users/me" `
 ```bash
 python -m src.main
 ```
+
+### 回填模式（只補屬性，不上傳照片）
+
+```bash
+# 先預覽（只列出預計變更，不寫入）
+python -m src.main --mode backfill --adapter standard --dry-run
+# 確認後正式寫入
+python -m src.main --mode backfill --adapter standard
+```
+
+- 輸入是標準 JSONL（`--adapter standard`）或交工 CSV（`--adapter tms_csv`）。資料夾掃描不遞迴，檔案必須放在同一層。
+- 可寫入照片屬性（`keyname`、`speed`、`case_no` 等）、辨識框、方位角；用 `.env` 或環境變數的功能開關決定寫哪些。
+- 回填為冪等：重跑只補還沒寫的部分，已寫入的會判定「無需變更」。連線中斷造成的少量失敗，重跑即可補上。
+- 正式環境的實際做法與結果：`docs/BROKEN_MARKING_BACKFILL.md`、`docs/PROD_HISTORICAL_BACKFILL_REPORT.md`。
 
 ### 只上傳指定日期
 
@@ -438,6 +452,21 @@ python -m src.tools.delete_all_duplicates -i keyname_duplicates.csv --dry-run
 python -m src.tools.delete_all_duplicates -i keyname_duplicates.csv
 ```
 
+### broken_marking_to_standard.py
+
+把破損標線辨識結果（匯出 JSON）轉成標準 JSONL，供回填辨識框使用。連線強制唯讀，資料庫位址必須用 `--database-url` 指定。常用選項：`--no-facility-id`（不寫設施編號）、`--fill-missing-heading`（只替方位角為空的照片補值）。完整說明見 `docs/BROKEN_MARKING_BACKFILL.md`。
+
+### fill_missing_heading.py
+
+找出資料庫中 `heading` 為空的照片，用同序列相鄰照片的相機位置推算，輸出標準 JSONL 與備份清單（唯讀）。算不出來的維持空值，不補 0。寫入步驟與回填設定見檔案開頭說明。
+
+```bash
+python -m src.tools.fill_missing_heading \
+    --database-url postgresql://gvs:密碼@主機:5446/geovisio \
+    --output data/heading_fill_in/heading_fill.jsonl \
+    --backup data/heading_fill/backup_null_before.json
+```
+
 ---
 
 ## 上傳流程
@@ -500,16 +529,19 @@ main.py
 ### 網路架構
 
 ```
-192.168.61.2 (上傳腳本)
+上傳腳本（開發機）
     │
-    ├── HTTP → 192.168.61.1:5001  (GeoVisio API, Gunicorn)
-    └── TCP  → 192.168.61.3:5432  (PostgreSQL, 去重查詢)
+    ├── HTTP → 192.168.61.1:3000  (GeoVisio 2.16.0 api-gunicorn，強制認證，上傳目標)
+    └── TCP  → 192.168.61.1:5446  (PostgreSQL，去重與回填查詢)
 
-192.168.61.1 (Docker Host)
-    ├── geovisio_dev-api-1          (GeoVisio API)
-    ├── geovisio_dev-db-pg-geovisio-1  (PostgreSQL)
-    ├── geovisio_dev-auth-1         (Keycloak, 僅瀏覽器登入用)
-    └── geovisio_dev-background-worker-1 (背景處理)
+192.168.61.1 (Docker Host，D:\geovisio_dev)
+    ├── api-gunicorn   (host port 3000，上傳用)
+    ├── ssl-api        (host port 5000，不是上傳目標)
+    ├── PostgreSQL     (host port 5446)
+    └── Keycloak       (僅瀏覽器登入用，目前沒人使用)
+    ※ 正式機沒有 background-worker 容器，圖片由 api-gunicorn 處理
+    ※ 容器實際名稱以 `docker ps` 為準；下方指令中的 `geovisio_dev-api-1`、`geovisio_dev-db-pg-geovisio-1` 是測試環境與舊文件的名稱，在正式機請改成實際名稱
+    ※ 外層 Nginx 由網管管理，不在本專案範圍
 ```
 
 ### Token 管理速查

@@ -60,10 +60,22 @@ src/
 │   └── failure_tracker.py      # 失敗追蹤與報告
 ├── monitoring/
 │   └── docker_monitor.py       # 背景任務：透過 Hawser 監控 GeoVisio 容器，Discord 告警
+├── adapters/                   # 輸入轉接器：tms_csv（交工 CSV）、standard（標準 JSONL），見 src/adapters/README.md
+├── models/
+│   └── schema.py               # 標準資料結構（StandardImageRecord、SequenceBatch 等）
 └── tools/
     ├── check_duplicates.py     # 獨立執行的重複影像報告產生器
-    └── delete_all_duplicates.py # 獨立執行的重複影像刪除工具
+    ├── delete_all_duplicates.py # 獨立執行的重複影像刪除工具
+    ├── broken_marking_to_standard.py # 破損標線辨識結果 → 標準 JSONL（回填辨識框用）
+    └── fill_missing_heading.py # 補算資料庫中空白的方位角（唯讀，輸出標準 JSONL 與備份）
 ```
+
+### 執行模式
+
+`python -m src.main --mode upload|backfill --adapter tms_csv|standard [--dry-run]`
+
+- `upload`（預設）：上傳照片並寫入屬性。
+- `backfill`：只替**已上傳**的照片補屬性（semantics、辨識框、方位角），不上傳照片；智慧覆寫，重跑不會重複寫入。`--dry-run` 只預覽變更，僅回填模式可用。
 
 ### 資料流
 
@@ -90,7 +102,7 @@ GeoVisio 使用**內部 HS256 JWT token**（非 Keycloak OAuth）。Token 需在
 ## 設定
 
 將 `.env.example` 複製為 `.env`，必填環境變數：
-- `TMS_GEOVISIO_URL` — GeoVisio API 位址（如 `http://192.168.61.1:5001`）
+- `TMS_GEOVISIO_URL` — GeoVisio API 位址（正式環境為 `http://192.168.61.1:3000`，強制認證的 api-gunicorn；不是 5000 的 ssl-api）
 - `CSV_FOLDER_PATH` 或 `CSV_FILE_PATH` — 輸入資料來源（二擇一）
 - `IMAGE_BASE_PATH` — 影像檔案根目錄
 - `DATABASE_URL` — PostgreSQL 連線字串（去重用）
@@ -111,18 +123,20 @@ GeoVisio 使用**內部 HS256 JWT token**（非 Keycloak OAuth）。Token 需在
 
 ## 目前開發狀態
 
-- **已完成**：批次上傳、斷點續傳、去重（KeyName + MD5）、資源監控（Job Queue 節流）、多 CSV 匯入、Docker 容器監控、設定分層（`.env` 僅保留環境特定值，可調校參數移至 `config.toml`）
-- **進行中**：<!-- 填入目前在做什麼 -->
-- **已知問題**：<!-- 填入目前有哪些 bug 或待解決問題 -->
+- **已完成**：批次上傳、斷點續傳、去重（KeyName + MD5）、資源監控（Job Queue 節流）、多 CSV 匯入、Docker 容器監控、設定分層（`.env` 僅保留環境特定值，可調校參數移至 `config.toml`）、Adapter 拆分（`tms_csv`／`standard`）、回填模式與 `--dry-run`、續傳前內容檢查（不重用混有別批資料的 Collection）
+- **正式環境**：61.1 已升級到 GeoVisio 2.16.0（tag `V2.16.1`）；第 6 期已上傳；破損標線辨識框、`keyname`／`speed`／`heading` 已回填（見 `docs/PROD_*_REPORT.md`、`docs/BROKEN_MARKING_BACKFILL.md`）
+- **進行中**：無
+- **未做**：P3（改用 UploadSet 一階段上傳與直達路由，加速效果未驗證）；依決定未回填的欄位（原始辨識框、AI 信心度、項次、舊序列的序列屬性）
+- **已知問題**：2.16.0 逐筆寫入約 0.2% 會 `Server disconnected`（重跑補上）；標題 `{專案} Date: {日期}; Sequence ID: {n}` 不保證唯一，同日多檔會重複，續傳靠內容檢查；713 張 CSV 照片不在正式庫
 
 ## 環境資訊
 
 | 項目 | 說明 |
 |------|------|
-| GeoVisio API | `http://192.168.61.1:5001` |
-| PostgreSQL | `192.168.61.3:5432` / db: `geovisio` / user: `gvs` |
-| Docker Host | `192.168.61.1`（含 api-1、db-pg-geovisio-1、background-worker-1） |
-| 上傳腳本機器 | `192.168.61.2` |
+| GeoVisio API（正式） | `http://192.168.61.1:3000`（api-gunicorn，強制認證；版本 2.16.0） |
+| PostgreSQL（正式） | `192.168.61.1:5446` / db: `geovisio` / user: `gvs` |
+| Docker Host | `192.168.61.1`（容器以 `docker ps` 為準；正式機沒有 background-worker，圖片由 api-gunicorn 處理） |
+| 上傳腳本機器 | 開發機（正式上傳與回填都從這裡對 `:3000` 執行）；`192.168.61.2` 的版本未重新確認 |
 | venv 位置 | `D:\MyProject\GeovisioUpdate\.venv` |
 | Python | 3.10 |
 
