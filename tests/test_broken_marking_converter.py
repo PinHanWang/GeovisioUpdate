@@ -26,6 +26,7 @@ from src.tools.broken_marking_to_standard import (
     LABEL_KEY,
     ROAD_ASSETS_MODEL_NAME,
     case_to_label,
+    compute_sequence_headings,
     convert_rows,
     extract_keyname,
     keyname_to_iso,
@@ -474,3 +475,47 @@ class TestCli(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestFacilityIdSwitch(unittest.TestCase):
+    def test_facility_id_written_by_default(self):
+        records, _ = convert_rows([make_row(KEY_A, "F1")])
+        self.assertEqual(extras_of(records[0]["annotations"][0]).get(FACILITY_KEY), "F1")
+
+    def test_facility_id_can_be_omitted_and_dedup_still_works(self):
+        rows = [make_row(KEY_A, "F1"), make_row(KEY_A, "F2")]  # 同照片、同類別、同座標
+        records, report = convert_rows(rows, include_facility_id=False)
+        self.assertEqual(len(records[0]["annotations"]), 1)
+        self.assertEqual(len(report["duplicate_boxes_dropped"]), 1)
+        self.assertNotIn(FACILITY_KEY, extras_of(records[0]["annotations"][0]))
+        self.assertIn(CONDITION_KEY, extras_of(records[0]["annotations"][0]))
+
+
+class TestSequenceHeadings(unittest.TestCase):
+    """用相鄰照片的相機位置計算方位角，規則同 GPS 預處理器"""
+
+    def test_heading_points_to_next_photo(self):
+        # 往東（經度增加）= 90°，往北（緯度增加）= 0°
+        east = compute_sequence_headings([("a", 121.5000, 25.0), ("b", 121.5001, 25.0)])
+        self.assertEqual(east["a"], 90)
+        north = compute_sequence_headings([("a", 121.5, 25.0000), ("b", 121.5, 25.0001)])
+        self.assertEqual(north["a"], 0)
+
+    def test_last_photo_reuses_previous_heading(self):
+        r = compute_sequence_headings([("a", 121.5000, 25.0), ("b", 121.5001, 25.0), ("c", 121.5002, 25.0)])
+        self.assertEqual((r["a"], r["b"], r["c"]), (90, 90, 90))
+
+    def test_stationary_photo_reuses_previous_heading(self):
+        # b 與 c 幾乎同一點（停等）：b 沿用 a 的方向
+        r = compute_sequence_headings(
+            [("a", 121.5000, 25.0), ("b", 121.5001, 25.0), ("c", 121.5001, 25.0), ("d", 121.5002, 25.0)]
+        )
+        self.assertEqual(r["b"], 90)
+
+    def test_single_photo_cannot_be_computed(self):
+        self.assertIsNone(compute_sequence_headings([("a", 121.5, 25.0)])["a"])
+
+    def test_heading_is_integer_in_range(self):
+        r = compute_sequence_headings([("a", 121.5, 25.0), ("b", 121.4999, 25.0001)])
+        self.assertIsInstance(r["a"], int)
+        self.assertTrue(0 <= r["a"] < 360)

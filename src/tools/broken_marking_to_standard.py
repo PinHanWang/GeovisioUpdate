@@ -41,6 +41,7 @@ import asyncio
 import collections
 import datetime
 import json
+import math
 import re
 import sys
 from pathlib import Path
@@ -198,6 +199,7 @@ def convert_rows(
     default_condition: Optional[str] = CONDITION_BROKEN,
     excluded_cases: Iterable[str] = DEFAULT_EXCLUDED_CASES,
     case_level: str = "photo",
+    include_facility_id: bool = True,
     short_case_year: int = DEFAULT_SHORT_CASE_YEAR,
     image_size: Optional[Tuple[int, int]] = DEFAULT_IMAGE_SIZE,
 ) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
@@ -288,7 +290,7 @@ def convert_rows(
             photo["cases"].add(case_label)
 
         extra: List[Dict[str, str]] = []
-        if facility_id:
+        if facility_id and include_facility_id:
             extra.append({"key": FACILITY_KEY, "value": facility_id})
         if condition:
             extra.append({"key": CONDITION_KEY, "value": condition})
@@ -385,6 +387,97 @@ def convert_rows(
     return records, report
 
 
+def _bearing(lon1: float, lat1: float, lon2: float, lat2: float) -> float:
+    """兩點之間的方位角（0～360，真北順時針）"""
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dl = math.radians(lon2 - lon1)
+    y = math.sin(dl) * math.cos(p2)
+    x = math.cos(p1) * math.sin(p2) - math.sin(p1) * math.cos(p2) * math.cos(dl)
+    return (math.degrees(math.atan2(y, x)) + 360.0) % 360.0
+
+
+def _meters(lon1: float, lat1: float, lon2: float, lat2: float) -> float:
+    """兩點之間的概略距離（公尺，小範圍近似）"""
+    return math.hypot((lon2 - lon1) * 111320.0 * math.cos(math.radians(lat1)), (lat2 - lat1) * 110540.0)
+
+
+def compute_sequence_headings(
+    points: List[Tuple[str, float, float]], min_move_meters: float = 0.5
+) -> Dict[str, Optional[int]]:
+    """
+    依序列內「相鄰照片」的相機位置計算每張照片的車頭方位角（整數 0～359）
+
+    points: 依序列順序排列的 (keyname, lon, lat)。
+    與 GPS 預處理器相同的規則：朝向下一張；與下一張距離不足 min_move_meters（停等）
+    則沿用前一張；序列最後一張沿用前一張；單張序列無法計算（None）。
+    """
+    result: Dict[str, Optional[int]] = {}
+    prev: Optional[float] = None
+    for i, (key, lon, lat) in enumerate(points):
+        heading: Optional[float] = prev
+        if i + 1 < len(points):
+            nxt = points[i + 1]
+            if _meters(lon, lat, nxt[1], nxt[2]) >= min_move_meters:
+                heading = _bearing(lon, lat, nxt[1], nxt[2])
+        result[key] = None if heading is None else int(round(heading)) % 360
+        if heading is not None:
+            prev = heading
+    return result
+
+
+async def fill_missing_headings(database_url: str, records: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """
+    只替資料庫中「方位角為空」的照片補上 heading（寫進 records）
+
+    相鄰照片取自 GeoVisio 序列內的「全部」照片（相機位置 pictures.geom，依 rank 排序），
+    不是只看辨識檔裡的照片，否則相鄰點太稀疏、方向不準。已有方位角的照片不動。
+    """
+    import asyncpg
+
+    conn = await asyncpg.connect(
+        database_url,
+        timeout=15,
+        server_settings={"default_transaction_read_only": "on"},
+    )
+    stats = {"missing": 0, "filled": 0, "not_computable": 0}
+    try:
+        names = [f"{r['keyname']}.jpg" for r in records]
+        missing = {
+            row["fn"][:-4]
+            for row in await conn.fetch(
+                """SELECT metadata->>'originalFileName' AS fn FROM pictures
+                   WHERE metadata->>'originalFileName' = ANY($1::text[]) AND heading IS NULL""",
+                names,
+            )
+        }
+        stats["missing"] = len(missing)
+        seq_ids = sorted({r["sequence_id"] for r in records if r["keyname"] in missing and r.get("sequence_id")})
+        headings: Dict[str, Optional[int]] = {}
+        for sid in seq_ids:
+            rows = await conn.fetch(
+                """SELECT p.metadata->>'originalFileName' AS fn,
+                          ST_X(p.geom::geometry) AS x, ST_Y(p.geom::geometry) AS y
+                   FROM sequences_pictures sp JOIN pictures p ON p.id = sp.pic_id
+                   WHERE sp.seq_id = $1::uuid AND p.geom IS NOT NULL
+                   ORDER BY sp.rank""",
+                sid,
+            )
+            pts = [(r["fn"][:-4], r["x"], r["y"]) for r in rows if r["fn"]]
+            headings.update(compute_sequence_headings(pts))
+        for rec in records:
+            if rec["keyname"] not in missing:
+                continue
+            h = headings.get(rec["keyname"])
+            if h is None:
+                stats["not_computable"] += 1
+            else:
+                rec["heading"] = h
+                stats["filled"] += 1
+    finally:
+        await conn.close()
+    return stats
+
+
 async def lookup_sequences(database_url: str, keynames: List[str], chunk_size: int = 5000) -> Dict[str, Optional[str]]:
     """以「唯讀」連線，查每張照片在 GeoVisio 所屬的序列 ID；找不到的照片不會出現在回傳結果中"""
     import asyncpg
@@ -449,6 +542,12 @@ def parse_args(argv=None):
         help=f"排除這個案號的列，可重複指定；指定後取代預設（預設排除 {'、'.join(DEFAULT_EXCLUDED_CASES)}）",
     )
     p.add_argument("--no-exclude-case", action="store_true", help="不排除任何案號")
+    p.add_argument("--no-facility-id", action="store_true", help="辨識框不寫 facility_id（預設會寫）")
+    p.add_argument(
+        "--fill-missing-heading",
+        action="store_true",
+        help="只替資料庫中方位角為空的照片補 heading（用序列內相鄰照片的相機位置計算；需 --database-url）",
+    )
     return p.parse_args(argv)
 
 
@@ -493,7 +592,16 @@ def main(argv=None) -> int:
         excluded_cases=excluded,
         case_level=args.case_level,
         short_case_year=args.short_case_year,
+        include_facility_id=not args.no_facility_id,
     )
+
+    if args.fill_missing_heading:
+        if not args.database_url:
+            print("錯誤: --fill-missing-heading 需要 --database-url", file=sys.stderr)
+            return 2
+        hstats = asyncio.run(fill_missing_headings(args.database_url, records))
+        report["heading_fill"] = hstats
+        print(f"方位角補值: 資料庫為空 {hstats['missing']:,} 張 → 已補 {hstats['filled']:,}、無法計算 {hstats['not_computable']:,}")
 
     out_path = Path(args.output)
     out_path.parent.mkdir(parents=True, exist_ok=True)
