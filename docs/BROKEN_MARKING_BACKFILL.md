@@ -1,7 +1,7 @@
 # 破損標線辨識結果回填：評估與欄位對應
 
 > **日期：** 2026-10-22
-> **來源檔：** `BrokenMarking_261022152110.json`（使用者從辨識結果資料庫匯出，14.9 MB，**不入版控**）
+> **來源檔：** `data/source/BrokenMarking_261022152110.json`（使用者從辨識結果資料庫匯出，14.9 MB，**不入版控**）
 > **目標：** 把這批辨識框寫進 GeoVisio 已上傳的照片（annotations），不重新上傳照片。
 > **狀態：** 2026-10-27 已對正式環境（61.1，GeoVisio 2.16.0）全量寫入並對帳完成，結果見第十節。第二節至第九節是當初的評估與設計；其中與實際寫入不同之處已在文中更正，或在第十節說明。
 
@@ -104,7 +104,7 @@
 
 ```powershell
 python -m src.tools.broken_marking_to_standard `
-    --input BrokenMarking_261022152110.json `
+    --input data/source/BrokenMarking_261022152110.json `
     --output data/broken_marking_standard.jsonl `
     --database-url "postgresql://gvs:<密碼>@<主機>:<埠>/geovisio"
 ```
@@ -155,7 +155,7 @@ python -m src.tools.broken_marking_to_standard `
 
 ## 九、注意
 
-- **匯出檔與轉換輸出都不得提交。** `data/` 已被 `.gitignore` 排除；根目錄的 `BrokenMarking_*.json` 也已加入排除。
+- **匯出檔與轉換輸出都不得提交。** `data/` 已被 `.gitignore` 排除；來源檔放在 `data/source/`，根目錄的 `BrokenMarking_*.json` 也維持排除。
 - 回填寫入走 **GeoVisio API**（需 token），不是直接改資料庫。
 - 這批資料的完整寫入路徑，尚未對真實的 GeoVisio 伺服器驗證。
 
