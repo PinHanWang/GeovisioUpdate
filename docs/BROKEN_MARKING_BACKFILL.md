@@ -3,7 +3,7 @@
 > **日期：** 2026-10-22
 > **來源檔：** `BrokenMarking_261022152110.json`（使用者從辨識結果資料庫匯出，14.9 MB，**不入版控**）
 > **目標：** 把這批辨識框寫進 GeoVisio 已上傳的照片（annotations），不重新上傳照片。
-> **狀態：** 轉換與讀回驗證完成（對測試庫，只讀）。**尚未對任何 GeoVisio 伺服器寫入。**
+> **狀態：** 2026-10-27 已對正式環境（61.1，GeoVisio 2.16.0）全量寫入並對帳完成，結果見第十節。第二節至第九節是當初的評估與設計；其中與實際寫入不同之處已在文中更正，或在第十節說明。
 
 ## 一、資料概況
 
@@ -35,11 +35,11 @@
 | `xc, yc, w, h` | 字串，0～1 正規化 | `bbox_norm` | 辨識框像素外框（用資料庫寬高換算，皆為 1920×1080） |
 | `MarkingName` | 21 種，含 `交通桿(破損)`、`交通桿(未破損)` | 拆掉括號後綴 → `marking_type` | 辨識框 semantics：`marking_type=<類別>` |
 | （括號後綴） | `(破損)`→`破損`、`(未破損)`→`良好` | `condition` | 辨識框 semantics：`condition=<狀態>` |
-| `FacilityID` | 42,407 個**全部唯一** | `facility_id` | 辨識框 semantics：`facility_id=<編號>` |
+| `FacilityID` | 42,407 個**全部唯一** | `facility_id` | **不寫入**（2026-10-27 使用者決定，轉換用 `--no-facility-id`）。原設計為辨識框 semantics `facility_id=<編號>` |
 | `Case` | 13 種，兩種格式 | 轉成 `YYYY年第N分案` | **照片** semantics：`case_no=<分案>`（同一個 key 可有多個值） |
 | （來源沒有） | 模型名稱 | `TMS_TrafficLine_Broken`；交通桿 `TMS_RoadAssets` | 辨識框 semantics：`detection_model[marking_type=<類別>]=<模型>` |
 | `LastUpdateTime` | 與檔名時間完全一致，無時區 | 取自檔名補 `+08:00` | **不寫入**，只為符合標準格式 |
-| `geometry` | `POINT(經度 緯度)`，是**設施位置**不是相機位置 | `lon`、`lat` | **不寫入**，只為符合標準格式 |
+| `geometry` | `POINT(經度 緯度)`，是**相機位置**（與資料庫 `pictures.geom` 比對，中位數差 0.87 公尺；先前誤記為設施位置） | `lon`、`lat` | **不寫入**，只為符合標準格式與補算方位角 |
 
 來源資料**沒有信心度**，所以不寫 `confidence`。
 
@@ -129,8 +129,8 @@ python -m src.tools.broken_marking_to_standard `
 | `ENABLE_ANNOTATIONS_UPLOAD` | `true` | 寫辨識框 |
 | `ENABLE_SEMANTICS_UPLOAD` | `true` | 寫照片層級 `case_no` |
 | `ENABLE_COLLECTION_SEMANTICS_UPLOAD` | **`false`** | 否則會把 `project`、`capture_date`、`sequence_id` 寫進 2,292 個正式序列，造成污染 |
-| `ENABLE_KEYNAME_SEMANTIC` | **`false`** | 否則每張照片會多一個 `keyname` 標籤，不是這次要寫的 |
-| `ENABLE_HEADING_CALCULATION` | **`false`** | 沒有相機位置，不得更動既有的車頭方位角 |
+| `ENABLE_KEYNAME_SEMANTIC` | **`true`**（正式環境實際值；原設計為 `false`） | 2026-10-27 使用者決定寫入 `keyname`，方便前端搜尋 |
+| `ENABLE_HEADING_CALCULATION` | **`false`** | 回填辨識框時不更動既有的車頭方位角。方位角缺漏改由 `--fill-missing-heading` 預先算好寫進輸入檔（見第十節） |
 
 後兩個開關是為了這次回填新增的（`2c58a18`），預設值都是 `true`，不影響既有上傳行為。
 
@@ -158,3 +158,29 @@ python -m src.tools.broken_marking_to_standard `
 - **匯出檔與轉換輸出都不得提交。** `data/` 已被 `.gitignore` 排除；根目錄的 `BrokenMarking_*.json` 也已加入排除。
 - 回填寫入走 **GeoVisio API**（需 token），不是直接改資料庫。
 - 這批資料的完整寫入路徑，尚未對真實的 GeoVisio 伺服器驗證。
+
+## 十、正式環境執行結果（2026-10-27）
+
+| 項目 | 結果 |
+|---|---|
+| 目標 | 61.1 GeoVisio 2.16.0，經 api-gunicorn `:3000`，並發 2 |
+| 輸出 | 29,624 張照片、41,827 個辨識框（正式庫全庫 41,831 筆，含原有 4 筆） |
+| 照片層級 | `case_no`（多值）、`keyname` |
+| 辨識框層級 | `marking_type`、`condition`、`detection_model`；**不寫 `facility_id`** |
+| 標線類 `condition` | 先用「破損」 |
+| 方位角 | 只補資料庫原本為空的 830 張，用同序列相鄰照片的相機位置推算；已有值不動。仍有 98 張算不出（單張序列或停等不動） |
+| 對帳 | 辨識框數、標籤集合、`case_no`、`keyname` 與輸出檔逐張核對，不符 1 張（見下） |
+
+**唯一不符：** `20260728132050568_S96AWPL6M`。兩個類別的辨識框像素座標完全相同，GeoVisio 合併成一個框，少 1 個框，且該框損失一個 `marking_type` 值（第四節已預告）。
+
+### 這次新增的轉換選項
+
+| 選項 | 用途 |
+|---|---|
+| `--no-facility-id` | 辨識框不帶 `facility_id` |
+| `--fill-missing-heading` | 只替資料庫中 `heading` 為空的照片補方位角；需搭配 `--database-url`（唯讀連線）。相鄰照片取序列內全部照片，不只看辨識檔內的照片 |
+
+### 沒有寫入的項目
+
+- 來源資料沒有 `speed`，這批沒寫。`speed` 與 `keyname` 對歷史照片另行回填（用 TMS CSV Adapter，不經本工具）。
+- 信心度：來源沒有，不寫。
