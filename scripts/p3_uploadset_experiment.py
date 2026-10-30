@@ -24,6 +24,7 @@ import aiohttp
 from src.config.settings import Settings
 from scripts.p3_tools import _keynames
 from src.optimization.duplicate_checker import parse_keyname_time
+from src.models.schema import StandardAnnotation
 
 TITLE_PREFIX = "__test_p3_uploadset"
 STATE_FILE = Path("data/p3_experiment_state.json")
@@ -99,7 +100,7 @@ def _seq_semantics(keynames: list[str]) -> list[dict]:
     ]
 
 
-async def run(count: int, full: bool = False, backup: str | None = None) -> None:
+async def run(count: int, full: bool = False, backup: str | None = None, with_annotation: bool = False) -> None:
     if STATE_FILE.exists():
         sys.exit(f"{STATE_FILE} 已存在，請先 cleanup 或確認後手動刪除")
     base = Settings.TMS_GEOVISIO_URL.rstrip("/")
@@ -137,7 +138,7 @@ async def run(count: int, full: bool = False, backup: str | None = None) -> None
 
         # 2. 逐張上傳（並發 1）
         ok = fail = 0
-        for k in keynames:
+        for idx, k in enumerate(keynames):
             path = Path(Settings.IMAGE_BASE_PATH) / f"{k}.jpg"
             if not path.exists() or k not in gps:
                 print("跳過（缺檔或缺 GPS）:", k)
@@ -153,6 +154,15 @@ async def run(count: int, full: bool = False, backup: str | None = None) -> None
                 fd.add_field("override_longitude", str(lon))
                 tags = bk_file.get(k) or [{"key": "keyname", "value": k}, {"key": "speed", "value": speeds.get(k, "")}] if full else [{"key": "tms:test", "value": "p3"}]
                 fd.add_field("semantics", json.dumps([t for t in tags if t["value"] != ""]), content_type="application/json")
+                if with_annotation and idx == 0:
+                    ann = StandardAnnotation(
+                        label_key="osm|traffic_sign",
+                        label_value="test_sign",
+                        shape_px=[100, 200, 300, 400],
+                        confidence=0.95,
+                        model_name="test_model_v1",
+                    )
+                    fd.add_field("annotations", json.dumps([ann.to_api_payload()]), content_type="application/json")
                 fd.add_field("file", fh, filename=path.name, content_type="image/jpeg")
                 counter.hit("POST upload_sets/files")
                 async with s.post(f"{base}/api/upload_sets/{us_id}/files", data=fd) as r:
@@ -280,6 +290,7 @@ if __name__ == "__main__":
     p.add_argument("--count", type=int, default=20)
     p.add_argument("--backup", help="p3_tools backup 產生的檔案；帶入原本的序列與照片 semantics")
     p.add_argument("--full-semantics", action="store_true", help="帶 keyname/speed 與序列 semantics，與 legacy 對齊")
+    p.add_argument("--with-annotation", action="store_true", help="只對第一張照片帶 1 個合成辨識框")
     sub.add_parser("status")
     sub.add_parser("cleanup")
     bp = sub.add_parser("b-partial")
@@ -288,7 +299,7 @@ if __name__ == "__main__":
     sub.add_parser("b-resume")
     a = ap.parse_args()
     if a.cmd == "run":
-        asyncio.run(run(min(a.count, 100), a.full_semantics, a.backup))
+        asyncio.run(run(min(a.count, 100), a.full_semantics, a.backup, a.with_annotation))
     elif a.cmd == "b-partial":
         asyncio.run(b_partial(min(a.count, 100), a.send))
     elif a.cmd == "b-resume":
