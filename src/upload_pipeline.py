@@ -401,6 +401,25 @@ class GeoVisioUploadPipeline:
         # =========================================================
         # 模式 A: Upload (標準上傳與斷點續傳)
         # =========================================================
+        if Settings.USE_UPLOAD_SET_API:
+            if db_state.uploaded_pictures and len(db_state.uploaded_pictures) >= csv_total:
+                logger.info("流程管理 - 序列照片皆已在庫，跳過: ID=%s", seq_id)
+                first_pic = next(iter(db_state.uploaded_pictures.values()))
+                return first_pic.collection_id or "existing"
+
+            uploaded_result = await self.uploader.upload_sequence(batch)
+            if uploaded_result and (uploaded_result.get("successful", 0) > 0 or uploaded_result.get("skipped", 0) > 0):
+                target_id = getattr(batch, "upload_set_id", None) or "uploadset_completed"
+                logger.info(
+                    "流程管理 - UploadSet 序列上傳完成: ID=%s, 成功=%d, 略過=%d, upload_set_id=%s",
+                    seq_id,
+                    uploaded_result.get("successful", 0),
+                    uploaded_result.get("skipped", 0),
+                    target_id,
+                )
+                return target_id
+            return None
+
         collection_id = db_state.collection_id
         uploaded_keynames = db_state.uploaded_keynames
 
