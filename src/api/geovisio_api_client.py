@@ -628,6 +628,129 @@ class GeoVisioAPIClient:
             logger.error("API 查詢 - 搜尋 Collection 失敗: %s", str(e))
             return None
 
+    # ========================================
+    # UploadSet 一階段上傳端點封裝
+    # ========================================
+    async def create_upload_set(
+        self,
+        title: str,
+        estimated_nb_files: int | None = None,
+        semantics: list[dict[str, Any]] | None = None,
+        metadata: dict[str, Any] | None = None,
+        relative_heading: float | None = None,
+        visibility: str | None = None,
+    ) -> dict[str, Any] | None:
+        """
+        建立 UploadSet (一階段上傳用)
+        
+        固定帶 no_split: true, no_deduplication: true
+        """
+        payload: dict[str, Any] = {
+            "title": title,
+            "no_split": True,
+            "no_deduplication": True,
+        }
+        if estimated_nb_files is not None:
+            payload["estimated_nb_files"] = estimated_nb_files
+        if semantics:
+            payload["semantics"] = semantics
+        if metadata:
+            payload["metadata"] = metadata
+        if relative_heading is not None:
+            payload["relative_heading"] = int(round(relative_heading))
+        if visibility:
+            payload["visibility"] = visibility
+
+        return await self._request("POST", "/api/upload_sets", json=payload)
+
+    async def get_upload_set(
+        self,
+        upload_set_id: str,
+        quiet: bool = False,
+    ) -> dict[str, Any] | None:
+        """取得 UploadSet 詳細狀態與關聯序列"""
+        return await self._request("GET", f"/api/upload_sets/{upload_set_id}", quiet=quiet)
+
+    async def complete_upload_set(
+        self,
+        upload_set_id: str,
+    ) -> dict[str, Any] | None:
+        """標記 UploadSet 檔案已全數上傳完成，觸發背景序列派送處理"""
+        return await self._request("POST", f"/api/upload_sets/{upload_set_id}/complete")
+
+    async def list_upload_set_files(
+        self,
+        upload_set_id: str,
+    ) -> dict[str, Any] | None:
+        """取得 UploadSet 伺服器端已接收的檔案清單 (GET /api/upload_sets/{id}/files)"""
+        return await self._request("GET", f"/api/upload_sets/{upload_set_id}/files")
+
+    async def find_open_upload_set(
+        self,
+        first_keyname: str,
+        max_pages: int = 10,
+    ) -> dict[str, Any] | None:
+        """
+        以序列第一張照片 KeyName 找回未派送的進行中 UploadSet。
+        
+        使用 GET /api/users/me/upload_sets?limit=100 翻頁查詢 metadata 內
+        tms_first_keyname 相符且未派送 (dispatched=false) 的項目。
+        若有多筆相符，取最新的一筆並記錄 warning。
+        """
+        from urllib.parse import parse_qs, urlparse
+
+        matched_sets: list[dict[str, Any]] = []
+        params: dict[str, Any] = {"limit": 100}
+        visited_urls: set = set()
+        page_count = 0
+
+        while True:
+            page_count += 1
+            data = await self._request("GET", "/api/users/me/upload_sets", params=params)
+            if not data:
+                break
+
+            upload_sets = data.get("upload_sets", [])
+            for us in upload_sets:
+                if us.get("dispatched") is True:
+                    continue
+                meta = us.get("metadata") or {}
+                if meta.get("tms_first_keyname") == first_keyname:
+                    matched_sets.append(us)
+
+            links = data.get("links", [])
+            next_link = next((l for l in links if l.get("rel") == "next"), None)
+            if not next_link:
+                break
+
+            next_url = next_link.get("href", "")
+            if not next_url or next_url in visited_urls or page_count >= max_pages:
+                break
+
+            visited_urls.add(next_url)
+            parsed = urlparse(next_url)
+            next_params = {k: v[0] for k, v in parse_qs(parsed.query).items()}
+            if not next_params:
+                break
+            params = next_params
+
+        if not matched_sets:
+            return None
+
+        if len(matched_sets) == 1:
+            return matched_sets[0]
+
+        # 多筆相符時，取建立時間最新者
+        matched_sets.sort(key=lambda x: str(x.get("created_at", "")), reverse=True)
+        chosen = matched_sets[0]
+        logger.warning(
+            "API 查詢 - find_open_upload_set 找到 %d 筆未派送 UploadSet (keyname=%s)，取最新的一筆 ID=%s",
+            len(matched_sets),
+            first_keyname,
+            chosen.get("id"),
+        )
+        return chosen
+
 # ========================================
 # 向後相容函數 (修正：這些函數現在應僅作為快速 Entry Point，不建議高頻使用)
 # ========================================
