@@ -2,7 +2,7 @@
 
 **專案：** GeovisioUpdate（`D:\MyProject\GeovisioUpdate`，上傳引擎與文件）＋ MaasPanoramax（`D:\MyProject\MaasPanoramax`，部署設定）
 
-**前置條件：** P1b 第二階段已完成（`docs/TEST_ENV_REHEARSAL_2_16_PHASE2.md`、`docs/UPGRADE_2_16_COMPARISON.md`）；Peter 已決定**升級到 2.16.0**，並**直接用這台開發電腦上傳新資料到 61.1 的正式環境**（2026-10-27）。
+**前置條件：** P1b 第二階段已完成（`docs/reports/測試環境2.16升級演練報告.md`、`docs/reports/2.9升級2.16對照測試報告.md`）；Peter 已決定**升級到 2.16.0**，並**直接用這台開發電腦上傳新資料到 61.1 的正式環境**（2026-10-27）。
 
 > [!CAUTION]
 > **這是正式環境，而且包含「升級」與「寫入新資料」兩件事。** 正式機有 4,811 個序列、452,080 張照片，資料不可遺失；同一台機器上還有同事在使用其他容器服務。**每個 Gate 都要停下來等 Peter 明確回覆。備份驗證成功前，絕不能執行 `migrations`。升級驗證通過並經 Peter 確認前，絕不能開始上傳。**
@@ -40,7 +40,7 @@
 
 | # | 內容 | 依據 |
 |---|---|---|
-| 1 | 實測數據改用第二階段：快照 28 秒（134 MB，含新資料）、**正向遷移 49.82 秒**、**還原 214.84 秒**（原始副本，124 MB）、**回滾 111.26 秒** | `TEST_ENV_REHEARSAL_2_16_PHASE2.md` |
+| 1 | 實測數據改用第二階段：快照 28 秒（134 MB，含新資料）、**正向遷移 49.82 秒**、**還原 214.84 秒**（原始副本，124 MB）、**回滾 111.26 秒** | `reports/測試環境2.16升級演練報告.md` |
 | 2 | 升級前基準除了 `pictures`／`sequences`／`job_queue`，要**加記狀態分布**：`sequences` `ready` 3,651／`waiting-for-process` 1,160（皆為沒有照片的空序列），`pictures` `broken` 2 張。**這兩項在 2.9.0 就存在，不是升級造成的**，升級後應完全相同 | 演練回滾後的 2.9.0 副本狀態與 2.16.0 相同 |
 | 3 | **重建 `api-gunicorn` 前，`docker compose ... config` 不得出現 `variable is not set`。** 密鑰變數若為空，所有 token 失效（401） | 第二階段 Task 4 注意事項 |
 | 4 | **回滾後 CPU 上限等 `docker update` 設定會消失**（容器重建）。正式機不要設 CPU 上限 | 測試環境經驗 |

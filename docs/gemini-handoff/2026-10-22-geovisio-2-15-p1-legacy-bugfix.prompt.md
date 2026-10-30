@@ -3,7 +3,7 @@
 請完整讀取並嚴格依照這份任務清單執行：
 `docs/gemini-handoff/2026-10-22-geovisio-2-15-p1-legacy-bugfix.md`
 
-這是 GeoVisio 2.9.0 → 2.15.1 升級計畫的第二階段（P1），處理 `docs/architecture_overview.md` 第 6 節的舊 bug。**多數問題已經在現行分支修好**，文件開頭的對照表是我們核對過的結果，你只需要處理 3 個 Task。
+這是 GeoVisio 2.9.0 → 2.15.1 升級計畫的第二階段（P1），處理 `docs/guides/技術架構分析.md` 第 6 節的舊 bug。**多數問題已經在現行分支修好**，文件開頭的對照表是我們核對過的結果，你只需要處理 3 個 Task。
 
 執行規則：
 

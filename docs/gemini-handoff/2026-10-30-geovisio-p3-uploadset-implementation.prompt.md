@@ -4,7 +4,7 @@
 `docs/gemini-handoff/2026-10-30-geovisio-p3-uploadset-implementation.md`
 
 背景請也讀：
-- `docs/P3_UPLOADSET_EXPERIMENT_REPORT.md`（實驗結果，是設計依據）
+- `docs/reports/UploadSet正式機實驗報告.md`（實驗結果，是設計依據）
 - `docs/gemini-handoff/2026-10-30-geovisio-p3-uploadset-experiments-a-c.md`（Task 6 沿用的護欄、還原流程與工具說明）
 
 規則：

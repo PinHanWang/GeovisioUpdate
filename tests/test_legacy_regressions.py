@@ -123,7 +123,7 @@ class TestCollectionsPagination(unittest.IsolatedAsyncioTestCase):
 
 
 class TestLegacyRegressions(unittest.TestCase):
-    """驗證 architecture_overview.md 第 6 節列出的舊 bug 迴歸測試"""
+    """驗證 guides/技術架構分析.md 第 6 節列出的舊 bug 迴歸測試"""
 
     def test_encoding_cp950_and_utf8_chinese_labels_without_corruption(self):
         """1. 編碼：確認 CP950 與 UTF-8 的中文 label 皆無亂碼 (無 '')"""

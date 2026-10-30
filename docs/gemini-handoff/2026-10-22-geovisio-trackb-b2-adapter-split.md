@@ -35,7 +35,7 @@
 
 ## Task 1：耦合稽核（唯讀，不改程式）
 
-**輸出：** `docs/TRACKB_COUPLING_AUDIT.md`
+**輸出：** `docs/plans/交工邏輯耦合稽核報告.md`
 
 逐一檢視上面事實 #5 的 10 個檔案，以及 `src/upload_pipeline.py`、`src/main.py`。每一處交工相關用語，分類為：
 
@@ -105,7 +105,7 @@
 
 ## Task 5：`StandardSchemaAdapter` 設計提案（🚦 先停下來）
 
-**不要直接寫程式。** 先提出設計給 Peter 確認。設計依據是 `docs/upload_pipeline_upgrade_plan.md` §2.2 的標準格式，欄位：
+**不要直接寫程式。** 先提出設計給 Peter 確認。設計依據是 `docs/plans/上傳管線升級計畫.md` §2.2 的標準格式，欄位：
 
 ```
 keyname, capture_time (ISO 8601), lon, lat, heading?, position?, image_path?, is_blurred?,
@@ -155,7 +155,7 @@ annotations: [{ bbox_norm | shape_px, label_key?, label_value, confidence?, mode
 
 ## Task 8：文件
 
-**檔案：** `src/adapters/README.md`（新增）、`src/config/README.md`（如有新設定）、`docs/TRACKB_COUPLING_AUDIT.md`（補上實際處置結果）
+**檔案：** `src/adapters/README.md`（新增）、`src/config/README.md`（如有新設定）、`docs/plans/交工邏輯耦合稽核報告.md`（補上實際處置結果）
 
 內容：Adapter 介面說明、如何新增第三種輸入來源（逐步）、`standard` 格式規格與範例、`tms_csv` 與 `standard` 的差異。
 

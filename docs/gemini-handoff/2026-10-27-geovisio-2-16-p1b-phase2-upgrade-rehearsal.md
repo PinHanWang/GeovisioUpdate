@@ -17,7 +17,7 @@
 |---|---|
 | **Gemini** | 寫檔、整理精確指令、解讀 Peter 貼回的輸出、從自己的機器對測試 port 做 HTTP 檢查、撰寫報告 |
 | **Peter** | 在 61.1 執行 docker、備份、還原、升級指令；用瀏覽器目視前端並開 F12 |
-| **Claude** | 從開發電腦（可連內網）對測試環境執行：同一份 CSV 的上傳、重跑冪等、回填、屬性與資料庫對帳、四項行為探測。結果寫在 `docs/UPGRADE_2_16_COMPARISON.md` |
+| **Claude** | 從開發電腦（可連內網）對測試環境執行：同一份 CSV 的上傳、重跑冪等、回填、屬性與資料庫對帳、四項行為探測。結果寫在 `docs/reports/2.9升級2.16對照測試報告.md` |
 
 **Gemini 在本階段不得執行任何照片上傳、回填或寫入測試 API 的動作**（那是 Claude 的部分，避免兩邊同時寫入測試庫造成對照失真）。
 
@@ -218,7 +218,7 @@ docker compose -f docker-compose.test.yml -p geovisio_test restart nginx
 4. 用回填模式補寫並驗證。
 5. 逐項確認「四個行為」在 2.16.0 有沒有改變，並判斷上傳引擎的「等待 ready」邏輯是否仍必要、無害。
 6. 提供前端可開的新照片連結給 Peter 目視。
-7. 結果寫入 `docs/UPGRADE_2_16_COMPARISON.md`。
+7. 結果寫入 `docs/reports/2.9升級2.16對照測試報告.md`。
 
 ## Task 6：回滾演練並計時（Peter 執行；等 Peter 回覆「繼續」才做）
 
@@ -245,13 +245,13 @@ docker compose -f docker-compose.test.yml -p geovisio_test restart nginx
 
 ## Task 7：報告與收尾
 
-**檔案：** `D:\MyProject\GeovisioUpdate\docs\TEST_ENV_REHEARSAL_2_16_PHASE2.md`（新增）
+**檔案：** `D:\MyProject\GeovisioUpdate\docs\reports/測試環境2.16升級演練報告.md`（新增）
 
 內容必須包含：
 1. 實測數據表：兩個快照的大小與耗時、還原耗時、**遷移耗時**、回滾耗時、各階段筆數。
 2. Task 2 的 2.9.0 前端基準結論與根因分類。
 3. Task 5 的完整驗證結果（含 8 張表欄位清單、token、可見度、連結格式、前端與 2.9.0 基準的差異）。
-4. 引用 Claude 的 `docs/UPGRADE_2_16_COMPARISON.md` 的結論（若已完成）。
+4. 引用 Claude 的 `docs/reports/2.9升級2.16對照測試報告.md` 的結論（若已完成）。
 5. **P2（正式機升級）的 Go／No-Go 建議與理由**，以及維護視窗估算與依據。
 6. 未涵蓋範圍：登入網頁流程、上傳頁、`background-worker`、真實 Nginx 設定（網管管理）。
 

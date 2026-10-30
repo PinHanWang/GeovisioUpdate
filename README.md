@@ -235,7 +235,7 @@ python -m src.main --mode backfill --adapter standard
 - 輸入是標準 JSONL（`--adapter standard`）或交工 CSV（`--adapter tms_csv`）。資料夾掃描不遞迴，檔案必須放在同一層。
 - 可寫入照片屬性（`keyname`、`speed`、`case_no` 等）、辨識框、方位角；用 `.env` 或環境變數的功能開關決定寫哪些。
 - 回填為冪等：重跑只補還沒寫的部分，已寫入的會判定「無需變更」。連線中斷造成的少量失敗，重跑即可補上。
-- 正式環境的實際做法與結果：`docs/BROKEN_MARKING_BACKFILL.md`、`docs/PROD_HISTORICAL_BACKFILL_REPORT.md`。
+- 正式環境的實際做法與結果：`docs/reports/破損標線辨識框回填評估.md`、`docs/reports/正式環境歷史照片回填報告.md`。
 
 ### 只上傳指定日期
 
@@ -454,7 +454,7 @@ python -m src.tools.delete_all_duplicates -i keyname_duplicates.csv
 
 ### broken_marking_to_standard.py
 
-把破損標線辨識結果（匯出 JSON）轉成標準 JSONL，供回填辨識框使用。連線強制唯讀，資料庫位址必須用 `--database-url` 指定。常用選項：`--no-facility-id`（不寫設施編號）、`--fill-missing-heading`（只替方位角為空的照片補值）。完整說明見 `docs/BROKEN_MARKING_BACKFILL.md`。
+把破損標線辨識結果（匯出 JSON）轉成標準 JSONL，供回填辨識框使用。連線強制唯讀，資料庫位址必須用 `--database-url` 指定。常用選項：`--no-facility-id`（不寫設施編號）、`--fill-missing-heading`（只替方位角為空的照片補值）。完整說明見 `docs/reports/破損標線辨識框回填評估.md`。
 
 ### fill_missing_heading.py
 

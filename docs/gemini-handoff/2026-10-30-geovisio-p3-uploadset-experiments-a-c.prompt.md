@@ -3,7 +3,7 @@
 請完整讀取並嚴格依照這份任務清單：
 `docs/gemini-handoff/2026-10-30-geovisio-p3-uploadset-experiments-a-c.md`
 
-背景請也讀：`docs/P3_UPLOADSET_EXPERIMENT_REPORT.md`
+背景請也讀：`docs/reports/UploadSet正式機實驗報告.md`
 
 規則：
 
