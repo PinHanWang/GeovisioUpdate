@@ -77,7 +77,7 @@
 
 ### 2. 範例檔案
 
-請參考 [docs/examples/standard_records.jsonl](file:///D:/MyProject/GeovisioUpdate-b2/docs/examples/standard_records.jsonl)。
+請參考 [docs/examples/standard_records.jsonl](../../docs/examples/standard_records.jsonl)。
 
 ---
 

@@ -9,7 +9,7 @@
 
 **另一個前置條件：** 軌 B2（Adapter 拆分，分支 `upgrade/geovisio-2.15-b2-adapter`）已合併回 `upgrade/geovisio-2.15`。P3 在合併後的程式碼上進行，避免與 `schema.py`、`upload_pipeline.py` 的改動衝突。
 
-**背景：** 2.9.0 的上傳流程，每張照片要 2~5 次 HTTP 請求（建 collection → PATCH semantics → POST item → PATCH item → 逐一 POST annotations）。2.16.0 的 UploadSet 可以在 `POST /api/upload_sets/{id}/files` 一次帶齊圖片、GPS、時間、照片層級 semantics 與 annotations；回填也有 `/api/pictures/{id}`、`/api/annotations/{id}` 直達路由。本階段在**不破壞現有 legacy 流程**的前提下新增 UploadSet 模式。主計畫是 `docs/geovisio_2_15_upgrade_plan.md` 的 Part B，這份文件以它為基礎，**但欄位名稱一律以 Task 1 查到的實際規格為準**。
+**背景：** 2.9.0 的上傳流程，每張照片要 2~5 次 HTTP 請求（建 collection → PATCH semantics → POST item → PATCH item → 逐一 POST annotations）。2.16.0 的 UploadSet 可以在 `POST /api/upload_sets/{id}/files` 一次帶齊圖片、GPS、時間、照片層級 semantics 與 annotations；回填也有 `/api/pictures/{id}`、`/api/annotations/{id}` 直達路由。本階段在**不破壞現有 legacy 流程**的前提下新增 UploadSet 模式。主計畫是 `docs/plans/GeoVisio升級計畫.md` 的 Part B，這份文件以它為基礎，**但欄位名稱一律以 Task 1 查到的實際規格為準**。
 
 ## 全域限制
 
@@ -65,7 +65,7 @@
 
 ## Task 1：取得 2.16.0 實際規格並建立對照表
 
-**檔案：** `docs/geovisio_2_15_upgrade_plan.md`、新增 `docs/api-specs/geovisio-2.16.0-endpoints.md`
+**檔案：** `docs/plans/GeoVisio升級計畫.md`、新增 `docs/api-specs/geovisio-2.16.0-endpoints.md`
 
 1. 取得規格（唯讀）：優先使用 P1b 已存好的 `docs/api-specs/geovisio-2.16.0-specs.json`；若不存在，再 `Invoke-RestMethod http://192.168.61.1:13000/api/docs/specs.json`（**測試環境**，不是正式的 `:5000`）。
 2. 只整理本階段要用的端點，寫成對照表（方法、路徑、必填欄位、選填欄位、型別、回應重點）：
@@ -75,7 +75,7 @@
    - `GET /api/upload_sets/{id}`
    - `PATCH /api/pictures/{id}`、`POST /api/pictures/{id}/annotations`、`PATCH /api/annotations/{id}`
    - `GET /api/jobs/stats`
-3. 和 `docs/geovisio_2_15_upgrade_plan.md` Part B 的欄位逐項比對。**另外與內網 2.9.0 的實測規格 `docs/api-specs/geovisio-2.9.0-specs.json` 比對**，註明各端點從哪個版本起出現。已知 2.9.0 已有精簡版 `/api/upload_sets`：files 端點只收 `extra_exif`、`file`、`isBlurred`、`override_*`（沒有 `semantics`／`annotations`），`POST /api/upload_sets` 沒有 `semantics`／`relative_heading`／`visibility`；也沒有 `/api/pictures/{id}` 的 PATCH 與 `/api/annotations/{id}` 直達路由。**有出入的地方，修正計畫書**，並在新文件記錄差異。
+3. 和 `docs/plans/GeoVisio升級計畫.md` Part B 的欄位逐項比對。**另外與內網 2.9.0 的實測規格 `docs/api-specs/geovisio-2.9.0-specs.json` 比對**，註明各端點從哪個版本起出現。已知 2.9.0 已有精簡版 `/api/upload_sets`：files 端點只收 `extra_exif`、`file`、`isBlurred`、`override_*`（沒有 `semantics`／`annotations`），`POST /api/upload_sets` 沒有 `semantics`／`relative_heading`／`visibility`；也沒有 `/api/pictures/{id}` 的 PATCH 與 `/api/annotations/{id}` 直達路由。**有出入的地方，修正計畫書**，並在新文件記錄差異。
 4. 特別確認並記錄：semantics 與 annotations 在 multipart 裡的欄位格式（是否需要 `;type=application/json`）、`annotations.shape` 格式、重複上傳同一檔案（409）的行為、complete 之後序列是否立即可查詢。
 
 **不要打任何寫入型端點。**

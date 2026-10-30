@@ -5,9 +5,9 @@
 **背景：** 這次要把內網 GeoVisio 後端從 2.9.0 升級到 2.15.1，並讓上傳引擎適配新版。整個升級分成 P0 → P4 五份交接文件。這份 P0 **只做預檢**，目的是確認現實環境和計畫書寫的一致，再決定後面能不能照計畫走。
 
 主計畫與背景資料（先讀）：
-- `docs/geovisio_2_15_upgrade_plan.md`：伺服器 SOP 與引擎改造
-- `docs/architecture_overview.md`：現況架構
-- `docs/panoramax_capabilities.md`：**第 1~6 節是 2.15.1 公開規格，第 7 節才是內網 2.9.0 實測，不要混用**
+- `docs/plans/GeoVisio升級計畫.md`：伺服器 SOP 與引擎改造
+- `docs/guides/技術架構分析.md`：現況架構
+- `docs/guides/Panoramax平台能力調查.md`：**第 1~6 節是 2.15.1 公開規格，第 7 節才是內網 2.9.0 實測，不要混用**
 
 ## 全域限制
 

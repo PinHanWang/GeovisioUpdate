@@ -124,8 +124,8 @@ GeoVisio 使用**內部 HS256 JWT token**（非 Keycloak OAuth）。Token 需在
 ## 目前開發狀態
 
 - **已完成**：批次上傳、斷點續傳、去重（KeyName + MD5）、資源監控（Job Queue 節流）、多 CSV 匯入、Docker 容器監控、設定分層（`.env` 僅保留環境特定值，可調校參數移至 `config.toml`）、Adapter 拆分（`tms_csv`／`standard`）、回填模式與 `--dry-run`、續傳前內容檢查（不重用混有別批資料的 Collection）
-- **正式環境**：61.1 已升級到 GeoVisio 2.16.0（tag `V2.16.1`）；第 6 期已上傳；破損標線辨識框、`keyname`／`speed`／`heading` 已回填（見 `docs/PROD_*_REPORT.md`、`docs/BROKEN_MARKING_BACKFILL.md`）
-- **進行中**：UploadSet 上傳模式（旗標 `USE_UPLOAD_SET_API`，預設 `false`）已實作，分支 `feature/p3-uploadset-guards` 待審查合併；正式機實測請求數降約 74%、時間僅縮短一成多到近四成。新舊對照見 `docs/UPLOAD_LOGIC_COMPARISON.md`、實驗見 `docs/P3_UPLOADSET_EXPERIMENT_REPORT.md`
+- **正式環境**：61.1 已升級到 GeoVisio 2.16.0（tag `V2.16.1`）；第 6 期已上傳；破損標線辨識框、`keyname`／`speed`／`heading` 已回填（見 `docs/reports/正式環境*報告.md`、`docs/reports/破損標線辨識框回填評估.md`）
+- **進行中**：UploadSet 上傳模式（旗標 `USE_UPLOAD_SET_API`，預設 `false`）已實作，分支 `feature/p3-uploadset-guards` 待審查合併；正式機實測請求數降約 74%、時間僅縮短一成多到近四成。新舊對照見 `docs/guides/上傳邏輯新舊對照.md`、實驗見 `docs/reports/UploadSet正式機實驗報告.md`
 - **未做**：UploadSet 預設啟用（半成品退回舊流程、超過 73 張、JSONL 上傳模式皆未在正式機實測）；`/api/pictures/{id}` 直達路由與 `/api/jobs/stats`（收益未驗證，決定不做）；依決定未回填的欄位（原始辨識框、AI 信心度、項次、舊序列的序列屬性）
 - **已知問題**：2.16.0 逐筆寫入約 0.2% 會 `Server disconnected`（重跑補上）；標題 `{專案} Date: {日期}; Sequence ID: {n}` 不保證唯一，同日多檔會重複，續傳靠內容檢查；713 張 CSV 照片不在正式庫
 

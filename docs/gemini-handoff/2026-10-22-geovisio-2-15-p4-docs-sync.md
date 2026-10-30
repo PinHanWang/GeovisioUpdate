@@ -4,7 +4,7 @@
 
 **前置條件：** P0～P3 已完成，且 Peter 已回覆「繼續」。
 
-**背景：** 升級完成後，專案文件還停在 2.9.0 時代：`CLAUDE.md` 沒有 `models/`、`adapters/` 模組與新設定，`architecture_overview.md` 沒有標準化契約與回填引擎，`panoramax_capabilities.md` 第 7 節還寫內網是 2.9.0。這份文件只做文件同步，**不改任何程式碼**。
+**背景：** 升級完成後，專案文件還停在 2.9.0 時代：`CLAUDE.md` 沒有 `models/`、`adapters/` 模組與新設定，`guides/技術架構分析.md` 沒有標準化契約與回填引擎，`guides/Panoramax平台能力調查.md` 第 7 節還寫內網是 2.9.0。這份文件只做文件同步，**不改任何程式碼**。
 
 ## 全域限制
 
@@ -35,19 +35,19 @@
 
 ## Task 2：更新架構與能力文件
 
-**檔案：** `docs/architecture_overview.md`、`docs/panoramax_capabilities.md`、`docs/geovisio_2_15_upgrade_plan.md`
+**檔案：** `docs/guides/技術架構分析.md`、`docs/guides/Panoramax平台能力調查.md`、`docs/plans/GeoVisio升級計畫.md`
 
-1. `docs/architecture_overview.md`：
+1. `docs/guides/技術架構分析.md`：
    - 加入 `models/`、`adapters/`、回填引擎、UploadSet 流程，更新流程圖。
    - 計畫書與本文件提到的「`background-worker` 5 replicas」與正式機現況不符（實際沒有 worker 在跑，圖片由 `api-gunicorn` 單執行緒處理），文件要改成實際狀況。
    - `MaasPanoramax/docker-compose.yml` 檔頭註解的 port 說明（寫 gunicorn 5001、前端 3000）與實際 `ports:` 不符（實際 gunicorn `3000:5000`、website `5001:3000`），只記錄在報告，**不要改 compose 檔**。
    - 第 6 節「潛在問題」逐項標註：已修／已確認不存在／仍存在（依 P1 與 P3 的結果）。
    - 第 7 節 Git 狀態更新為實際情況。
-2. `docs/panoramax_capabilities.md`：
+2. `docs/guides/Panoramax平台能力調查.md`：
    - 第 7.1 節：版本改為 2.16.0，註明升級日期。
    - 第 7.2、7.4 節標示「2.9.0」的地方，確認哪些在 2.16.0 已不適用（例如已有 `/api/pictures/{id}` 直達路由），逐段改或加註。
    - 第 6.2 節「續傳比對風險」標註現況（已改 DB 反查）。
-3. `docs/geovisio_2_15_upgrade_plan.md`：
+3. `docs/plans/GeoVisio升級計畫.md`：
    - 檔案開頭加「狀態：已執行（日期）」。
    - 「待確認決策事項」改為「已確認決策」，填入實際決定。
    - Task 1 對照表修正過的地方，要和 `docs/api-specs/geovisio-2.16.0-endpoints.md` 一致。

@@ -4,7 +4,7 @@
 
 ## 背景
 
-P3 要把上傳改成 UploadSet 一階段上傳。Claude 已在正式機用 9 張照片驗證：序列與標題可控、`heading` 與現有結果一致、中斷續傳可行。細節看 `docs/P3_UPLOADSET_EXPERIMENT_REPORT.md`。
+P3 要把上傳改成 UploadSet 一階段上傳。Claude 已在正式機用 9 張照片驗證：序列與標題可控、`heading` 與現有結果一致、中斷續傳可行。細節看 `docs/reports/UploadSet正式機實驗報告.md`。
 
 還沒驗證、這份文件要做的：
 
