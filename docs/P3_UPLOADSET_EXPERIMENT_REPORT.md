@@ -28,7 +28,7 @@ UploadSet 在 2.16.0 正式機上可用，序列切分與標題可由我們控�
 4. **屬性要自己帶。** 實驗只送測試用 semantics，所以新序列沒有 `keyname`、`speed`。
 5. **可見度有落差。** UploadSet 與序列為 `owner-only`，但照片的 `visibility` 是 `anyone`。正式切換前要確認實際判斷方式。
 6. **刪除 UploadSet 會連序列與照片一併移除。** 序列是軟刪除（`status = deleted`），所以 `sequences` 總數只增不減。磁碟圖檔是否清除，未檢查。
-7. **請求數。** 9 張共 1 次建立、9 次上傳、1 次完成，加輪詢，約每張 1 次請求。legacy 的請求數沒有實測，「降 75%」仍是估算。
+7. **請求數。** 9 張共 1 次建立、9 次上傳、1 次完成，加輪詢，約每張 1 次請求。legacy 對照見實驗 A（降幅約 75%）。
 
 ## 三之一、實驗 B：中斷續傳（2026-10-30）
 
@@ -48,6 +48,40 @@ UploadSet 在 2.16.0 正式機上可用，序列切分與標題可由我們控�
 2. 跨 UploadSet 重傳會 409（見第一輪），所以重跑必須接續同一個 UploadSet，**不能重新建立**。
 3. 實作時要把 UploadSet ID 持久化，才能在程式崩潰後找回；本實驗未測這一段。
 
+## 三之二、實驗 A：請求數與時間對照（2026-10-30，Gemini 執行、Claude 對帳）
+
+照片組：序列 `2c36c11c-...`（2026-07-21，序列 87）共 73 張，全屬 115 年 CSV、無辨識框。
+做法：同一批照片，UploadSet 版（帶入原本的 semantics）與 legacy 版（還原動作）各跑一次，共 2 輪。
+
+| 輪 | UploadSet 請求（含輪詢） | legacy 請求 | 降幅 | UploadSet 秒數 | legacy 秒數 | 時間縮短 |
+|---|---|---|---|---|---|---|
+| 1 | 77 | 312 | 75.3% | 39.7 | 64.5 | 38% |
+| 2 | 77 | 302 | 74.5% | 46.6 | 54.2 | 14% |
+
+1. 請求數降幅 74.5%～75.3%，通過「降 50% 以上」的門檻，和計畫書估算（75%）吻合。
+2. 時間只縮短 14%～38%，遠低於請求數降幅。瓶頸很可能是伺服器端處理圖片（正式機由單執行緒的 `api-gunicorn` 處理），不在請求次數；這是推論，未量測。兩輪差異大，73 張的樣本不足以判斷穩定的加速比。
+3. 兩輪的 `verify`（`heading`、照片與序列 semantics、辨識框、可見度）皆全部相同。UploadSet 版的比對結果取自 Gemini 回報；Claude 獨立驗證的是最終還原狀態。
+
+## 三之三、實驗 C：UploadSet 帶辨識框
+
+做法：對第一張照片多帶 1 個合成辨識框（`shape_px=[100, 200, 300, 400]`），使用現行 `StandardAnnotation` 產生載荷。
+
+1. 伺服器接受：`items_status` 無 `rejected`／`broken`，`annotations` 增加 1 筆，刪除 UploadSet 後回到基準 41,831（辨識框隨照片級聯清除）。
+2. `shape` 存成閉合的 GeoJSON Polygon，與既有資料格式相同。
+3. **語意鍵不一致：** 本次寫入的是 `confidence[osm|traffic_sign=...]`，既有線上樣本是 `detection_confidence[osm|traffic_sign=...]`。原因在現行 `src/models/schema.py` 輸出的鍵名，不是 UploadSet 造成的。尚未查明既有資料是哪一批、用哪個鍵寫入；**正式使用辨識框前要先決定哪個鍵為準。** Gemini 回報的「完全一致」不正確。
+
+## 三之四、實驗 D：磁碟圖檔是否清除
+
+由 Peter 在 61.1 執行（唯讀）。圖檔在磁碟區 `geovisio_dev_pic_data`（容器內 `/data/geovisio`），依照片 ID 前 8 碼分層：`derivates/<2>/<2>/<2>/<2>/` 與 `permanent/<2>/<2>/<2>/<2>/`。`api-1` 與 `api-gunicorn-1` 掛載同一個磁碟區。
+
+| 項目 | 結果 |
+|---|---|
+| 對照組（現存照片） | `derivates` 有目錄、`permanent` 有 1,419,495 位元組的 `.jpg`，方法有效 |
+| 以 API 刪除序列後的 9 張舊照片 | `derivates`、`permanent` 皆 `No such file or directory`，連目錄都不存在 |
+
+結論：`DELETE /api/collections/{id}` 會清掉磁碟上的原檔與衍生檔。
+**尚未驗證：** `DELETE /api/upload_sets/{id}` 的磁碟清除（本次檢查的 9 張是用刪除序列的方式刪除）。
+
 ## 四、資料庫對帳
 
 | 時點 | `pictures` | `sequences` | `upload_sets` |
@@ -62,14 +96,14 @@ UploadSet 在 2.16.0 正式機上可用，序列切分與標題可由我們控�
 
 ## 五、尚未驗證
 
-1. UploadSet 內帶 `annotations`（辨識框）。
-2. 刪除後磁碟圖檔與衍生檔是否清除。
-3. 加速效果（需要同一批資料的 legacy 對照量測）。通過門檻已定為「請求數降 50% 以上」。
-4. 程式崩潰後如何找回 UploadSet ID（實驗 B 只測了同一程序內的接續）。
+1. 程式崩潰後如何找回 UploadSet ID（實驗 B 只測了同一程序內的接續）。
+2. `DELETE /api/upload_sets/{id}` 後的磁碟圖檔是否清除（實驗 D 只驗了刪除序列）。
+3. 辨識框的語意鍵（`confidence` 或 `detection_confidence`）以哪個為準。
+4. 更大樣本下的穩定加速比（目前 73 張，兩輪時間差異大）。
 
 ## 六、後續建議
 
-1. 依序補驗證第五節的 3（實驗 A）與 1（實驗 C），再決定是否全面改寫上傳流程。
+1. 請求數降幅已達標（約 75%），但時間只縮短 14%～38%。是否值得改寫核心上傳流程，取決於更在意請求數還是上傳時間。
 2. 切換前先處理照片 `visibility` 的落差。
 3. 實作時沿用 `docs/gemini-handoff/2026-10-22-geovisio-2-15-p3-upload-set-adaptation.md`，`USE_UPLOAD_SET_API` 預設維持 `false`。
 
