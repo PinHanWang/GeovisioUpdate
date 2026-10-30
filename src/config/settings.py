@@ -238,6 +238,9 @@ class Settings:
     OVERWRITE_EXISTING_SEMANTICS: bool   = _env_bool("OVERWRITE_EXISTING_SEMANTICS",   "features.overwrite_existing_semantics",   True)
     OVERWRITE_EXISTING_ANNOTATIONS: bool = _env_bool("OVERWRITE_EXISTING_ANNOTATIONS", "features.overwrite_existing_annotations", True)
     BACKFILL_DRY_RUN: bool               = _env_bool("BACKFILL_DRY_RUN",               "features.backfill_dry_run",               False)
+    USE_UPLOAD_SET_API: bool             = _env_bool("USE_UPLOAD_SET_API",             "features.use_upload_set_api",             False)
+    DEFAULT_VISIBILITY: str              = _env_str("DEFAULT_VISIBILITY",              "upload.default_visibility",              "anyone")
+    RELATIVE_HEADING: float              = _env_float("RELATIVE_HEADING",              "upload.relative_heading",                0.0)
 
     # ========================================
     # Docker 容器監控 — 調校值（config.toml，可用 .env 覆蓋）
@@ -344,6 +347,10 @@ class Settings:
         if cls.ENABLE_AUTH and not cls.GEOVISIO_API_TOKEN:
             errors.append("ENABLE_AUTH=true 但 GEOVISIO_API_TOKEN 未設定")
 
+        valid_visibilities = {"anyone", "logged-only", "owner-only"}
+        if cls.DEFAULT_VISIBILITY not in valid_visibilities:
+            errors.append(f"DEFAULT_VISIBILITY 必須為 {sorted(valid_visibilities)} 之一，目前為: {cls.DEFAULT_VISIBILITY}")
+
         if errors:
             for error in errors:
                 print(f"設定錯誤: {error}")
@@ -415,6 +422,9 @@ class Settings:
         print(f"{'覆蓋更新既有 Semantics':<35}: {cls.OVERWRITE_EXISTING_SEMANTICS}")
         print(f"{'覆蓋更新既有 Annotations':<35}: {cls.OVERWRITE_EXISTING_ANNOTATIONS}")
         print(f"{'回填模式 Dry-Run 預覽':<35}: {cls.BACKFILL_DRY_RUN}")
+        print(f"{'啟用 UploadSet 模式':<35}: {cls.USE_UPLOAD_SET_API}")
+        print(f"{'UploadSet 預設可見度':<35}: {cls.DEFAULT_VISIBILITY}")
+        print(f"{'UploadSet 相對方位角':<35}: {cls.RELATIVE_HEADING}")
         print("-" * 80)
         print(f"{'啟用 API 認證':<35}: {cls.ENABLE_AUTH}")
         if cls.ENABLE_AUTH:
