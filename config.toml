@@ -13,7 +13,7 @@
 # 執行模式："upload"（標準上傳與續傳）或 "backfill"（針對已上傳照片補寫/更新方位角、Semantics 與 Annotations）
 pipeline_mode = "upload"
 
-# 資料來源轉接器："tms_csv"（交工案 CSV 格式）
+# 資料來源轉接器："tms_csv"（交工案 CSV，預設）或 "standard"（標準 JSONL／JSON）；命令列 --adapter 優先
 input_adapter = "tms_csv"
 
 # 預設影像像素寬高（用於將正規化 xc, yc, w, h 轉為像素外框時的預設值）
