@@ -104,6 +104,23 @@ class TestCollectionsPagination(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ids, ["col-1", "col-2", "col-3"])
         self.assertTrue(any("已達最大頁數上限" in msg for msg in cm.output))
 
+    async def test_get_all_collections_failure_on_page_two_does_not_cache_partial_result(self):
+        session = MagicMock()
+        client = GeoVisioAPIClient(base_url="http://192.168.61.1:5000", session=session)
+        client._save_json_output = AsyncMock()
+        pages = self._make_three_pages()
+        # 第 1 頁成功，第 2 頁回 None (模擬中途失敗)
+        client._request = AsyncMock(side_effect=[pages[0], None])
+
+        with self.assertLogs("src.api.geovisio_api_client", level="WARNING") as cm:
+            result = await client.get_all_collections(use_cache=True)
+
+        self.assertIsNotNone(result)
+        self.assertEqual(len(result["collections"]), 2)
+        self.assertTrue(any("請求失敗，結果不完整且不寫入快取" in msg for msg in cm.output))
+        # 關鍵驗證：不快取不完整結果
+        self.assertIsNone(client._collections_cache)
+
 
 class TestLegacyRegressions(unittest.TestCase):
     """驗證 architecture_overview.md 第 6 節列出的舊 bug 迴歸測試"""

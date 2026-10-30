@@ -204,6 +204,7 @@ class GeoVisioAPIClient:
         params: Optional[Dict[str, str]] = None
         visited_next_urls: set = set()
         page_count = 0
+        partial_failure = False
 
         while True:
             page_count += 1
@@ -215,6 +216,12 @@ class GeoVisioAPIClient:
             if not data:
                 if first_page_data is None:
                     return None
+                logger.warning(
+                    "API 查詢 - get_all_collections 第 %d 頁請求失敗，結果不完整且不寫入快取 (累計 %d 筆)",
+                    page_count,
+                    len(all_collections),
+                )
+                partial_failure = True
                 break
 
             if first_page_data is None:
@@ -256,7 +263,8 @@ class GeoVisioAPIClient:
         result["collections"] = all_collections
         result["links"] = last_links
         await self._save_json_output(result, 'all_collections.json')
-        self._collections_cache = result
+        if not partial_failure:
+            self._collections_cache = result
         return result
     
     async def get_collection_by_id(self, collection_id: str) -> Optional[Dict]:
