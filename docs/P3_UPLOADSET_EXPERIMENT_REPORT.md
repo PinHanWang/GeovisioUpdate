@@ -107,6 +107,29 @@ UploadSet 在 2.16.0 正式機上可用，序列切分與標題可由我們控�
 2. 切換前先處理照片 `visibility` 的落差。
 3. 實作時沿用 `docs/gemini-handoff/2026-10-22-geovisio-2-15-p3-upload-set-adaptation.md`，`USE_UPLOAD_SET_API` 預設維持 `false`。
 
+## 六之一、實作與正式機整合測試（2026-10-30，Gemini 實作、Claude 審查與對帳）
+
+實作：分支 `feature/p3-uploadset`（旗標 `USE_UPLOAD_SET_API` 預設 `false`，舊流程不變）。範圍限縮為 UploadSet 上傳路徑；不做姿態角、回填直達路由、`/api/jobs/stats`。
+整合測試：73 張照片組（序列 87，2026-07-21），每輪結束 `pictures` 462,081、`upload_sets` 0、`annotations` 41,831 回到基準，`verify` 全部相同。
+
+| 項 | 結果 |
+|---|---|
+| T1 完整上傳 | 79 次請求、53.3 秒；`sequence_id` 為 87；標題與原標題相同 |
+| T2 中斷續傳 | 中斷時伺服器已收 64 張；重跑以 `metadata` 找回同一個 UploadSet，只補傳 9 張；最終 1 個序列 73 張、無重複 |
+| T3 請求數 | UploadSet 79 次 vs 舊流程 304 次，**降 74.0%** |
+| T4／T5 還原與舊流程 | 舊流程 304 次、61.1 秒，結果與原資料相同 |
+
+審查發現並已修正（`b3e1289`、`2d1dcb0`）：
+
+1. 有照片失敗時仍 `complete`，重跑會另建序列，把同一路段拆成兩個 → 改為有失敗不 `complete`。
+2. `complete` 回傳未檢查、409 被算成成功 → 已修。
+3. 查詢把「仍在未完成 UploadSet 內」的照片也算已上傳，照片送完但 `complete` 前中斷時，重跑會跳過而永遠不 `complete` → 改為只有已進序列才算完成，並先找未完成的 UploadSet 接續。
+4. 序列已部分在既有序列中時，UploadSet 無法補進 → 旗標開啟也退回舊流程。
+5. 輪詢上限固定 10 分鐘，大序列不夠 → 改為 `max(600 秒, 張數 × 2.0 秒)`。
+
+**防護 3～5 只有單元測試，未在正式機實測。**
+完整的新舊對照與各情況處理見 `docs/UPLOAD_LOGIC_COMPARISON.md`。
+
 ## 七、備份
 
 被刪除序列的資料庫紀錄備份在 `data/p3_backup_seq_e8304342.json`（`data/` 被 git 忽略，只在本機）。
