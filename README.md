@@ -15,6 +15,7 @@ GeoVisio (Panoramax) 街景影像批次上傳系統，支援大量影像的自�
 - [上傳流程](#上傳流程)
 - [GeoVisio 伺服器端部署備註](#geovisio-伺服器端部署備註)
 - [常見問題](#常見問題)
+- [文件](#文件)
 
 ---
 
@@ -31,6 +32,9 @@ GeoVisio (Panoramax) 街景影像批次上傳系統，支援大量影像的自�
 | **記憶體優化** | 流式上傳、LRU 快取、智慧 GC 回收 |
 | **日期過濾** | 支援指定日期或截止日期過濾 |
 | **Docker 監控** | 背景監控 GeoVisio 容器資源使用狀態 |
+| **兩種輸入格式** | 交工 CSV（`tms_csv`，預設）與標準 JSONL（`standard`），由轉接器（Adapter）讀入後統一處理 |
+| **回填模式** | 替已上傳的照片補寫屬性、辨識框、方位角；智慧覆寫、重跑不重複，支援 `--dry-run` 預覽 |
+| **UploadSet 上傳模式（選用）** | 一階段上傳，請求數約降 74%；預設關閉，限制與適用情況見[上傳邏輯新舊對照](docs/guides/上傳邏輯新舊對照.md) |
 
 ---
 
@@ -217,11 +221,70 @@ Invoke-WebRequest -Uri "http://192.168.61.1:3000/api/users/me" `
 
 ## 快速開始
 
-### 基本執行
+### 開始前：驗證設定
 
 ```bash
+python -m src.config.settings   # 印出目前所有設定值並驗證，有錯誤會列出
+```
+
+### 指令總覽
+
+```bash
+python -m src.main [--mode {upload,backfill}] [--adapter {tms_csv,standard}] [--dry-run]
+```
+
+| 參數 | 預設 | 說明 | 對應設定 |
+|------|:----:|------|----------|
+| `--mode upload` | ✓ | 上傳照片並寫入屬性，支援續傳 | `PIPELINE_MODE` |
+| `--mode backfill` | | 只替**已上傳**的照片補屬性、辨識框、方位角，不上傳照片 | 同上 |
+| `--adapter tms_csv` | ✓ | 輸入為交工 CSV | `INPUT_ADAPTER` |
+| `--adapter standard` | | 輸入為標準 JSONL／JSON | 同上 |
+| `--dry-run` | | 回填預覽，不送出任何修改；**只能搭配 `--mode backfill`**，否則直接報錯 | `BACKFILL_DRY_RUN` |
+
+- 命令列參數優先於 `.env` 與 `config.toml`。`python -m src.main -h` 可查看說明。
+- 依預設設定，不帶任何參數等於 `--mode upload --adapter tms_csv`；若 `.env` 或 `config.toml` 改過 `PIPELINE_MODE`、`INPUT_ADAPTER`，以那裡的值為準。
+
+### 常用情境
+
+**上傳交工 CSV（預設）**
+
+```bash
+# .env 先設好 CSV_FOLDER_PATH（或 CSV_FILE_PATH）、IMAGE_BASE_PATH、DATABASE_URL
 python -m src.main
 ```
+
+**上傳標準 JSONL**
+
+```bash
+python -m src.main --adapter standard
+```
+
+- 資料夾模式：`CSV_FOLDER_PATH` 指向放 `.jsonl`／`.json` 的資料夾（變數名稱雖叫 CSV，對標準格式指的是 JSONL）。資料夾掃描不遞迴。
+- 單檔模式：改用 `CSV_FILE_PATH`，並把 `CSV_FOLDER_PATH` 留空白（寫成 `CSV_FOLDER_PATH=`，不是移除整行）。
+- 兩種輸入格式的欄位規格見 `src/adapters/README.md`，標準格式範例見 `docs/examples/standard_records.jsonl`。
+- 兩種格式的照片都放在 `IMAGE_BASE_PATH` 同一層，檔名為 `{KeyName}.jpg`，不支援子資料夾。
+
+**不改 `.env`，臨時覆寫設定**
+
+```powershell
+# PowerShell
+$env:SPECIFIED_DATES = "2026-07-21"
+python -m src.main
+Remove-Item Env:SPECIFIED_DATES
+```
+
+```bash
+# bash
+SPECIFIED_DATES=2026-07-21 python -m src.main
+```
+
+**執行測試**
+
+```bash
+python -m pytest -q
+```
+
+目前已知有 4 個既有失敗的測試（`test_semantics_scope_flags` 1 個、`test_standard_upload_and_backfill` 3 個），尚未處理；新增程式碼時以「通過數不減少、不新增失敗」為準。
 
 ### 回填模式（只補屬性，不上傳照片）
 
@@ -237,12 +300,34 @@ python -m src.main --mode backfill --adapter standard
 - 回填為冪等：重跑只補還沒寫的部分，已寫入的會判定「無需變更」。連線中斷造成的少量失敗，重跑即可補上。
 - 正式環境的實際做法與結果：`docs/reports/破損標線辨識框回填評估.md`、`docs/reports/正式環境歷史照片回填報告.md`。
 
+### UploadSet 上傳模式（選用）
+
+```powershell
+# PowerShell
+$env:USE_UPLOAD_SET_API = "true"
+python -m src.main
+```
+
+```bash
+# bash
+USE_UPLOAD_SET_API=true python -m src.main
+```
+
+- **預設關閉**，不要寫進 `config.toml`，需要時用環境變數臨時打開。
+- 每個序列建 1 個 UploadSet、每張照片 1 次上傳請求。73 張實測請求數 304 次降到 79 次（約 74%），但時間只縮短一成多到近四成。
+- **只適合全新序列**。UploadSet 無法補進既有序列：序列已有部分照片在既有序列中時，程式會自動退回舊流程補齊（僅單元測試驗證，未在正式機實測）。
+- **有照片失敗時，該序列不會出現**（不呼叫 `complete`），重新執行同一個指令直到沒有失敗為止；中斷後重跑會自動接續同一個 UploadSet。
+- 相關設定：`DEFAULT_VISIBILITY`、`RELATIVE_HEADING`、`UPLOAD_SET_POLL_MIN_SECONDS`、`UPLOAD_SET_POLL_SECONDS_PER_PHOTO`（見[功能開關](#功能開關configtoml可用-env-覆蓋)）。
+- 與舊流程的完整差異、各情況的處理方式：[docs/guides/上傳邏輯新舊對照.md](docs/guides/上傳邏輯新舊對照.md)。
+
 ### 只上傳指定日期
 
-在 `.env` 中設定：
+在 `.env` 中設定（或用上面的臨時覆寫）：
 ```bash
 SPECIFIED_DATES=2025-08-29,2025-08-30
 ```
+
+也可用 `CUTOFF_DATE` 跳過早於某日的資料，優先順序見[日期過濾](#日期過濾env選用)。
 
 ### 檢查重複影像
 
@@ -339,9 +424,30 @@ python -m src.tools.check_duplicates -f "20250829113426796_S9GLCPJ76.jpg"
 | 參數 | 預設值 | 說明 |
 |------|--------|------|
 | `ENABLE_DEDUPLICATION` | true | 啟用去重檢查 |
-| `ENABLE_MD5_CHECK` | true | 啟用 MD5 檢查 |
+| `ENABLE_MD5_CHECK` | true | 啟用 MD5 檢查（關閉可加快速度） |
 | `ENABLE_RESOURCE_MONITOR` | true | 啟用資源監控 |
 | `VEHICLE_TYPE` | CAR | 車輛類型 (CAR / MOTORCYCLE，`.env` 設定) |
+| `ENABLE_SEMANTICS_UPLOAD` | true | 寫入序列與照片層級 Semantics（`speed`、`ai_percentage` 等） |
+| `ENABLE_COLLECTION_SEMANTICS_UPLOAD` | true | 上一項開啟時，是否也寫入序列層級屬性（專案、運具、拍攝日期等） |
+| `ENABLE_KEYNAME_SEMANTIC` | true | 照片屬性是否帶 `keyname` 標籤。回填既有照片、不想多寫標籤時關閉 |
+| `ENABLE_AI_PERCENTAGE_SEMANTIC` | true | 照片屬性是否帶 `ai_percentage`（辨識信心度）。這批資料先不寫時關閉 |
+| `ENABLE_ANNOTATIONS_UPLOAD` | true | 寫入物件辨識外框與標註（Annotations） |
+| `ENABLE_HEADING_CALCULATION` | true | 由前後 GPS 座標計算車頭方位角 |
+| `OVERWRITE_EXISTING_SEMANTICS` | true | 更新既有屬性時，同 key 有不同舊值就先刪舊值再加新值 |
+| `OVERWRITE_EXISTING_ANNOTATIONS` | true | 更新既有照片時，舊外框已不在新結果中就清除並更新 |
+| `BACKFILL_DRY_RUN` | false | 回填預覽（等同 `--dry-run`），不送出任何修改 |
+
+> 實際預設值以 `config.toml` 為準；`.env` 目前可能覆寫其中幾項（例如辨識框與 AI 信心度），用 `python -m src.config.settings` 確認生效值。
+
+### UploadSet 模式（config.toml，可用 .env 覆蓋）
+
+| 參數 | 預設值 | 說明 |
+|------|--------|------|
+| `USE_UPLOAD_SET_API` | false | 是否走 UploadSet 一階段上傳。預設關閉，用法見[快速開始](#uploadset-上傳模式選用) |
+| `DEFAULT_VISIBILITY` | anyone | 可見度：`anyone`／`logged-only`／`owner-only`。照片本身的可見度另算，實測 `owner-only` 時照片仍是 `anyone` |
+| `RELATIVE_HEADING` | 0.0 | 車頭與相機相對角度偏移（度）；0 表示由伺服器依軌跡計算方位角 |
+| `UPLOAD_SET_POLL_MIN_SECONDS` | 600 | 等伺服器處理完 UploadSet 的最短上限（秒） |
+| `UPLOAD_SET_POLL_SECONDS_PER_PHOTO` | 2.0 | 每張照片額外加算的等待秒數；實際上限為 `max(最短上限, 張數 × 此值)` |
 
 ### Docker 監控
 
@@ -444,6 +550,8 @@ python -m src.tools.check_duplicates -o ./reports
 
 ### delete_all_duplicates.py
 
+刪除重複報告 CSV 中出現的**所有 Collection（整個序列）**。務必先用 `--dry-run` 預覽。`--db-url` 可指定資料庫連線字串。
+
 ```bash
 # 預覽模式
 python -m src.tools.delete_all_duplicates -i keyname_duplicates.csv --dry-run
@@ -454,7 +562,28 @@ python -m src.tools.delete_all_duplicates -i keyname_duplicates.csv
 
 ### broken_marking_to_standard.py
 
-把破損標線辨識結果（匯出 JSON）轉成標準 JSONL，供回填辨識框使用。連線強制唯讀，資料庫位址必須用 `--database-url` 指定。常用選項：`--no-facility-id`（不寫設施編號）、`--fill-missing-heading`（只替方位角為空的照片補值）。完整說明見 `docs/reports/破損標線辨識框回填評估.md`。
+把破損標線辨識結果（匯出 JSON）轉成標準 JSONL，供回填辨識框使用。連線強制唯讀，資料庫位址必須用 `--database-url` 明確指定，**不會讀 `.env`**。完整說明見 `docs/reports/破損標線辨識框回填評估.md`。
+
+```bash
+python -m src.tools.broken_marking_to_standard \
+    --input <辨識結果匯出檔>.json \
+    --output data/broken_marking_final.jsonl \
+    --database-url postgresql://gvs:密碼@主機:5446/geovisio
+```
+
+| 參數 | 說明 |
+|------|------|
+| `--input`、`--output` | 必填。輸入為匯出的 JSON（最外層為陣列），輸出為標準 JSONL |
+| `--database-url` | 必填。GeoVisio 資料庫位址（唯讀查詢序列） |
+| `--report` | 處理報告 JSON，預設為輸出檔名加 `.report.json` |
+| `--model-name` | 預設模型名稱（預設 `TMS_TrafficLine_Broken`）；指定空字串則辨識框不帶模型溯源欄位 |
+| `--model-override 類別=模型` | 依類別覆蓋模型，可重複指定（預設 `交通桿` → `TMS_RoadAssets`） |
+| `--default-condition` | 沒有括號後綴的類別（標線）的破損狀態，預設「破損」；空字串則不寫 |
+| `--case-level {photo,annotation,both}` | 案號寫在哪一層，預設 `photo` |
+| `--short-case-year` | 短碼案號（1～99）所屬年份，預設 2025 |
+| `--exclude-case 案號`／`--no-exclude-case` | 排除指定案號的列（預設排除 2026000，可重複指定）／不排除任何案號 |
+| `--no-facility-id` | 辨識框不寫 `facility_id`（預設會寫） |
+| `--fill-missing-heading` | 只替資料庫中方位角為空的照片補 `heading`（需 `--database-url`） |
 
 ### fill_missing_heading.py
 
@@ -467,11 +596,27 @@ python -m src.tools.fill_missing_heading \
     --backup data/heading_fill/backup_null_before.json
 ```
 
+### scripts/（實驗與對帳用，會對正式機寫入，使用前先讀文件）
+
+`scripts/` 是 2026-10-30 UploadSet 正式機實驗留下的工具，**不是日常工具**。它們都有護欄（目標不是 `:3000` 會拒絕、刪除只允許動指定的實驗照片組），但仍會對正式環境寫入。使用前請先讀 `docs/reports/UploadSet正式機實驗報告.md` 與 `docs/gemini-handoff/2026-10-30-geovisio-p3-uploadset-experiments-a-c.md`。
+
+| 指令 | 作用 |
+|------|------|
+| `python -m scripts.p3_tools counts` | 唯讀：`pictures`、`sequences`、`upload_sets`、`annotations` 筆數 |
+| `python -m scripts.p3_tools find-seq` | 唯讀：實驗照片所在的序列 |
+| `python -m scripts.p3_tools backup <序列ID>` | 唯讀：備份序列與附屬表到 `data/p3_backup_seq_*.json` |
+| `python -m scripts.p3_tools delete-seq <序列ID>` | 以 API 刪除序列；序列內有非實驗照片就拒絕 |
+| `python -m scripts.p3_tools verify <備份檔>` | 唯讀：還原後比對 `heading`、semantics、辨識框、可見度 |
+| `python -m scripts.p3_count_legacy` | 包裝 `src.main`，統計對 GeoVisio 發出的 HTTP 請求數與時間 |
+| `python -m scripts.p3_uploadset_experiment run\|cleanup\|status\|b-partial\|b-resume` | UploadSet 實驗腳本 |
+
 ---
 
 ## 上傳流程
 
 ### 整體流程
+
+以下是預設的舊流程（Collection + Items）。選用的 UploadSet 模式流程不同（每序列 1 個 UploadSet、每張照片 1 次請求、最後 `complete`），見 [docs/guides/上傳邏輯新舊對照.md](docs/guides/上傳邏輯新舊對照.md)。
 
 ```
 main.py
@@ -586,6 +731,17 @@ GeoVisio API 的 Bearer token 驗證只支援自己產生的 HS256 JWT token。K
 2. 透過 API 搜尋對應的 Collection
 3. 比對已上傳數量，只上傳未完成的部分
 
+### Q: 開啟 UploadSet 模式後，有些序列在地圖上看不到？
+
+UploadSet 模式下，序列內只要有照片重試後仍上傳失敗，程式就**不會**呼叫 `complete`，該序列在重跑成功前不會出現（舊流程則是先出現部分照片）。重新執行同一個指令，程式會自動找回未完成的 UploadSet，只補傳缺的照片。已知約 0.2% 的請求會 `Server disconnected`，所以大批次後請重跑到日誌沒有失敗為止。
+
+### Q: 該用哪一種輸入格式？
+
+- 交工案的 CSV：用預設的 `tms_csv`。
+- 其他 AI 辨識輸出或自行產生的資料：用 `standard`（JSONL）。可自訂序列、屬性、辨識框與模型名稱，時間必須帶時區。
+
+兩者的欄位差異與序列分組規則見 [docs/guides/上傳邏輯新舊對照.md](docs/guides/上傳邏輯新舊對照.md) 第四節與 `src/adapters/README.md`。
+
 ### Q: 如何只上傳特定日期？
 
 在 `.env` 中設定：
@@ -621,6 +777,20 @@ SPECIFIED_DATES=2025-08-29,2025-08-30,2025-09-01
 | 處理結果 | `logs/{timestamp}_processing_results.csv` |
 | 失敗報告 | `logs/{timestamp}_upload_failures.csv` |
 | 重複檢查 | `output/duplicate_reports/` |
+
+---
+
+## 文件
+
+完整索引見 [docs/README.md](docs/README.md)。常用的幾份：
+
+| 想知道 | 看 |
+|--------|----|
+| 舊流程與 UploadSet 的差異、各種情況怎麼處理、兩種輸入格式的區別 | [docs/guides/上傳邏輯新舊對照.md](docs/guides/上傳邏輯新舊對照.md) |
+| 舊流程每一步做什麼、設定開關、使用方式 | [docs/guides/上傳流程說明.md](docs/guides/上傳流程說明.md) |
+| 兩種輸入格式的欄位規格 | [src/adapters/README.md](src/adapters/README.md) |
+| 某次正式機作業（升級、上傳、回填、實驗）的結果 | [docs/reports/](docs/reports/) |
+| 專案狀態與開發規範（給 Claude Code 與開發者） | [CLAUDE.md](CLAUDE.md) |
 
 ---
 
