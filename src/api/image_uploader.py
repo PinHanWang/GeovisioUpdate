@@ -950,13 +950,17 @@ class ImageUploader:
         self,
         df: Union[pd.DataFrame, SequenceBatch, List[StandardImageRecord]],
         collection_id: Optional[str] = None,
+        use_upload_set: Optional[bool] = None,
     ) -> Dict[str, int]:
         """
         上傳完整序列。
-        若 Settings.USE_UPLOAD_SET_API 為 True，則導向 UploadSet 一階段上傳模式；
-        否則走 legacy Collection + Items 流程。
+        若 use_upload_set 為 True（未指定時取 Settings.USE_UPLOAD_SET_API），
+        則導向 UploadSet 一階段上傳模式；否則走 legacy Collection + Items 流程。
+        呼叫端可明確傳 False，讓特定序列（例如舊流程留下的半成品）退回 legacy 接續。
         """
-        if Settings.USE_UPLOAD_SET_API:
+        if use_upload_set is None:
+            use_upload_set = Settings.USE_UPLOAD_SET_API
+        if use_upload_set:
             return await self._upload_sequence_uploadset(df)
         return await self._upload_sequence_legacy(df, collection_id)
 
@@ -1008,7 +1012,13 @@ class ImageUploader:
         else:
             pending_records = list(records)
 
-        if not pending_records:
+        # 2. 以序列第一張 KeyName 尋找未完成的 UploadSet。
+        # 要在「全部已在庫」的提前結束之前找：照片都送完、但 complete 前中斷時，
+        # 照片已在資料庫（尚未進序列），此時仍須接續完成該 UploadSet，否則序列永遠不會出現。
+        first_keyname = records[0].keyname
+        open_us = await self.api_client.find_open_upload_set(first_keyname)
+
+        if not pending_records and not open_us:
             logger.info("UploadSet - 所有照片已在庫，全部跳過 (共 %d 張)", len(records))
             return {
                 "successful": 0,
@@ -1017,9 +1027,6 @@ class ImageUploader:
                 "total": len(records),
             }
 
-        # 2. 以序列第一張 KeyName 尋找或新建 UploadSet
-        first_keyname = records[0].keyname
-        open_us = await self.api_client.find_open_upload_set(first_keyname)
         if open_us:
             upload_set_id = open_us["id"]
             logger.info("UploadSet - 沿用既有未派送之 UploadSet: ID=%s (first_keyname=%s)", upload_set_id, first_keyname)
@@ -1154,7 +1161,11 @@ class ImageUploader:
                 "total": total_successful + total_skipped + 1,
             }
 
-        max_poll_seconds = 600
+        # 等待上限依照片數量調整：伺服器逐張處理，大序列固定 10 分鐘不夠
+        max_poll_seconds = max(
+            Settings.UPLOAD_SET_POLL_MIN_SECONDS,
+            int(len(records) * Settings.UPLOAD_SET_POLL_SECONDS_PER_PHOTO),
+        )
         poll_interval = 5
         max_polls = max_poll_seconds // poll_interval
         is_ready = False

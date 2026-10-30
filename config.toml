@@ -46,6 +46,8 @@ batch_delay = 120
 # UploadSet 模式專用設定
 default_visibility = "anyone"          # 可見度："anyone" / "logged-only" / "owner-only"
 relative_heading = 0.0                 # 車頭與相機相對角度偏移（度）
+upload_set_poll_min_seconds = 600      # 等伺服器處理完 UploadSet 的最短上限（秒）
+upload_set_poll_seconds_per_photo = 2.0  # 每張照片額外加算的等待秒數（73 張實測約 0.7 秒/張，取 2.0 留餘裕）
 
 # ============================================================
 # 連線設定

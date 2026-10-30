@@ -401,12 +401,23 @@ class GeoVisioUploadPipeline:
         # =========================================================
         # 模式 A: Upload (標準上傳與斷點續傳)
         # =========================================================
-        if Settings.USE_UPLOAD_SET_API:
-            if db_state.uploaded_pictures and len(db_state.uploaded_pictures) >= csv_total:
+        use_upload_set = Settings.USE_UPLOAD_SET_API
+        if use_upload_set:
+            # 只有「已進序列」的照片才算完成。仍在未完成 UploadSet 裡的照片
+            # （collection_id 為空）要交給 UploadSet 流程接續 complete。
+            in_sequence = [p for p in db_state.uploaded_pictures.values() if p.collection_id]
+            if in_sequence and len(in_sequence) >= csv_total:
                 logger.info("流程管理 - 序列照片皆已在庫，跳過: ID=%s", seq_id)
-                first_pic = next(iter(db_state.uploaded_pictures.values()))
-                return first_pic.collection_id or "existing"
+                return in_sequence[0].collection_id
+            if in_sequence:
+                # 舊流程留下的半成品：UploadSet 無法補進既有序列，會把同一路段拆成兩個序列
+                logger.warning(
+                    "流程管理 - 序列已有 %d/%d 張在既有序列中，UploadSet 無法接續，改走舊流程補齊: ID=%s",
+                    len(in_sequence), csv_total, seq_id,
+                )
+                use_upload_set = False
 
+        if use_upload_set:
             uploaded_result = await self.uploader.upload_sequence(batch)
             if (
                 uploaded_result
@@ -495,7 +506,10 @@ class GeoVisioUploadPipeline:
             )
 
         # 4. 執行影像上傳
-        uploaded_result = await self.uploader.upload_sequence(pending_records, collection_id)
+        # 舊流程路徑一律明確指定 False：旗標開啟時走到這裡，代表該序列是舊流程留下的半成品
+        uploaded_result = await self.uploader.upload_sequence(
+            pending_records, collection_id, use_upload_set=False
+        )
 
         if uploaded_result and uploaded_result.get("successful", 0) > 0:
             logger.info(

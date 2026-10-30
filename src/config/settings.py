@@ -241,6 +241,8 @@ class Settings:
     USE_UPLOAD_SET_API: bool             = _env_bool("USE_UPLOAD_SET_API",             "features.use_upload_set_api",             False)
     DEFAULT_VISIBILITY: str              = _env_str("DEFAULT_VISIBILITY",              "upload.default_visibility",              "anyone")
     RELATIVE_HEADING: float              = _env_float("RELATIVE_HEADING",              "upload.relative_heading",                0.0)
+    UPLOAD_SET_POLL_MIN_SECONDS: int     = _env_int("UPLOAD_SET_POLL_MIN_SECONDS",     "upload.upload_set_poll_min_seconds",     600)
+    UPLOAD_SET_POLL_SECONDS_PER_PHOTO: float = _env_float("UPLOAD_SET_POLL_SECONDS_PER_PHOTO", "upload.upload_set_poll_seconds_per_photo", 2.0)
 
     # ========================================
     # Docker 容器監控 — 調校值（config.toml，可用 .env 覆蓋）
@@ -351,6 +353,11 @@ class Settings:
         if cls.DEFAULT_VISIBILITY not in valid_visibilities:
             errors.append(f"DEFAULT_VISIBILITY 必須為 {sorted(valid_visibilities)} 之一，目前為: {cls.DEFAULT_VISIBILITY}")
 
+        if cls.UPLOAD_SET_POLL_MIN_SECONDS <= 0:
+            errors.append(f"UPLOAD_SET_POLL_MIN_SECONDS 必須大於 0，目前為: {cls.UPLOAD_SET_POLL_MIN_SECONDS}")
+        if cls.UPLOAD_SET_POLL_SECONDS_PER_PHOTO < 0:
+            errors.append(f"UPLOAD_SET_POLL_SECONDS_PER_PHOTO 不可為負數，目前為: {cls.UPLOAD_SET_POLL_SECONDS_PER_PHOTO}")
+
         if errors:
             for error in errors:
                 print(f"設定錯誤: {error}")
@@ -425,6 +432,8 @@ class Settings:
         print(f"{'啟用 UploadSet 模式':<35}: {cls.USE_UPLOAD_SET_API}")
         print(f"{'UploadSet 預設可見度':<35}: {cls.DEFAULT_VISIBILITY}")
         print(f"{'UploadSet 相對方位角':<35}: {cls.RELATIVE_HEADING}")
+        print(f"{'UploadSet 輪詢最短上限 (秒)':<35}: {cls.UPLOAD_SET_POLL_MIN_SECONDS}")
+        print(f"{'UploadSet 每張加算等待 (秒)':<35}: {cls.UPLOAD_SET_POLL_SECONDS_PER_PHOTO}")
         print("-" * 80)
         print(f"{'啟用 API 認證':<35}: {cls.ENABLE_AUTH}")
         if cls.ENABLE_AUTH:
