@@ -408,7 +408,11 @@ class GeoVisioUploadPipeline:
                 return first_pic.collection_id or "existing"
 
             uploaded_result = await self.uploader.upload_sequence(batch)
-            if uploaded_result and (uploaded_result.get("successful", 0) > 0 or uploaded_result.get("skipped", 0) > 0):
+            if (
+                uploaded_result
+                and uploaded_result.get("failed", 0) == 0
+                and (uploaded_result.get("successful", 0) > 0 or uploaded_result.get("skipped", 0) > 0)
+            ):
                 target_id = getattr(batch, "upload_set_id", None) or "uploadset_completed"
                 logger.info(
                     "流程管理 - UploadSet 序列上傳完成: ID=%s, 成功=%d, 略過=%d, upload_set_id=%s",

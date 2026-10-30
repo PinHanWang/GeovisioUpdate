@@ -70,7 +70,7 @@ async def probe() -> bool:
                 print(f"錯誤：metadata 未原樣回傳！預期 {{'tms_first_keyname': 'probe'}}，實際取得: {fetched_meta}")
                 return False
 
-            print("✅ 實測通過：metadata 原樣回傳，且列表 API 可成功找回！")
+            print("[PASS] 實測通過：metadata 原樣回傳，且列表 API 可成功找回！")
             return True
 
         finally:

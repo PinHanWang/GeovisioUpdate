@@ -794,11 +794,11 @@ class ImageUploader:
                 async with self.session.post(url, data=form_data, headers=auth_headers, timeout=timeout) as resp:
                     if resp.status in (200, 201, 202):
                         logger.debug("UploadSet 檔案上傳成功: KeyName=%s", keyname)
-                        return True
+                        return "success"
                     elif resp.status == 409:
                         error_text = await resp.text()
                         logger.info("UploadSet 檔案已存在 (409): KeyName=%s", keyname)
-                        raise ImageAlreadyExistsError(f"影像已存在: {error_text}")
+                        return "skipped"
                     elif resp.status >= 500:
                         error_text = await resp.text()
                         raise RetryableUploadError(
@@ -810,7 +810,7 @@ class ImageUploader:
                             "UploadSet 檔案客戶端錯誤 (不重試): KeyName=%s, HTTP %d, %s",
                             keyname, resp.status, error_text[:200]
                         )
-                        return False
+                        return "failed" 
 
         except ImageAlreadyExistsError:
             raise
@@ -837,21 +837,26 @@ class ImageUploader:
         semaphore: asyncio.Semaphore,
         upload_set_id: str,
         record: StandardImageRecord,
-    ) -> bool:
-        """安全上傳單張照片至 UploadSet（使用重試裝飾器）"""
+    ) -> str:
+        """
+        安全上傳單張照片至 UploadSet（使用重試裝飾器）
+        回傳: 'success' | 'skipped' | 'failed'
+        """
         async with semaphore:
             try:
                 result = await self._upload_uploadset_file_with_retry(upload_set_id, record)
-                return True if result else False
+                if result == "skipped" or isinstance(result, ImageAlreadyExistsError):
+                    return "skipped"
+                return "success" if result is True or result == "success" else "failed"
             except ImageAlreadyExistsError:
-                logger.info("UploadSet - 照片已存在，視為成功: KeyName=%s", record.keyname)
-                return True
+                logger.info("UploadSet - 照片已存在 (409)，計入略過: KeyName=%s", record.keyname)
+                return "skipped"
             except Exception as e:
                 logger.error(
                     "UploadSet - 非預期錯誤: KeyName=%s, 類型=%s, 錯誤=%s",
                     record.keyname, type(e).__name__, str(e)
                 )
-                return False
+                return "failed" 
 
     def _log_retry_attempt(self, retry_state):
         """重試前記錄日誌"""
@@ -1085,7 +1090,8 @@ class ImageUploader:
         batches = [to_upload[i:i + batch_size] for i in range(0, len(to_upload), batch_size)]
         semaphore = asyncio.Semaphore(batch_config['max_concurrent'])
 
-        total_successful = already_in_set
+        total_successful = 0
+        total_skipped = len(skipped_records) + already_in_set
         total_failed = 0
 
         for batch_num, batch_records in enumerate(batches, 1):
@@ -1104,18 +1110,49 @@ class ImageUploader:
 
             if tasks:
                 results = await asyncio.gather(*tasks, return_exceptions=True)
-                batch_successful = sum(1 for r in results if r is True)
-                total_successful += batch_successful
-                total_failed += (len(tasks) - batch_successful)
+                for r in results:
+                    if r == "success":
+                        total_successful += 1
+                    elif r == "skipped":
+                        total_skipped += 1
+                    else:
+                        total_failed += 1
                 tasks.clear()
                 self.memory_gc.collect_if_needed()
 
             if batch_num < len(batches):
                 await self._sleep_between_batches(batch_delay)
 
-        # 5. 全部處理完呼叫 complete_upload_set 並輪詢
+        # 5. 若有失敗照片，保留未派送的 UploadSet 供續傳重跑，不呼叫 complete
+        if total_failed > 0:
+            logger.warning(
+                "UploadSet - 序列有 %d 張照片上傳失敗，不呼叫 complete，保留 UploadSet %s 供後續重跑續傳",
+                total_failed,
+                upload_set_id,
+            )
+            self.memory_gc.collect_if_needed(force=True)
+            return {
+                "successful": total_successful,
+                "failed": total_failed,
+                "skipped": total_skipped,
+                "total": total_successful + total_failed + total_skipped,
+            }
+
+        # 全部成功或略過，呼叫 complete_upload_set
         logger.info("UploadSet - 呼叫 complete: ID=%s", upload_set_id)
-        await self.api_client.complete_upload_set(upload_set_id)
+        comp_res = await self.api_client.complete_upload_set(upload_set_id)
+        if not comp_res:
+            logger.error(
+                "UploadSet - 呼叫 complete_upload_set 失敗，不執行輪詢且不回報成功: ID=%s",
+                upload_set_id,
+            )
+            self.memory_gc.collect_if_needed(force=True)
+            return {
+                "successful": total_successful,
+                "failed": 1,
+                "skipped": total_skipped,
+                "total": total_successful + total_skipped + 1,
+            }
 
         max_poll_seconds = 600
         poll_interval = 5
@@ -1132,14 +1169,21 @@ class ImageUploader:
 
         if not is_ready:
             logger.warning("UploadSet - 輪詢派送就緒逾時 (%d 秒): ID=%s", max_poll_seconds, upload_set_id)
+            self.memory_gc.collect_if_needed(force=True)
+            return {
+                "successful": total_successful,
+                "failed": 1,
+                "skipped": total_skipped,
+                "total": total_successful + total_skipped + 1,
+            }
 
         self.memory_gc.collect_if_needed(force=True)
 
         return {
             "successful": total_successful,
-            "failed": total_failed,
-            "skipped": len(skipped_records),
-            "total": total_successful + total_failed + len(skipped_records),
+            "failed": 0,
+            "skipped": total_skipped,
+            "total": total_successful + total_skipped,
         }
 
     async def _upload_sequence_legacy(
