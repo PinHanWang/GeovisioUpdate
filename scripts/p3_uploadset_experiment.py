@@ -142,6 +142,79 @@ async def run(count: int) -> None:
     print("請求次數:", counter.calls, "合計", sum(counter.calls.values()))
 
 
+async def _post_file(s, base, us_id, k, gps) -> tuple[int, str]:
+    """上傳單張照片到 UploadSet，回傳 (狀態碼, 回應文字)。"""
+    path = Path(Settings.IMAGE_BASE_PATH) / f"{k}.jpg"
+    lon, lat = gps[k]
+    with open(path, "rb") as fh:
+        fd = aiohttp.FormData()
+        fd.add_field("isBlurred", "true")
+        fd.add_field("override_capture_time", parse_keyname_time(k).isoformat())
+        fd.add_field("override_latitude", str(lat))
+        fd.add_field("override_longitude", str(lon))
+        fd.add_field("file", fh, filename=path.name, content_type="image/jpeg")
+        async with s.post(f"{base}/api/upload_sets/{us_id}/files", data=fd) as r:
+            return r.status, (await r.text())[:300]
+
+
+async def b_partial(count: int, send: int) -> None:
+    """實驗 B 步驟 1：建立 UploadSet，只傳前 send 張，不 complete，模擬中斷。"""
+    if STATE_FILE.exists():
+        sys.exit(f"{STATE_FILE} 已存在，請先 cleanup 並刪除狀態檔")
+    base = Settings.TMS_GEOVISIO_URL.rstrip("/")
+    if not base.endswith(":3000"):
+        sys.exit(f"目標不是預期的正式 api-gunicorn(:3000)：{base}")
+    keynames = [l.strip() for l in TODO_CSV.read_text(encoding="utf-8-sig").splitlines()[1 : count + 1]]
+    gps = _load_gps(keynames)
+    async with aiohttp.ClientSession(headers=_headers()) as s:
+        body = {
+            "title": f"{TITLE_PREFIX}_B {time.strftime('%Y%m%d-%H%M%S')}",
+            "estimated_nb_files": len(keynames),
+            "no_split": True, "no_deduplication": True,
+            "relative_heading": 0, "visibility": "owner-only",
+        }
+        async with s.post(f"{base}/api/upload_sets", json=body) as r:
+            us = await r.json()
+            print("建立 UploadSet:", r.status)
+        us_id = us["id"]
+        STATE_FILE.write_text(json.dumps({"upload_set_id": us_id, "keynames": keynames}), encoding="utf-8")
+        for k in keynames[:send]:
+            print("傳", k[:20], *(await _post_file(s, base, us_id, k, gps))[:1])
+        async with s.get(f"{base}/api/upload_sets/{us_id}/files") as r:
+            files = (await r.json()).get("files", [])
+        print(f"中斷點：已傳 {send} 張，伺服器記錄 {len(files)} 張")
+
+
+async def b_resume() -> None:
+    """實驗 B 步驟 2：以伺服器端清單接續補傳、重傳測試、重複 complete。"""
+    st = json.loads(STATE_FILE.read_text(encoding="utf-8"))
+    us_id, keynames = st["upload_set_id"], st["keynames"]
+    base = Settings.TMS_GEOVISIO_URL.rstrip("/")
+    gps = _load_gps(keynames)
+    async with aiohttp.ClientSession(headers=_headers()) as s:
+        async with s.get(f"{base}/api/upload_sets/{us_id}/files") as r:
+            got = {f["file_name"] for f in (await r.json()).get("files", [])}
+        missing = [k for k in keynames if f"{k}.jpg" not in got]
+        print(f"伺服器已有 {len(got)} 張，需補傳 {len(missing)} 張")
+        for k in missing:
+            print("補傳", k[:20], (await _post_file(s, base, us_id, k, gps))[0])
+        # 重傳一張已收的檔案，記錄行為
+        print("重傳已收檔案:", await _post_file(s, base, us_id, keynames[0], gps))
+        # complete 兩次，記錄行為
+        for i in (1, 2):
+            async with s.post(f"{base}/api/upload_sets/{us_id}/complete") as r:
+                print(f"complete 第{i}次:", r.status, (await r.text())[:120])
+        for _ in range(24):
+            async with s.get(f"{base}/api/upload_sets/{us_id}") as r:
+                info = await r.json()
+            if info.get("completed") and info.get("dispatched") and info.get("ready"):
+                break
+            await asyncio.sleep(5)
+        print("最終: nb_items", info.get("nb_items"), "items_status", info.get("items_status"),
+              "序列數", len(info.get("associated_collections", [])),
+              "序列ID", [c["id"] for c in info.get("associated_collections", [])])
+
+
 async def status() -> None:
     st = json.loads(STATE_FILE.read_text(encoding="utf-8"))
     base = Settings.TMS_GEOVISIO_URL.rstrip("/")
@@ -168,9 +241,17 @@ if __name__ == "__main__":
     p.add_argument("--count", type=int, default=20)
     sub.add_parser("status")
     sub.add_parser("cleanup")
+    bp = sub.add_parser("b-partial")
+    bp.add_argument("--count", type=int, default=9)
+    bp.add_argument("--send", type=int, default=5)
+    sub.add_parser("b-resume")
     a = ap.parse_args()
     if a.cmd == "run":
         asyncio.run(run(min(a.count, 20)))
+    elif a.cmd == "b-partial":
+        asyncio.run(b_partial(min(a.count, 20), a.send))
+    elif a.cmd == "b-resume":
+        asyncio.run(b_resume())
     elif a.cmd == "status":
         asyncio.run(status())
     else:
