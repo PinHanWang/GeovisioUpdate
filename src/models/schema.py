@@ -219,9 +219,9 @@ class StandardAnnotation:
 
         if _is_valid_number(self.confidence):
             conf_key = (
-                f"confidence[{clean_key}={clean_label}]"
+                f"detection_confidence[{clean_key}={clean_label}]"
                 if clean_label
-                else "confidence"
+                else "detection_confidence"
             )
             tags.append(SemanticTag(key=conf_key, value=f"{float(self.confidence):.4f}".rstrip("0").rstrip(".")))
 
@@ -364,6 +364,40 @@ class StandardImageRecord:
                 payloads.append(p)
         return payloads
 
+    def to_upload_set_file_payload(
+        self,
+        img_width: int = 1920,
+        img_height: int = 1080,
+        include_keyname: Optional[bool] = None,
+        include_ai_percentage: Optional[bool] = None,
+        enable_annotations: Optional[bool] = None,
+    ) -> Dict[str, str]:
+        """
+        產生 UploadSet /files 端點所需的表單欄位載荷。
+
+        回傳字典：
+        - "semantics": JSON 字串，包含照片層級 semantics（重用 build_picture_semantics）
+        - "annotations": JSON 字串（選填，若啟用 annotations 且存在辨識外框時附加）
+        """
+        import json
+        from src.config.settings import Settings
+
+        k_flag = include_keyname if include_keyname is not None else Settings.ENABLE_KEYNAME_SEMANTIC
+        ai_flag = include_ai_percentage if include_ai_percentage is not None else Settings.ENABLE_AI_PERCENTAGE_SEMANTIC
+        ann_flag = enable_annotations if enable_annotations is not None else Settings.ENABLE_ANNOTATIONS_UPLOAD
+
+        pic_semantics = self.build_picture_semantics(include_keyname=k_flag, include_ai_percentage=ai_flag)
+        payload: Dict[str, str] = {
+            "semantics": json.dumps(pic_semantics, ensure_ascii=False)
+        }
+
+        if ann_flag:
+            ann_payloads = self.build_annotation_payloads(img_width=img_width, img_height=img_height)
+            if ann_payloads:
+                payload["annotations"] = json.dumps(ann_payloads, ensure_ascii=False)
+
+        return payload
+
     @classmethod
     def from_row(cls, row: Union[pd.Series, Dict[str, Any]], seq: int) -> "StandardImageRecord":
         """
@@ -390,6 +424,7 @@ class SequenceBatch:
     vehicle_type: str = ""
     records: List[StandardImageRecord] = field(default_factory=list)
     extra_semantics: List[SemanticTag] = field(default_factory=list)
+    upload_set_id: Optional[str] = None
 
     def build_collection_semantics(self) -> List[Dict[str, str]]:
         """

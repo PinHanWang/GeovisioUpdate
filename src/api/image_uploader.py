@@ -292,6 +292,19 @@ class ImageUploader:
             retry_error_callback=self._log_retry_exhausted,
             reraise=False
         )(self._upload_single_image_impl)
+
+        self._upload_uploadset_file_with_retry = retry(
+            stop=stop_after_attempt(self.retry_attempts),
+            wait=wait_exponential(
+                multiplier=1,
+                min=self.retry_min_wait,
+                max=self.retry_max_wait
+            ),
+            retry=retry_if_exception_type(RETRYABLE_EXCEPTIONS),
+            before_sleep=self._log_retry_attempt,
+            retry_error_callback=self._log_retry_exhausted,
+            reraise=False
+        )(self._upload_single_uploadset_file_impl)
         
         logger.info("影像上傳 - 初始化完成 (連線複用與流式傳輸模式)")
         logger.info(
@@ -727,6 +740,123 @@ class ImageUploader:
                     record.keyname, type(e).__name__, str(e)
                 )
                 return False
+    async def _upload_single_uploadset_file_impl(
+        self,
+        upload_set_id: str,
+        record: StandardImageRecord,
+    ) -> bool:
+        """上傳單張照片至 UploadSet (POST /api/upload_sets/{id}/files)"""
+        if self.dry_run:
+            logger.info(
+                "[DRY-RUN] 略過 UploadSet 單張照片上傳: KeyName=%s, UploadSet=%s",
+                record.keyname,
+                upload_set_id,
+            )
+            return True
+
+        keyname = record.keyname
+        image_path = os.path.join(self.image_base_path, f"{keyname}.jpg")
+        if not os.path.exists(image_path):
+            raise FileNotFoundError(f"影像檔案不存在: {image_path}")
+
+        try:
+            auth_headers = {}
+            if self.api_client.auth_config:
+                token = await self.api_client.get_token()
+                if token:
+                    auth_headers["Authorization"] = f"Bearer {token}"
+
+            with open(image_path, "rb") as img_file:
+                form_data = aiohttp.FormData()
+                form_data.add_field("isBlurred", "true" if record.is_blurred else "false")
+                if record.formatted_gps_time:
+                    form_data.add_field("override_capture_time", record.formatted_gps_time)
+                form_data.add_field("override_latitude", str(record.gps_y))
+                form_data.add_field("override_longitude", str(record.gps_x))
+
+                extra_payload = record.to_upload_set_file_payload()
+                if "semantics" in extra_payload:
+                    form_data.add_field("semantics", extra_payload["semantics"], content_type="application/json")
+                if "annotations" in extra_payload:
+                    form_data.add_field("annotations", extra_payload["annotations"], content_type="application/json")
+
+                # 不送 heading
+                form_data.add_field(
+                    "file",
+                    img_file,
+                    filename=os.path.basename(image_path),
+                    content_type="image/jpeg",
+                )
+
+                url = f"{self.api_client.base_url}/api/upload_sets/{upload_set_id}/files"
+                timeout = ClientTimeout(total=self.upload_timeout)
+
+                async with self.session.post(url, data=form_data, headers=auth_headers, timeout=timeout) as resp:
+                    if resp.status in (200, 201, 202):
+                        logger.debug("UploadSet 檔案上傳成功: KeyName=%s", keyname)
+                        return "success"
+                    elif resp.status == 409:
+                        error_text = await resp.text()
+                        logger.info("UploadSet 檔案已存在 (409): KeyName=%s", keyname)
+                        return "skipped"
+                    elif resp.status >= 500:
+                        error_text = await resp.text()
+                        raise RetryableUploadError(
+                            f"伺服器錯誤 (HTTP {resp.status}): {error_text[:200]}"
+                        )
+                    else:
+                        error_text = await resp.text()
+                        logger.error(
+                            "UploadSet 檔案客戶端錯誤 (不重試): KeyName=%s, HTTP %d, %s",
+                            keyname, resp.status, error_text[:200]
+                        )
+                        return "failed" 
+
+        except ImageAlreadyExistsError:
+            raise
+        except (ServerDisconnectedError, ClientConnectorError,
+                ServerTimeoutError, asyncio.TimeoutError,
+                ConnectionResetError, ClientOSError, OSError) as e:
+            logger.warning(
+                "UploadSet 檔案網路錯誤 (將重試): KeyName=%s, 類型=%s, 錯誤=%s",
+                keyname, type(e).__name__, str(e)
+            )
+            raise RetryableUploadError(f"網路錯誤: {type(e).__name__} - {str(e)}")
+        except FileNotFoundError:
+            raise
+        except Exception as e:
+            logger.error(
+                "UploadSet 檔案非預期例外 (不重試): KeyName=%s, 類型=%s, 錯誤=%s",
+                keyname, type(e).__name__, str(e),
+                exc_info=True
+            )
+            raise
+
+    async def safe_upload_uploadset_file(
+        self,
+        semaphore: asyncio.Semaphore,
+        upload_set_id: str,
+        record: StandardImageRecord,
+    ) -> str:
+        """
+        安全上傳單張照片至 UploadSet（使用重試裝飾器）
+        回傳: 'success' | 'skipped' | 'failed'
+        """
+        async with semaphore:
+            try:
+                result = await self._upload_uploadset_file_with_retry(upload_set_id, record)
+                if result == "skipped" or isinstance(result, ImageAlreadyExistsError):
+                    return "skipped"
+                return "success" if result is True or result == "success" else "failed"
+            except ImageAlreadyExistsError:
+                logger.info("UploadSet - 照片已存在 (409)，計入略過: KeyName=%s", record.keyname)
+                return "skipped"
+            except Exception as e:
+                logger.error(
+                    "UploadSet - 非預期錯誤: KeyName=%s, 類型=%s, 錯誤=%s",
+                    record.keyname, type(e).__name__, str(e)
+                )
+                return "failed" 
 
     def _log_retry_attempt(self, retry_state):
         """重試前記錄日誌"""
@@ -817,6 +947,257 @@ class ImageUploader:
         return []
     
     async def upload_sequence(
+        self,
+        df: Union[pd.DataFrame, SequenceBatch, List[StandardImageRecord]],
+        collection_id: Optional[str] = None,
+        use_upload_set: Optional[bool] = None,
+    ) -> Dict[str, int]:
+        """
+        上傳完整序列。
+        若 use_upload_set 為 True（未指定時取 Settings.USE_UPLOAD_SET_API），
+        則導向 UploadSet 一階段上傳模式；否則走 legacy Collection + Items 流程。
+        呼叫端可明確傳 False，讓特定序列（例如舊流程留下的半成品）退回 legacy 接續。
+        """
+        if use_upload_set is None:
+            use_upload_set = Settings.USE_UPLOAD_SET_API
+        if use_upload_set:
+            return await self._upload_sequence_uploadset(df)
+        return await self._upload_sequence_legacy(df, collection_id)
+
+    async def _upload_sequence_uploadset(
+        self,
+        df: Union[pd.DataFrame, SequenceBatch, List[StandardImageRecord]],
+    ) -> Dict[str, int]:
+        """
+        UploadSet 一階段上傳模式核心演算法：
+        1. 去重照舊（DuplicateChecker：KeyName + MD5），已存在者跳過。
+        2. 以序列第一張的 KeyName 呼叫 find_open_upload_set。
+           - 找到 → 沿用該 UploadSet（續傳）。
+           - 沒找到 → create_upload_set。
+        3. list_upload_set_files 取得伺服器已收清單，只上傳不在清單內的照片。
+        4. 逐張 POST /files（不送 heading）。409 視為已存在不算失敗。
+        5. complete_upload_set 並輪詢至 completed 且 dispatched 且 ready（上限 10 分鐘）。
+        6. 沿用既有並發控制、ResourceMonitor 節流、批次策略與 GC。
+        """
+        records = self._normalize_to_records(df)
+        if not records:
+            return {"successful": 0, "failed": 0, "skipped": 0, "total": 0}
+
+        # 1. 去重照舊
+        pending_records: List[StandardImageRecord] = []
+        skipped_records: List[StandardImageRecord] = []
+
+        if self.enable_deduplication and self.dedup_checker:
+            all_keynames = [r.keyname for r in records if r.keyname]
+            await self.dedup_checker.preload_keynames(all_keynames)
+            for rec in records:
+                try:
+                    should_skip, reason = await self.dedup_checker.should_skip_upload(
+                        keyname=rec.keyname,
+                        img_url=rec.img_url,
+                        check_md5=self.enable_md5_check,
+                        session=self.session,
+                    )
+                    if should_skip:
+                        logger.info("UploadSet 去重 - 跳過已存在照片: KeyName=%s, 原因=%s", rec.keyname, reason)
+                        skipped_records.append(rec)
+                    else:
+                        pending_records.append(rec)
+                except Exception as e:
+                    logger.warning("UploadSet 去重 - 檢查失敗: KeyName=%s, 錯誤=%s", rec.keyname, e)
+                    if self.dedup_failure_behavior == "skip":
+                        skipped_records.append(rec)
+                    else:
+                        pending_records.append(rec)
+        else:
+            pending_records = list(records)
+
+        # 2. 以序列第一張 KeyName 尋找未完成的 UploadSet。
+        # 要在「全部已在庫」的提前結束之前找：照片都送完、但 complete 前中斷時，
+        # 照片已在資料庫（尚未進序列），此時仍須接續完成該 UploadSet，否則序列永遠不會出現。
+        first_keyname = records[0].keyname
+        open_us = await self.api_client.find_open_upload_set(first_keyname)
+
+        if not pending_records and not open_us:
+            logger.info("UploadSet - 所有照片已在庫，全部跳過 (共 %d 張)", len(records))
+            return {
+                "successful": 0,
+                "failed": 0,
+                "skipped": len(skipped_records),
+                "total": len(records),
+            }
+
+        if open_us:
+            upload_set_id = open_us["id"]
+            logger.info("UploadSet - 沿用既有未派送之 UploadSet: ID=%s (first_keyname=%s)", upload_set_id, first_keyname)
+        else:
+            title = getattr(df, "title", None) or f"Sequence {records[0].formatted_gps_time or first_keyname}"
+            semantics = getattr(df, "build_collection_semantics", lambda: [])()
+            metadata = {"tms_first_keyname": first_keyname}
+            estimated_nb_files = len(pending_records)
+            created = await self.api_client.create_upload_set(
+                title=title,
+                metadata=metadata,
+                semantics=semantics,
+                estimated_nb_files=estimated_nb_files,
+                visibility=Settings.DEFAULT_VISIBILITY,
+                relative_heading=Settings.RELATIVE_HEADING,
+            )
+            if not created or not created.get("id"):
+                logger.error("UploadSet - 建立失敗: first_keyname=%s", first_keyname)
+                return {
+                    "successful": 0,
+                    "failed": len(pending_records),
+                    "skipped": len(skipped_records),
+                    "total": len(records),
+                }
+            upload_set_id = created["id"]
+            logger.info("UploadSet - 新建成功: ID=%s (first_keyname=%s, title=%s)", upload_set_id, first_keyname, title)
+
+        if isinstance(df, SequenceBatch):
+            df.upload_set_id = upload_set_id
+
+        # 3. 取得已收清單
+        files_resp = await self.api_client.list_upload_set_files(upload_set_id)
+        server_files = set()
+        if files_resp and isinstance(files_resp, dict):
+            for item in files_resp.get("files", []):
+                fn = item.get("file_name") or item.get("filename") or ""
+                if fn:
+                    server_files.add(fn)
+                    if fn.endswith(".jpg"):
+                        server_files.add(fn[:-4])
+
+        to_upload: List[StandardImageRecord] = []
+        already_in_set = 0
+        for rec in pending_records:
+            if rec.keyname in server_files or f"{rec.keyname}.jpg" in server_files:
+                already_in_set += 1
+            else:
+                to_upload.append(rec)
+
+        logger.info(
+            "UploadSet - 檔案狀態: 待傳=%d, 已收=%d, 去重略過=%d, 總計=%d",
+            len(to_upload), already_in_set, len(skipped_records), len(records),
+        )
+
+        # 4. 分批上傳
+        sequence_size = len(to_upload)
+        if self.seq_handler:
+            batch_config = self.seq_handler.get_batch_config(sequence_size)
+        else:
+            batch_config = {'batch_size': 30, 'batch_delay': 15, 'max_concurrent': 2}
+
+        if self.enable_resource_monitor and self.resource_monitor:
+            batch_size = await self.resource_monitor.get_dynamic_batch_size(batch_config['batch_size'], sequence_size)
+            batch_delay = await self.resource_monitor.get_dynamic_batch_delay(batch_config['batch_delay'])
+        else:
+            batch_size, batch_delay = batch_config['batch_size'], batch_config['batch_delay']
+
+        batches = [to_upload[i:i + batch_size] for i in range(0, len(to_upload), batch_size)]
+        semaphore = asyncio.Semaphore(batch_config['max_concurrent'])
+
+        total_successful = 0
+        total_skipped = len(skipped_records) + already_in_set
+        total_failed = 0
+
+        for batch_num, batch_records in enumerate(batches, 1):
+            logger.info("UploadSet - 處理批次 %d/%d (筆數: %d)", batch_num, len(batches), len(batch_records))
+
+            if self.enable_resource_monitor and self.resource_monitor:
+                is_safe, _ = await self.resource_monitor.check_resources()
+                if not is_safe:
+                    logger.warning("UploadSet - 系統資源緊張，等待恢復...")
+                    await self.resource_monitor.wait_for_resources(max_wait=300)
+
+            tasks = [
+                self.safe_upload_uploadset_file(semaphore, upload_set_id, rec)
+                for rec in batch_records
+            ]
+
+            if tasks:
+                results = await asyncio.gather(*tasks, return_exceptions=True)
+                for r in results:
+                    if r == "success":
+                        total_successful += 1
+                    elif r == "skipped":
+                        total_skipped += 1
+                    else:
+                        total_failed += 1
+                tasks.clear()
+                self.memory_gc.collect_if_needed()
+
+            if batch_num < len(batches):
+                await self._sleep_between_batches(batch_delay)
+
+        # 5. 若有失敗照片，保留未派送的 UploadSet 供續傳重跑，不呼叫 complete
+        if total_failed > 0:
+            logger.warning(
+                "UploadSet - 序列有 %d 張照片上傳失敗，不呼叫 complete，保留 UploadSet %s 供後續重跑續傳",
+                total_failed,
+                upload_set_id,
+            )
+            self.memory_gc.collect_if_needed(force=True)
+            return {
+                "successful": total_successful,
+                "failed": total_failed,
+                "skipped": total_skipped,
+                "total": total_successful + total_failed + total_skipped,
+            }
+
+        # 全部成功或略過，呼叫 complete_upload_set
+        logger.info("UploadSet - 呼叫 complete: ID=%s", upload_set_id)
+        comp_res = await self.api_client.complete_upload_set(upload_set_id)
+        if not comp_res:
+            logger.error(
+                "UploadSet - 呼叫 complete_upload_set 失敗，不執行輪詢且不回報成功: ID=%s",
+                upload_set_id,
+            )
+            self.memory_gc.collect_if_needed(force=True)
+            return {
+                "successful": total_successful,
+                "failed": 1,
+                "skipped": total_skipped,
+                "total": total_successful + total_skipped + 1,
+            }
+
+        # 等待上限依照片數量調整：伺服器逐張處理，大序列固定 10 分鐘不夠
+        max_poll_seconds = max(
+            Settings.UPLOAD_SET_POLL_MIN_SECONDS,
+            int(len(records) * Settings.UPLOAD_SET_POLL_SECONDS_PER_PHOTO),
+        )
+        poll_interval = 5
+        max_polls = max_poll_seconds // poll_interval
+        is_ready = False
+
+        for _ in range(max_polls):
+            info = await self.api_client.get_upload_set(upload_set_id, quiet=True)
+            if info and info.get("completed") and info.get("dispatched") and info.get("ready"):
+                is_ready = True
+                logger.info("UploadSet - 派送就緒 (completed+dispatched+ready): ID=%s", upload_set_id)
+                break
+            await asyncio.sleep(poll_interval)
+
+        if not is_ready:
+            logger.warning("UploadSet - 輪詢派送就緒逾時 (%d 秒): ID=%s", max_poll_seconds, upload_set_id)
+            self.memory_gc.collect_if_needed(force=True)
+            return {
+                "successful": total_successful,
+                "failed": 1,
+                "skipped": total_skipped,
+                "total": total_successful + total_skipped + 1,
+            }
+
+        self.memory_gc.collect_if_needed(force=True)
+
+        return {
+            "successful": total_successful,
+            "failed": 0,
+            "skipped": total_skipped,
+            "total": total_successful + total_skipped,
+        }
+
+    async def _upload_sequence_legacy(
         self,
         df: Union[pd.DataFrame, SequenceBatch, List[StandardImageRecord]],
         collection_id: str,

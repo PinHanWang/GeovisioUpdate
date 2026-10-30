@@ -30,7 +30,7 @@
 | P1b 第一階段 | ✅ 完成：遷移 89 秒、回滾 24 秒、前端基本檢查通過 | — |
 | P1b 第二階段 | 📄 **交接文件已備（2026-10-27）**：新資料已到位，Claude 已在 2.9.0 完成基準上傳（3,115 張、168 個序列）。待 Gemini／Peter 在主機執行：快照 → 還原 → 升級 2.16.0 → 驗證 → **交給 Claude 做同一份 CSV 的對照** → 回滾。文件：`2026-10-27-geovisio-2-16-p1b-phase2-upgrade-rehearsal.md` | **Peter**：回覆 Gate A（可以覆蓋測試庫）|
 | P2 正式機升級＋上傳 | 📄 **交接文件已備（2026-10-27）**：P1b 演練無阻擋性問題；Peter 決定升級 2.16.0 並從開發電腦上傳新資料到正式環境。文件：`2026-10-27-geovisio-2-16-p2-prod-upgrade-and-upload.md`（引用 2026-10-22 的 P2 作為升級程序） | **Peter**：Gate 0（維護視窗等）；Gate B0（`PROJECT_NAME`、資料範圍、車種）|
-| P3 上傳邏輯翻新 | ⏳ 未開始，**B2 已合併，前置條件滿足** | P1b 第二階段（需要 2.16.0 測試環境）|
+| P3 上傳邏輯翻新 | 📄 **限縮版交接文件已備（2026-10-30）**：小實驗 A／B／C／D 全部完成（見 `docs/P3_UPLOADSET_EXPERIMENT_REPORT.md`）：請求數降約 75%、時間僅縮短 14%～38%、續傳可行、刪除序列會清磁碟檔。文件：`2026-10-30-geovisio-p3-uploadset-implementation.md`（取代 `2026-10-22-...-p3-...md`，後者已標註作廢）。範圍限縮：不做姿態角、回填直達路由、`/api/jobs/stats`、DuplicateChecker 擴充 | **Gemini**：依文件實作（分支 `feature/p3-uploadset`）；Task 6 需 **Peter** 明確同意 |
 | B2 拆分 | ✅ 完成並**已合併進 `upgrade/geovisio-2.15`**（含啟動失敗的修正 `a7dbeeb`）| — |
 | B1 回填 Part 1 | ✅ 完成（dry-run、照片上傳防護、限制僅回填模式），**已同步主線**，32 個測試通過 | — |
 | B1 回填 Part 2 | ⏸ 未開始 | **你**：準備兩組已上傳過的 CSV（小：≤30 張含一張多辨識框；中型：500~1,000 張）並說明 CAR 或 MOTORCYCLE，再說「可以開始 Part 2」|
