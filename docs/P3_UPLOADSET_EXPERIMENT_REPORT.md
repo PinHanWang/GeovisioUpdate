@@ -30,6 +30,24 @@ UploadSet 在 2.16.0 正式機上可用，序列切分與標題可由我們控�
 6. **刪除 UploadSet 會連序列與照片一併移除。** 序列是軟刪除（`status = deleted`），所以 `sequences` 總數只增不減。磁碟圖檔是否清除，未檢查。
 7. **請求數。** 9 張共 1 次建立、9 次上傳、1 次完成，加輪詢，約每張 1 次請求。legacy 的請求數沒有實測，「降 75%」仍是估算。
 
+## 三之一、實驗 B：中斷續傳（2026-10-30）
+
+做法：刪除前一輪還原的序列，建立 UploadSet 只傳前 5 張、不呼叫 `complete`，模擬中斷；再以伺服器端清單接續補傳。
+
+| 項目 | 結果 |
+|---|---|
+| 中斷點 | 傳 5 張，`GET /api/upload_sets/{id}/files` 列出 5 張 |
+| 接續補傳 | 由清單算出缺的 4 張，補傳後 9 張全部 `prepared` |
+| 同一 UploadSet 重傳已收檔案 | 409 `The item has already been added to this upload set`，附既有照片 ID |
+| 重複呼叫 `complete` | 兩次皆 200，沒有重複建立序列 |
+| 資料庫確認 | 序列 1 個、9 張、9 個不重複檔名 |
+
+對 P3 設計的意義：
+
+1. 續傳進度以伺服器的 `files` 清單為準，不需要自己推算。
+2. 跨 UploadSet 重傳會 409（見第一輪），所以重跑必須接續同一個 UploadSet，**不能重新建立**。
+3. 實作時要把 UploadSet ID 持久化，才能在程式崩潰後找回；本實驗未測這一段。
+
 ## 四、資料庫對帳
 
 | 時點 | `pictures` | `sequences` | `upload_sets` |
@@ -44,14 +62,14 @@ UploadSet 在 2.16.0 正式機上可用，序列切分與標題可由我們控�
 
 ## 五、尚未驗證
 
-1. 中斷續傳與 UploadSet 內重複照片的行為。
-2. UploadSet 內帶 `annotations`（辨識框）。
-3. 刪除後磁碟圖檔與衍生檔是否清除。
-4. 加速效果（需要同一批資料的 legacy 對照量測）。
+1. UploadSet 內帶 `annotations`（辨識框）。
+2. 刪除後磁碟圖檔與衍生檔是否清除。
+3. 加速效果（需要同一批資料的 legacy 對照量測）。通過門檻已定為「請求數降 50% 以上」。
+4. 程式崩潰後如何找回 UploadSet ID（實驗 B 只測了同一程序內的接續）。
 
 ## 六、後續建議
 
-1. 先補驗證第五節的 1、2 兩項，再決定是否全面改寫上傳流程。
+1. 依序補驗證第五節的 3（實驗 A）與 1（實驗 C），再決定是否全面改寫上傳流程。
 2. 切換前先處理照片 `visibility` 的落差。
 3. 實作時沿用 `docs/gemini-handoff/2026-10-22-geovisio-2-15-p3-upload-set-adaptation.md`，`USE_UPLOAD_SET_API` 預設維持 `false`。
 
