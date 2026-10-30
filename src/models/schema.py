@@ -219,9 +219,9 @@ class StandardAnnotation:
 
         if _is_valid_number(self.confidence):
             conf_key = (
-                f"confidence[{clean_key}={clean_label}]"
+                f"detection_confidence[{clean_key}={clean_label}]"
                 if clean_label
-                else "confidence"
+                else "detection_confidence"
             )
             tags.append(SemanticTag(key=conf_key, value=f"{float(self.confidence):.4f}".rstrip("0").rstrip(".")))
 

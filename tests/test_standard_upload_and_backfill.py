@@ -72,7 +72,7 @@ class TestStandardSchemaAndPreprocessor(unittest.TestCase):
         self.assertEqual(payload["shape"], [768, 324, 1152, 756])
         sem_dict = {item["key"]: item["value"] for item in payload["semantics"]}
         self.assertEqual(sem_dict["detection_label"], "標線人行道")
-        self.assertEqual(sem_dict["confidence[detection_label=標線人行道]"], "0.92")
+        self.assertEqual(sem_dict["detection_confidence[detection_label=標線人行道]"], "0.92")
         self.assertEqual(sem_dict["detection_model[detection_label=標線人行道]"], "YOLOv11/1.0")
 
         # 驗證語意分割 Polygon 透傳
@@ -495,7 +495,7 @@ class TestUploadAndBackfillModes(unittest.IsolatedAsyncioTestCase):
                         shape=[10, 10, 50, 50],
                         semantics=(
                             ("detection_label", "既有標線"),
-                            ("confidence[detection_label=既有標線]", "0.95"),
+                            ("detection_confidence[detection_label=既有標線]", "0.95"),
                         ),
                     ),
                 ),
@@ -604,7 +604,7 @@ class TestUploadAndBackfillModes(unittest.IsolatedAsyncioTestCase):
                         shape=[10, 10, 50, 50],
                         semantics=(
                             ("detection_label", "標線"),
-                            ("confidence[detection_label=標線]", "0.9"),
+                            ("detection_confidence[detection_label=標線]", "0.9"),
                         ),
                     ),
                 ),
