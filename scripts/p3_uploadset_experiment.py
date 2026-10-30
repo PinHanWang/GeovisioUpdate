@@ -22,6 +22,7 @@ from pathlib import Path
 import aiohttp
 
 from src.config.settings import Settings
+from scripts.p3_tools import _keynames
 from src.optimization.duplicate_checker import parse_keyname_time
 
 TITLE_PREFIX = "__test_p3_uploadset"
@@ -61,18 +62,55 @@ def _load_gps(keynames: list[str]) -> dict[str, tuple[float, float]]:
     return out
 
 
-async def run(count: int) -> None:
+def _load_speeds(keynames: list[str]) -> dict[str, str]:
+    """從 CSV 讀每張照片的 speed，供 --full-semantics 使用。"""
+    import csv
+
+    want = set(keynames)
+    out: dict[str, str] = {}
+    with open(CSV_FILE, encoding="utf-8-sig", newline="") as f:
+        for row in csv.DictReader(f):
+            k = row.get("KeyName")
+            if k in want and k not in out:
+                out[k] = str(row.get("speed", "")).strip()
+    return out
+
+
+def _backup_semantics(path: str) -> tuple[list[dict], dict[str, list[dict]]]:
+    """從 p3_tools backup 的檔案取出原本的序列 semantics 與各照片 semantics。"""
+    bk = json.loads(Path(path).read_text(encoding="utf-8"))
+    seq = [{"key": x["key"], "value": x["value"]} for x in bk["related"]["sequences_semantics.sequence_id"]]
+    fn_by_id = {p["id"]: p["metadata"]["originalFileName"][:-4] for p in bk["pictures"]}
+    per: dict[str, list[dict]] = {}
+    for x in bk["related"]["pictures_semantics.picture_id"]:
+        per.setdefault(fn_by_id[x["picture_id"]], []).append({"key": x["key"], "value": x["value"]})
+    return seq, per
+
+
+def _seq_semantics(keynames: list[str]) -> list[dict]:
+    """序列層級 semantics，欄位與值比照 legacy 寫入的五項。"""
+    d = parse_keyname_time(keynames[0]).date().isoformat()
+    return [
+        {"key": "capture_date", "value": d},
+        {"key": "project", "value": Settings.PROJECT_NAME},
+        {"key": "sequence_id", "value": "0"},
+        {"key": "subproject", "value": CSV_FILE.stem},
+        {"key": "transport", "value": Settings.VEHICLE_TYPE.lower()},
+    ]
+
+
+async def run(count: int, full: bool = False, backup: str | None = None) -> None:
     if STATE_FILE.exists():
         sys.exit(f"{STATE_FILE} 已存在，請先 cleanup 或確認後手動刪除")
     base = Settings.TMS_GEOVISIO_URL.rstrip("/")
     if not base.endswith(":3000"):
         sys.exit(f"目標不是預期的正式 api-gunicorn(:3000)：{base}")
 
-    keynames = [
-        l.strip()
-        for l in TODO_CSV.read_text(encoding="utf-8-sig").splitlines()[1 : count + 1]
-    ]
+    keynames = _keynames()[:count]
     gps = _load_gps(keynames)
+    speeds = _load_speeds(keynames)
+    bk_seq, bk_file = _backup_semantics(backup) if backup else (None, {})
+    full = full or bool(backup)
     counter = Counter()
     timeout = aiohttp.ClientTimeout(total=Settings.UPLOAD_TIMEOUT if hasattr(Settings, "UPLOAD_TIMEOUT") else 120)
 
@@ -85,7 +123,7 @@ async def run(count: int) -> None:
             "no_deduplication": True,
             "relative_heading": 0,
             "visibility": "owner-only",
-            "semantics": [{"key": "tms:p3_experiment", "value": "true"}],
+            "semantics": (bk_seq if bk_seq is not None else _seq_semantics(keynames)) if full else [{"key": "tms:p3_experiment", "value": "true"}],
         }
         counter.hit("POST upload_sets")
         async with s.post(f"{base}/api/upload_sets", json=body) as r:
@@ -113,7 +151,8 @@ async def run(count: int) -> None:
                 fd.add_field("override_capture_time", t.isoformat())
                 fd.add_field("override_latitude", str(lat))
                 fd.add_field("override_longitude", str(lon))
-                fd.add_field("semantics", json.dumps([{"key": "tms:test", "value": "p3"}]), content_type="application/json")
+                tags = bk_file.get(k) or [{"key": "keyname", "value": k}, {"key": "speed", "value": speeds.get(k, "")}] if full else [{"key": "tms:test", "value": "p3"}]
+                fd.add_field("semantics", json.dumps([t for t in tags if t["value"] != ""]), content_type="application/json")
                 fd.add_field("file", fh, filename=path.name, content_type="image/jpeg")
                 counter.hit("POST upload_sets/files")
                 async with s.post(f"{base}/api/upload_sets/{us_id}/files", data=fd) as r:
@@ -164,7 +203,7 @@ async def b_partial(count: int, send: int) -> None:
     base = Settings.TMS_GEOVISIO_URL.rstrip("/")
     if not base.endswith(":3000"):
         sys.exit(f"目標不是預期的正式 api-gunicorn(:3000)：{base}")
-    keynames = [l.strip() for l in TODO_CSV.read_text(encoding="utf-8-sig").splitlines()[1 : count + 1]]
+    keynames = _keynames()[:count]
     gps = _load_gps(keynames)
     async with aiohttp.ClientSession(headers=_headers()) as s:
         body = {
@@ -239,6 +278,8 @@ if __name__ == "__main__":
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("run")
     p.add_argument("--count", type=int, default=20)
+    p.add_argument("--backup", help="p3_tools backup 產生的檔案；帶入原本的序列與照片 semantics")
+    p.add_argument("--full-semantics", action="store_true", help="帶 keyname/speed 與序列 semantics，與 legacy 對齊")
     sub.add_parser("status")
     sub.add_parser("cleanup")
     bp = sub.add_parser("b-partial")
@@ -247,9 +288,9 @@ if __name__ == "__main__":
     sub.add_parser("b-resume")
     a = ap.parse_args()
     if a.cmd == "run":
-        asyncio.run(run(min(a.count, 20)))
+        asyncio.run(run(min(a.count, 100), a.full_semantics, a.backup))
     elif a.cmd == "b-partial":
-        asyncio.run(b_partial(min(a.count, 20), a.send))
+        asyncio.run(b_partial(min(a.count, 100), a.send))
     elif a.cmd == "b-resume":
         asyncio.run(b_resume())
     elif a.cmd == "status":
