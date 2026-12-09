@@ -57,8 +57,8 @@ Peter 要把「已在其他地方跑完的辨識結果」寫入 360 照片。現
 3. `python -m src.main --help`、`python -m src.config.settings` 可執行。
 4. 確認 `H:\DCIM\Camera01\output\detections.jsonl` 存在且為 376 行；`traffic_sign_map.csv` 可讀（貼出前 2 行）；`F:\pano_prep\start_time.json` 存在。
 5. 唯讀調查並回報（不修改任何檔案）：
-   1. `src/adapters/standard_adapter.py` 如何處理 `annotations` 的 `shape_px` 為 GeoJSON Polygon（約第 130～145 行的 `StandardAnnotation`、`_normalize_shape_key`、轉換為像素與 payload 的流程），列出行號與規則（是否要求整數、閉合、點數）。
-   2. `src/api/image_uploader.py` 的 `_apply_post_upload_attributes`（約第 325～558 行）如何組辨識框的 `semantics`（有哪些 key：例如 `detection_label` 值、`confidence`、`model_name` 的實際 key 名稱與格式）並呼叫 `create_item_annotation`；**只讀，列出格式，之後 Task 5 照格式寫，但不得呼叫或匯入它**。
+   1. 確認 `shape_px` 為 GeoJSON Polygon 時的驗證與轉換：`StandardAnnotation` 在 `src/models/schema.py` 第 130 行（`build_semantics()` 第 211 行、`to_api_payload(img_width, img_height)` 第 248 行，回傳 `Optional[dict]`；dict 型 `shape_px` 原樣回傳，約第 168～169 行）；Polygon 驗證在 `src/adapters/standard_adapter.py` 第 412～421 行（type 必須是 `Polygon`、`coordinates[0]` 為環、至少 4 點、首尾閉合；不要求整數）。請讀碼確認這些行號與規則仍成立，列出你實際看到的行號。
+   2. `src/api/image_uploader.py` 的 `_apply_post_upload_attributes`（第 325 行）如何用 `StandardAnnotation.build_semantics()` 與 `to_api_payload(...)` 取得內容，再交給 `create_item_annotation`；列出 semantics 的實際 key 格式（已知為 `detection_label=<名稱>`、`detection_confidence[detection_label=<名稱>]=<最多 4 位小數>`、`detection_model[detection_label=<名稱>]=<模型名>`，請核對）。**只讀；Task 5 直接引用 `StandardAnnotation` 的這兩個方法，不得呼叫或匯入 `ImageUploader`。**
 
 **停止條件：** 分支不對、基準不符、輸入檔缺失或行數不符。
 
@@ -81,14 +81,14 @@ Peter 要把「已在其他地方跑完的辨識結果」寫入 360 照片。現
 
 行為：
 
-1. 以 `interval-sec` 為間隔，依第二批 `geo_align` 的內插方式取得各候選影格的位置（**引用既有函式，不得改動它**；若沒有可引用的公開函式，停止回報）。
+1. 以 `interval-sec` 為間隔，依第二批 `geo_align` 的內插方式取得各候選影格的位置（**引用第二批 `src/video/geo_align.py` 的公開函式，不得改動它**：`load_track_csv(track_path)`（第 152 行）與 `interpolate_track_at(track, track_ts, target_ts)`（第 220 行，回傳 `(lat, lon, altitude_m, speed_kmh, track_heading_deg)`，超出範圍丟 `OutOfTrackRangeError`，第 42 行）；`track_ts` 要自己由 `TrackSample.ts`（第 47 行的類別）組成浮點時間序列）。
 2. 從第一張開始，只保留「與上一張保留影格的距離 ≥ `min_move_m`」的影格；第一張一律保留。距離用大圓距離（公尺）。
 3. 輸出影格編號檔（可直接餵給 Task 1 的 `--frame-numbers-file`）與 `select_report.md`：候選張數、保留張數、跳過張數、跳過比例、保留影格的相鄰距離最小／中位／最大、連續跳過最長的秒數。
 4. `min_move_m` 放 `config.toml` 的 `[video_prep]`（預設 2.0），並寫成 `Settings` 屬性。軌跡範圍外的候選影格中止並報錯，不得外插。
 
 **完成條件：** 單元測試涵蓋：全程靜止只保留第一張、等速移動全保留、閾值邊界（剛好等於 `min_move_m` 保留）、軌跡範圍外中止。對真實 `track.csv` 實跑（候選為影片全長），回報：候選與保留與跳過張數、跳過比例、報告內容。**不要真的抽幀。**
 
-**停止條件：** 沒有可引用的內插函式；需要修改 `geo_align`。
+**停止條件：** 找不到上述函式或簽名不符；需要修改 `geo_align`。
 
 ## Task 3：辨識結果轉換 `convert_detections.py`
 
@@ -98,8 +98,8 @@ Peter 要把「已在其他地方跑完的辨識結果」寫入 360 照片。現
 
 行為：
 
-1. 把偵測的 `frame_idx + frame-offset` 對應到 `manifest.csv` 的 `frame_index`，再用 manifest 的 `filename` 對應 `records.jsonl` 的 `keyname`（`keyname` 與 `{keyname}.jpg` 的對應規則見第二批 `embed_metadata`；先讀它，不要自己猜）。
-2. 每筆偵測轉成一個 annotation：`shape_px`（GeoJSON Polygon，外環為 `corners_px` 四點加閉合點；座標格式依 Task 0 調查 5.1 的規則）、`label_key=detection_label`、`label_value=zh_name`、`confidence=conf`、`model_name`。**不得新增其他欄位。**
+1. 把偵測的 `frame_idx + frame-offset` 對應到 `manifest.csv` 的 `frame_index`，再用 manifest 的 `filename` 對應 `records.jsonl` 的 `keyname`（`keyname` 的產生規則是 `src/video/embed_metadata.py` 的 `build_keyname(utc_iso, seq)`，第 93 行，**直接引用，不要自己重寫**）。
+2. 每筆偵測轉成一個 annotation：`shape_px`（GeoJSON Polygon，外環為 `corners_px` 四點加閉合點；**座標四捨五入成整數像素**，與平面 bbox 路徑一致，四捨五入後仍要首尾閉合；驗證規則見 Task 0 調查 5.1。**伺服器是否接受 360 照片上的 Polygon、是否接受浮點座標尚未驗證，P6b 才驗證**，本批不處理）、`label_key=detection_label`、`label_value=zh_name`、`confidence=conf`、`model_name`。**不得新增其他欄位。**
 3. **輸出 JSONL：** 欄位與順序與輸入的 `records.jsonl` 完全相同，只新增（或填入）`annotations`；沒有偵測的影格，`annotations` 省略。保留原有記錄與順序，不得刪除任何記錄。
 4. **品質檢查，寫入 `convert_report.md`：** 偵測總數、成功對應數、因找不到影格而跳過的數量（列出影格編號）、各類別的數量（用名稱）、框座標超出 `[0,7680]×[0,3840]` 的數量、**寬度超過影像一半（疑似跨越左右邊緣）的框數量與清單**（只回報，這類框**不寫入**，不得自行拆分）、`segments_px` 非空的數量（只回報，不處理）、`class_id` 查不到時中止。
 5. 四個角點的順序可能與座標順序不一致（非矩形的四邊形）；不要改成外接矩形，**保留四邊形多邊形**。
@@ -128,7 +128,7 @@ Peter 要把「已在其他地方跑完的辨識結果」寫入 360 照片。現
 在第三批 `src/pano/uploader.py` 新增辨識框寫入（不改變沒有 annotations 時的既有行為）：
 
 1. 新增設定 `[pano] write_annotations`（預設 `true`）與 `[pano] max_annotations_per_picture`（預設 100，超過就只寫前 100 個並記錄警告）。
-2. 圖片上傳成功且 `wait_item_ready` 為 ready 後，對 `record.annotations` 逐一呼叫 `GeoVisioAPIClient.create_item_annotation(collection_id, picture_id, shape, semantics)`；`shape` 與 `semantics` **照 Task 0 調查 5.2 平面流程的格式組裝**，並用圖檔實際尺寸（不是 1920×1080 預設值）。**不得修改 `GeoVisioAPIClient`。**
+2. 圖片上傳成功且 `wait_item_ready` 為 ready 後，對 `record.annotations` 逐一呼叫 `GeoVisioAPIClient.create_item_annotation(collection_id, picture_id, shape, semantics)`；`shape` 與 `semantics` **直接取自 `StandardAnnotation.to_api_payload(img_width, img_height)` 的回傳值**（`record.annotations` 內就是 `StandardAnnotation` 物件；先讀回傳結構再照用；回傳 `None` 的框記錄為失敗並繼續）。`img_width`、`img_height` 用圖檔實際尺寸（不是 1920×1080 預設值）。**只引用 `StandardAnnotation`，不得修改 `schema.py`，也不得修改 `GeoVisioAPIClient`。**
 3. 單一辨識框寫入失敗不中止整張照片或整批，記錄失敗的 `keyname` 與框序號；彙總回報「辨識框未寫入」清單。
 4. 續傳狀態檔新增欄位 `annotations_done`（布林），重跑時已完成的不重寫，避免重複辨識框。
 5. dry-run 輸出增加：每張照片的辨識框數量，以及前 2 個辨識框的完整 `shape` 與 `semantics`。
