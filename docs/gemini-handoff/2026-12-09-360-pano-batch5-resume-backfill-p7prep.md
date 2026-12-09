@@ -97,7 +97,7 @@
 
 1. **照片定位：** 依 JSONL 的 `keyname` 在狀態檔找 `(collection_id, picture_id)`。狀態檔找不到時，才用 `--collection-id <id>` 指定序列，在伺服器上以 `GET /api/collections/{cid}/items`（分頁走完）建立「`keyname` 語意 → picture id」對照（照片語意已含 `keyname`）；兩者都找不到的記錄記為「找不到」並繼續。**`annotate`／`heading` 模式不得上傳或重傳任何照片。**
 2. **`annotate`：** 對每筆有 `annotations` 的記錄，等照片 `ready` 後呼叫 Task 1 的冪等寫入；輸出新寫入、已存在、失敗、找不到的張數。
-3. **`heading`（修復工具，非主要流程；主要流程見 Task 3b）：** 對每筆有 `heading` 的記錄，先讀伺服器的 `view:azimuth`；與 `record.normalized_heading` 不同才送 `PATCH /api/collections/{cid}/items/{iid}`，body `{"heading": <整數>}`（可用既有 `GeoVisioAPIClient.update_item_metadata(collection_id, item_id, heading=...)`，注意它會四捨五入並限制在 0～360）；輸出已修正、本來就相同、失敗、無 heading 的張數。
+3. **`heading`（修復工具，非主要流程；主要流程見 Task 3b）：** 對每筆有 `heading` 的記錄，先讀伺服器的 `view:azimuth`；與 `record.normalized_heading` 的**圓周差**大於 `heading_tolerance_deg` 才送 `PATCH /api/collections/{cid}/items/{iid}`，body `{"heading": <整數>}`（可用既有 `GeoVisioAPIClient.update_item_metadata(collection_id, item_id, heading=...)`，注意它會四捨五入並限制在 0～360）；輸出已修正、本來就相同、失敗、無 heading 的張數。
 4. **`visibility`：** 必須帶 `--visible true` 或 `--visible false`；對 JSONL 內出現的每個 `sequence_id` 在狀態檔找序列 ID，送 `PATCH /api/collections/{cid}`，body `{"visible": "true"}` 或 `{"visible": "false"}`（**必須是字串**）。**`--visible true`（公開）必須同時帶 `--confirm-publish`，否則中止**；送出後再 `GET` 確認，並輸出結果。
 5. **序列保護（所有非 `upload` 模式，必須在寫入任何東西之前完成，fail-closed）：**
    1. 對每個要處理的序列（不論是由狀態檔或 `--collection-id` 找到）先 `GET /api/collections/{cid}`，**標題必須以 `--title-prefix`（預設 `Settings.PANO_TITLE_PREFIX`）開頭**，否則整批中止並列出不符的序列 ID。`--collection-id` 因此不能用來改別人的序列。
@@ -124,14 +124,21 @@
 
 ## Task 3b：上傳流程內嵌設定方位角
 
-1. `config.toml` 的 `[pano]` 新增 `patch_heading_after_ready = true`，`Settings` 新增 `PANO_PATCH_HEADING_AFTER_READY`（預設 `true`）。
-2. `PanoImageUploader.upload_one` 在照片 `ready` 之後（與寫語意、寫辨識框同一個階段），若記錄有 `heading`：先 `fetch_item_state`（Task 1）讀 `view:azimuth`，與 `record.normalized_heading` 不同才送 `PATCH /api/collections/{cid}/items/{iid}`，body `{"heading": <整數>}`（可用既有 `GeoVisioAPIClient.update_item_metadata(..., heading=...)`）。相同就不送。
-3. 失敗（查詢失敗、PATCH 失敗）**不得中止整張或整批**，記為「方位角未設定」並彙總回報；狀態檔新增 `heading_done` 欄位（`True` 代表伺服器的方位角已等於我們的值，或記錄沒有 heading），續傳時 `heading_done=False` 的照片要補做。
-4. 與 Task 2 的 `--mode heading` 共用同一個「比對後才 PATCH」的函式，避免兩套邏輯。
-5. `patch_heading_after_ready = false` 時行為與目前完全相同。
-6. 輸出摘要新增：方位角已設定、本來就相同、失敗的張數。
+**Peter 的要求：方位角必須在上傳流程中就正確，不接受「整段上傳完再另跑一輪修正」。** 本 Task 的所有動作都在同一次上傳執行內完成。
 
-**完成條件：** 單元測試（全部 mock）涵蓋：ready 後才設定；與伺服器值相同不送 PATCH；不同才送且 body 為整數；沒有 heading 的記錄不處理；PATCH 失敗不中止且 `heading_done=False`；續傳會補做；開關關閉時不查詢也不 PATCH。
+**風險（未驗證，P6c 由 Claude 實測）：** 伺服器可能對相鄰照片依軌跡重算 `view:azimuth`，且重算可能發生在後面的照片上傳之後；手動 `PATCH heading` 之後是否被重算覆蓋也未驗證。因此本 Task 採「每張一律設定＋序列結束時流程內驗證」，不採「相同就跳過」。
+
+1. `config.toml` 的 `[pano]` 新增 `patch_heading_after_ready = true`，`Settings` 新增 `PANO_PATCH_HEADING_AFTER_READY`（預設 `true`）與 `heading_tolerance_deg = 1.0`（`PANO_HEADING_TOLERANCE_DEG`，浮點，用 `_env_float`）。
+2. **逐張設定（a）：** 照片 `ready` 且語意、辨識框處理完之後（順序固定為 ready → 語意 → 辨識框 → heading），若記錄有 `heading`：**一律**送 `PATCH /api/collections/{cid}/items/{iid}`，body `{"heading": <record.normalized_heading，整數>}`，**不做「與伺服器相同就跳過」**。使用 `GeoVisioAPIClient.update_item_metadata(collection_id, item_id, heading=...)`；**它回傳 bool、失敗只記 log 不丟例外，必須以回傳值判斷成功與否**。使用的 client 必須是第三批 `create_pano_api_client`（明確 `dry_run=False`）建立的，不得被 `Settings.BACKFILL_DRY_RUN` 靜默攔截。
+3. **序列結束驗證（b）：** 同一個序列在本次執行內的最後一張完成後（仍在同一次執行中），對本次處理的該序列全部照片重新讀 `view:azimuth`（用 Task 1 的 `fetch_item_state`），與 `record.normalized_heading` 比對；**比對用圓周差**（`d = abs(a - b) % 360; d = min(d, 360 - d)`），`d > heading_tolerance_deg` 視為不一致，不一致的再送一次 `PATCH` 並再讀回確認一次。仍不一致的記為「方位角未設定」。
+4. **狀態檔：** 新增欄位 `heading_done`：只有在 PATCH 回傳成功**且**序列結束驗證讀回一致時才寫 `True`；記錄沒有 `heading` 時視為 `True`。續傳時 `heading_done=False` 的照片要補做（同樣走 2、3）。
+5. **失敗處理：** 查詢失敗、PATCH 失敗**不得中止整張或整批，也不影響已寫入的語意與辨識框**；記為「方位角未設定」並彙總回報（含 `keyname`、伺服器讀到的值、我們的值）。
+6. `--mode heading`（Task 2，修復工具）與本 Task **共用同一個**「圓周差比對、PATCH、讀回確認」函式。
+7. `patch_heading_after_ready = false` 時行為與目前完全相同（不查詢、不 PATCH）。
+8. 輸出摘要新增：方位角已設定、序列結束時修正、失敗的張數，並列出序列結束驗證時發現不一致的張數（這個數字對 Peter 判斷伺服器是否重算很重要，請清楚輸出）。
+9. 請求量：每張多 1 次 PATCH、序列結束時每張多 1 次 GET，另有辨識框查詢；Task 4 的進度與預估剩餘時間要把這些請求算進去（以實測的平均每張耗時為準，不要用估計值）。
+
+**完成條件：** 單元測試（全部 mock）涵蓋：順序為 ready → 語意 → 辨識框 → heading；每張有 heading 的照片一律送 PATCH（body 為整數）；沒有 heading 的記錄不處理；PATCH 回傳 False 不中止且 `heading_done=False`；序列結束時圓周差比對（359 與 0、容差邊界 1.0）；不一致時再 PATCH 並讀回；讀回仍不一致記為未設定；續傳會補做；開關關閉時不查詢也不 PATCH；使用的 client 是 `dry_run=False`（即使 `Settings.BACKFILL_DRY_RUN` 為真也會真的送出）。
 
 **停止條件：** 需要修改 `src/api/*`。
 
@@ -141,7 +148,7 @@
 2. **新設定**（`config.toml` 的 `[pano]` 新增、`Settings` 新增）：`inter_picture_delay_sec`（預設 0.0）、`pause_every_n`（預設 0，代表關閉）、`pause_sec`（預設 0.0）、`max_consecutive_failures`（預設 5）。
 3. **逐張間隔與定期暫停：** 每張上傳完成後等待 `inter_picture_delay_sec`；每完成 `pause_every_n` 張暫停 `pause_sec`。
 4. **連續失敗中止：** 連續 `max_consecutive_failures` 張上傳失敗（`failed`，不含 409 與狀態檔跳過）時，**立即停止整個執行**，不再處理後續照片，並在輸出中列出已停止的原因與尚未處理的張數；已完成的狀態已持久化，下次可續傳。回傳非零結束碼。
-5. **進度：** 每 10 張輸出一行（已完成／總數、已用時間、平均每張秒數、預估剩餘時間）。
+5. **進度：** 每 10 張輸出一行（已完成／總數、已用時間、平均每張秒數、預估剩餘時間）。 預估剩餘時間必須把 Task 3b 的 PATCH、序列結束時的 GET 與辨識框查詢等額外請求算進去，以實測平均每張耗時為準。
 6. **中斷：** 收到 `KeyboardInterrupt`（Ctrl-C）時，等當前這張完成並寫入狀態後優雅結束，輸出摘要（含「因中斷而停止」）。
 7. 並發仍受硬上限 2 約束；循序處理（並發 1）時間隔與連續失敗計數必須正確。
 
