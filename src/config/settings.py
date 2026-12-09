@@ -261,6 +261,26 @@ class Settings:
     STANDARD_AUTO_HEADING: bool        = _env_bool("STANDARD_AUTO_HEADING",        "adapter.standard.auto_heading",                True)
     STANDARD_FALLBACK_IMAGE_SIZE: Optional[list[int]] = _cfg_get("adapter.standard.fallback_image_size")
 
+    # ========================================
+    # 360 影片前處理 (src/video/) 設定
+    # ========================================
+    # 環境特定值（路徑與外部工具，.env 設定；輸出預設空，不可指向 D 槽）
+    VIDEO_PREP_INPUT_DIR: str  = os.getenv("VIDEO_PREP_INPUT_DIR", "")
+    VIDEO_PREP_OUTPUT_DIR: str = os.getenv("VIDEO_PREP_OUTPUT_DIR", "")
+    EXIFTOOL_PATH: str         = os.getenv("EXIFTOOL_PATH", "exiftool")
+    FFMPEG_PATH: str           = os.getenv("FFMPEG_PATH", "ffmpeg")
+    FFPROBE_PATH: str          = os.getenv("FFPROBE_PATH", "ffprobe")
+
+    # 可調校參數（config.toml [video_prep]，可用 .env 覆蓋）
+    VIDEO_PREP_EXTRACT_INTERVAL_SEC: float    = _env_float("VIDEO_PREP_EXTRACT_INTERVAL_SEC",    "video_prep.extract_interval_sec",    1.0)
+    VIDEO_PREP_HEADING_WINDOW_SEC: float      = _env_float("VIDEO_PREP_HEADING_WINDOW_SEC",      "video_prep.heading_window_sec",      3.0)
+    VIDEO_PREP_HEADING_OFFSET_DEG: float      = _env_float("VIDEO_PREP_HEADING_OFFSET_DEG",      "video_prep.heading_offset_deg",      0.0)
+    VIDEO_PREP_FRAME_RATE_NUM: int            = _env_int("VIDEO_PREP_FRAME_RATE_NUM",            "video_prep.frame_rate_num",          30000)
+    VIDEO_PREP_FRAME_RATE_DEN: int            = _env_int("VIDEO_PREP_FRAME_RATE_DEN",            "video_prep.frame_rate_den",          1001)
+    VIDEO_PREP_EXPECTED_WIDTH: int            = _env_int("VIDEO_PREP_EXPECTED_WIDTH",            "video_prep.expected_width",          7680)
+    VIDEO_PREP_EXPECTED_HEIGHT: int           = _env_int("VIDEO_PREP_EXPECTED_HEIGHT",           "video_prep.expected_height",         3840)
+    VIDEO_PREP_EXPECTED_TIMECODE_CHECK: bool  = _env_bool("VIDEO_PREP_EXPECTED_TIMECODE_CHECK",  "video_prep.expected_timecode_check", True)
+
     # ============================================================
 
     @classmethod
