@@ -10,6 +10,7 @@
 6. 沒有 annotations 的記錄不呼叫 fetch_item_state，行為不變
 """
 
+import asyncio
 import datetime
 import json
 import logging
@@ -24,6 +25,7 @@ import aiohttp
 from src.config.settings import Settings
 from src.models.schema import SemanticTag, SequenceBatch, StandardAnnotation, StandardImageRecord
 from src.pano.uploader import (
+    ItemNotReadyError,
     ItemStateFetchError,
     PanoImageUploader,
     PanoUploadRunner,
@@ -407,6 +409,157 @@ class TestPanoIdempotentAnnotations(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(res.annotations_skipped_existing, 0)
             mock_sess.get.assert_not_called()
             mock_api.create_item_annotation.assert_not_awaited()
+
+    async def test_fetch_item_state_classifies_not_ready_vs_general_error(self):
+        secret_token = "SECRET_TASK1B_TOKEN_555666"
+        mock_api = MagicMock(base_url="http://192.168.61.1:13000", auth_config={"static_token": secret_token})
+        mock_api.get_token = AsyncMock(return_value=secret_token)
+        mock_sess = MagicMock()
+
+        # 1. aiohttp.ClientError（如 aiohttp 無法解析 102 回應）→ ItemNotReadyError（為 ItemStateFetchError 子類）
+        mock_sess.get = MagicMock(side_effect=aiohttp.ClientError("invalid status line 102"))
+        with self.assertRaises(ItemNotReadyError) as ctx_ce:
+            await fetch_item_state(mock_sess, "http://192.168.61.1:13000", "col-1", "pic-1", api_client=mock_api)
+        self.assertIsInstance(ctx_ce.exception, ItemStateFetchError)
+        self.assertNotIn(secret_token, str(ctx_ce.exception))
+
+        # 2. asyncio.TimeoutError → ItemNotReadyError
+        mock_sess.get = MagicMock(side_effect=asyncio.TimeoutError())
+        with self.assertRaises(ItemNotReadyError) as ctx_to:
+            await fetch_item_state(mock_sess, "http://192.168.61.1:13000", "col-1", "pic-1", api_client=mock_api)
+        self.assertNotIn(secret_token, str(ctx_to.exception))
+
+        # 3. HTTP 102 → ItemNotReadyError
+        mock_sess.get = MagicMock(return_value=_mock_http_response(102, text_body="Processing"))
+        with self.assertRaises(ItemNotReadyError):
+            await fetch_item_state(mock_sess, "http://192.168.61.1:13000", "col-1", "pic-1", api_client=mock_api)
+
+        # 4. 一般 HTTP 500 → ItemStateFetchError 且不是 ItemNotReadyError
+        mock_sess.get = MagicMock(return_value=_mock_http_response(500, text_body="server error"))
+        with self.assertRaises(ItemStateFetchError) as ctx_500:
+            await fetch_item_state(mock_sess, "http://192.168.61.1:13000", "col-1", "pic-1", api_client=mock_api)
+        self.assertNotIsInstance(ctx_500.exception, ItemNotReadyError)
+
+        # 5. JSON 解析失敗 → ItemStateFetchError 且不是 ItemNotReadyError
+        bad_json_resp = _mock_http_response(200)
+        bad_json_resp.__aenter__.return_value.json = AsyncMock(side_effect=ValueError("invalid json"))
+        mock_sess.get = MagicMock(return_value=bad_json_resp)
+        with self.assertRaises(ItemStateFetchError) as ctx_json:
+            await fetch_item_state(mock_sess, "http://192.168.61.1:13000", "col-1", "pic-1", api_client=mock_api)
+        self.assertNotIsInstance(ctx_json.exception, ItemNotReadyError)
+
+    async def test_write_annotations_polls_wait_item_ready_on_not_ready_and_skips_on_500(self):
+        ann1 = _poly_ann("指25-路名", x0=100)
+        ann2 = _poly_ann("禁25-禁止停車", x0=300)
+        rec = _make_record(annotations=(ann1, ann2))
+        p1 = ann1.to_api_payload(7680, 3840)
+
+        # (A) 初次查詢遇 ClientError（模擬 HTTP 102 處理中）→ 呼叫 wait_item_ready 輪詢到 ready → 重查後只寫缺漏的 ann2
+        mock_api = MagicMock(base_url="http://192.168.61.1:13000", auth_config=None)
+        mock_api.wait_item_ready = AsyncMock(return_value=True)
+        mock_api.create_item_annotation = AsyncMock(return_value={"id": "ann-2-new"})
+
+        mock_sess = MagicMock()
+        mock_sess.get = MagicMock(
+            side_effect=[
+                aiohttp.ClientError("102 Processing cannot be parsed"),
+                _mock_http_response(
+                    200,
+                    {
+                        "properties": {
+                            "geovisio:status": "ready",
+                            "annotations": [
+                                {
+                                    "id": "existing-1",
+                                    "shape": p1["shape"],
+                                    "semantics": [{"key": s["key"], "value": s["value"]} for s in p1["semantics"]],
+                                }
+                            ],
+                        }
+                    },
+                ),
+            ]
+        )
+        uploader = PanoImageUploader(mock_api, mock_sess, verified_base_url="http://192.168.61.1:13000")
+        res_ok = await uploader.write_annotations_for_picture("col-1", "pic-1", rec, 7680, 3840)
+
+        mock_api.wait_item_ready.assert_awaited_once_with("col-1", "pic-1", timeout=uploader.item_ready_timeout)
+        self.assertEqual(mock_sess.get.call_count, 2)
+        self.assertTrue(res_ok.annotations_done)
+        self.assertEqual(res_ok.written, 1)
+        self.assertEqual(res_ok.skipped_existing, 1)
+        self.assertEqual(res_ok.failed_indices, ())
+        self.assertEqual(mock_api.create_item_annotation.await_count, 1)
+
+        # (B) 一般 500 錯誤不應觸發 wait_item_ready 輪詢，直接 fail-closed 記失敗
+        mock_api_500 = MagicMock(base_url="http://192.168.61.1:13000", auth_config=None)
+        mock_api_500.wait_item_ready = AsyncMock(return_value=True)
+        mock_api_500.create_item_annotation = AsyncMock()
+        mock_sess_500 = MagicMock()
+        mock_sess_500.get = MagicMock(return_value=_mock_http_response(500, text_body="boom"))
+        up_500 = PanoImageUploader(mock_api_500, mock_sess_500, verified_base_url="http://192.168.61.1:13000")
+
+        res_500 = await up_500.write_annotations_for_picture("col-1", "pic-1", rec, 7680, 3840)
+        mock_api_500.wait_item_ready.assert_not_awaited()
+        mock_api_500.create_item_annotation.assert_not_awaited()
+        self.assertFalse(res_500.annotations_done)
+        self.assertEqual(res_500.failed_indices, (1, 2))
+
+    async def test_persistently_not_ready_marks_annotations_unwritten_and_continues_batch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            images_dir = root / "images"
+            state_dir = root / "state"
+            images_dir.mkdir()
+
+            rec1 = _make_record("20250527030046764_000000001", seq=1, annotations=(_poly_ann("標誌1", x0=100),))
+            rec2 = _make_record("20250527030056774_000000002", seq=2, annotations=(_poly_ann("標誌2", x0=200),))
+            for r in (rec1, rec2):
+                (images_dir / f"{r.keyname}.jpg").write_bytes(_minimal_jpeg(7680, 3840))
+
+            batch = SequenceBatch(
+                sequence_id="pano_not_ready_seq",
+                collection_date=datetime.date(2025, 5, 27),
+                title="NotReadySeq",
+                project_name="StandardUpload",
+                records=[rec1, rec2],
+            )
+
+            mock_api = MagicMock(base_url="http://192.168.61.1:13000", auth_config=None)
+            mock_api.create_collection = AsyncMock(return_value="col-nr-1")
+            # rec1: 上傳後 ready=True，但 fetch_item_state 遇 HTTP 102 後再 wait_item_ready 始終 False（未就緒）
+            # rec2: 上傳後 ready=True，fetch_item_state 正常 200 並成功寫入辨識框
+            mock_api.wait_item_ready = AsyncMock(side_effect=[True, False, True])
+            mock_api.update_item_metadata = AsyncMock(return_value=True)
+            mock_api.create_item_annotation = AsyncMock(return_value={"id": "ann-rec2"})
+
+            mock_sess = MagicMock()
+            mock_sess.post = MagicMock(
+                side_effect=[
+                    _mock_http_response(201, {"id": "pic-1"}),
+                    _mock_http_response(201, {"id": "pic-2"}),
+                ]
+            )
+            mock_sess.get = MagicMock(
+                side_effect=[
+                    _mock_http_response(102, text_body="Processing"),
+                    _mock_http_response(200, {"properties": {"geovisio:status": "ready", "annotations": []}}),
+                ]
+            )
+
+            store = PanoUploadStateStore(state_dir)
+            uploader = PanoImageUploader(mock_api, mock_sess, verified_base_url="http://192.168.61.1:13000")
+            runner = PanoUploadRunner(mock_api, uploader, store, title_prefix="__test_360_", max_concurrent=1)
+
+            summary = await runner.run([batch], images_dir)
+            self.assertEqual(summary.uploaded, 2)
+            self.assertEqual(summary.failed, 0)
+            self.assertEqual(summary.annotations_written, 1)
+            self.assertEqual(summary.annotations_unwritten, [(rec1.keyname, (1,))])
+            self.assertEqual(mock_api.create_item_annotation.await_count, 1)
+            self.assertEqual(mock_api.create_item_annotation.await_args.kwargs["item_id"], "pic-2")
+            self.assertFalse(PanoUploadStateStore(state_dir).is_annotations_done(rec1.keyname))
+            self.assertTrue(PanoUploadStateStore(state_dir).is_annotations_done(rec2.keyname))
 
 
 if __name__ == "__main__":

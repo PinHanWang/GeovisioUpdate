@@ -43,6 +43,10 @@ class ItemStateFetchError(RuntimeError):
     """查詢 GeoVisio 單張照片狀態（GET /api/collections/{cid}/items/{iid}）失敗時拋出。"""
 
 
+class ItemNotReadyError(ItemStateFetchError):
+    """照片仍在伺服器處理中（HTTP 102、aiohttp 無法解析之 ClientError 或逾時），可輪詢重試。"""
+
+
 @dataclass(frozen=True)
 class RemoteAnnotation:
     """GeoVisio 伺服器端既有辨識框資料"""
@@ -258,7 +262,8 @@ async def fetch_item_state(
 
     - 若提供帶 `auth_config` 之 `api_client`，以 `await api_client.get_token()` 帶上 Bearer token。
     - 日誌與例外訊息絕不包含 token。
-    - 非 HTTP 200、網路例外或回應格式錯誤時一律拋出 `ItemStateFetchError`（fail-closed）。
+    - HTTP 102、`aiohttp.ClientError` 或 `asyncio.TimeoutError` 拋出 `ItemNotReadyError`（`ItemStateFetchError` 子類別，表示處理中可輪詢）；
+      其他非 HTTP 200、JSON 解析失敗或系統例外拋出 `ItemStateFetchError`（fail-closed）。
     """
     base = verified_base_url.strip().rstrip("/")
     url = f"{base}/api/collections/{collection_id}/items/{picture_id}"
@@ -271,6 +276,10 @@ async def fetch_item_state(
     timeout = ClientTimeout(total=timeout_sec if timeout_sec is not None else Settings.UPLOAD_TIMEOUT)
     try:
         async with session.get(url, headers=headers, timeout=timeout) as resp:
+            if resp.status == 102:
+                raise ItemNotReadyError(
+                    f"照片仍在處理中 (HTTP 102): collection_id={collection_id}, picture_id={picture_id}"
+                )
             if resp.status != 200:
                 body = ""
                 try:
@@ -289,9 +298,14 @@ async def fetch_item_state(
                 ) from exc
     except ItemStateFetchError:
         raise
-    except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as exc:
+    except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
+        raise ItemNotReadyError(
+            f"查詢照片狀態時連線異常或逾時 ({type(exc).__name__})，視為尚未就緒: "
+            f"collection_id={collection_id}, picture_id={picture_id}"
+        ) from exc
+    except OSError as exc:
         raise ItemStateFetchError(
-            f"查詢照片狀態發生網路例外 ({type(exc).__name__}): collection_id={collection_id}, picture_id={picture_id}"
+            f"查詢照片狀態發生系統例外 ({type(exc).__name__}): collection_id={collection_id}, picture_id={picture_id}"
         ) from exc
 
     return parse_item_state_json(data, collection_id=collection_id, picture_id=picture_id)
@@ -890,9 +904,50 @@ class PanoImageUploader:
         if not target_anns:
             return AnnotationWriteResult(annotations_done=True, written=0, skipped_existing=0, failed_indices=())
 
-        # 寫入前先向伺服器查詢既有辨識框；查詢失敗絕不盲寫（fail-closed）
+        # 寫入前先向伺服器查詢既有辨識框；若尚未就緒則以既有 wait_item_ready 輪詢後重查，失敗絕不盲寫（fail-closed）
         try:
             item_state = await self.fetch_item_state(collection_id, picture_id)
+        except ItemNotReadyError as exc:
+            logger.info(
+                "360 上傳 - 查詢照片狀態顯示尚未就緒 (%s)，改以 wait_item_ready 輪詢等待: keyname=%s, pic_id=%s",
+                type(exc).__name__,
+                record.keyname,
+                picture_id,
+            )
+            ready = await self.api_client.wait_item_ready(
+                collection_id,
+                picture_id,
+                timeout=self.item_ready_timeout,
+            )
+            if not ready:
+                logger.warning(
+                    "360 上傳 - 輪詢後照片仍未就緒，基於 fail-closed 原則不寫入任何辨識框並繼續: "
+                    "keyname=%s, pic_id=%s",
+                    record.keyname,
+                    picture_id,
+                )
+                return AnnotationWriteResult(
+                    annotations_done=False,
+                    written=0,
+                    skipped_existing=0,
+                    failed_indices=tuple(range(1, len(target_anns) + 1)),
+                )
+            try:
+                item_state = await self.fetch_item_state(collection_id, picture_id)
+            except Exception as retry_exc:
+                logger.warning(
+                    "360 上傳 - wait_item_ready 後重新查詢既有辨識框仍失敗，基於 fail-closed 原則不寫入任何框: "
+                    "keyname=%s, pic_id=%s, 錯誤=%s",
+                    record.keyname,
+                    picture_id,
+                    type(retry_exc).__name__,
+                )
+                return AnnotationWriteResult(
+                    annotations_done=False,
+                    written=0,
+                    skipped_existing=0,
+                    failed_indices=tuple(range(1, len(target_anns) + 1)),
+                )
         except Exception as exc:
             logger.warning(
                 "360 上傳 - 查詢伺服器既有辨識框失敗，基於 fail-closed 原則不寫入任何框: "
