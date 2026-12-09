@@ -178,6 +178,7 @@ timezone = "Asia/Taipei"             # 日期分組與標題所用時區
 extract_interval_sec = 1.0           # 抽幀間隔（秒）
 heading_window_sec = 3.0             # 計算方位角的前後視窗（秒）
 heading_offset_deg = 0.0             # 方位角偏移量（度）
+heading_min_speed_kmh = 2.0          # 低於此速度（km/h）視為停車並沿用有效方位角
 frame_rate_num = 30000               # 預期影格率分子（29.97 fps = 30000/1001）
 frame_rate_den = 1001                # 預期影格率分母
 expected_width = 7680                # 預期全景影像寬度（像素）

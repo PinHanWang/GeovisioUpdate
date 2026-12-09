@@ -275,6 +275,7 @@ class Settings:
     VIDEO_PREP_EXTRACT_INTERVAL_SEC: float    = _env_float("VIDEO_PREP_EXTRACT_INTERVAL_SEC",    "video_prep.extract_interval_sec",    1.0)
     VIDEO_PREP_HEADING_WINDOW_SEC: float      = _env_float("VIDEO_PREP_HEADING_WINDOW_SEC",      "video_prep.heading_window_sec",      3.0)
     VIDEO_PREP_HEADING_OFFSET_DEG: float      = _env_float("VIDEO_PREP_HEADING_OFFSET_DEG",      "video_prep.heading_offset_deg",      0.0)
+    VIDEO_PREP_HEADING_MIN_SPEED_KMH: float   = _env_float("VIDEO_PREP_HEADING_MIN_SPEED_KMH",   "video_prep.heading_min_speed_kmh",   2.0)
     VIDEO_PREP_FRAME_RATE_NUM: int            = _env_int("VIDEO_PREP_FRAME_RATE_NUM",            "video_prep.frame_rate_num",          30000)
     VIDEO_PREP_FRAME_RATE_DEN: int            = _env_int("VIDEO_PREP_FRAME_RATE_DEN",            "video_prep.frame_rate_den",          1001)
     VIDEO_PREP_EXPECTED_WIDTH: int            = _env_int("VIDEO_PREP_EXPECTED_WIDTH",            "video_prep.expected_width",          7680)
