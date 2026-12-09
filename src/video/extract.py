@@ -9,6 +9,7 @@
 
 用法：
     python -m src.video.extract --mp4 <路徑> --start-json <start_time.json> --out <資料夾> --count 60
+    python -m src.video.extract --mp4 <路徑> --start-json <start_time.json> --out <資料夾> --frame-numbers-file <影格編號檔>
 """
 
 from __future__ import annotations
@@ -275,6 +276,78 @@ def compute_frame_utc(
     return frame_dt, float(offset_frac)
 
 
+def load_frame_numbers_file(frame_numbers_path: Path) -> List[int]:
+    """
+    讀取指定影格編號檔（每行一個新 mp4 的非負整數影格編號；空行與 `#` 開頭行忽略）。
+
+    保留檔案內的原始順序，不自行排序或去重，讓 manifest 的 `seq` 依檔案順序從 1 連續編號。
+    """
+    if not frame_numbers_path.is_file():
+        raise FileNotFoundError(f"找不到影格編號檔: {frame_numbers_path}")
+
+    numbers: List[int] = []
+    for line_no, raw_line in enumerate(
+        frame_numbers_path.read_text(encoding="utf-8-sig").splitlines(), start=1
+    ):
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        try:
+            frame_idx = int(line)
+        except ValueError as exc:
+            raise ValueError(
+                f"影格編號檔第 {line_no} 行不是有效整數: {line!r} ({frame_numbers_path})"
+            ) from exc
+        if frame_idx < 0:
+            raise ValueError(
+                f"影格編號檔第 {line_no} 行影格編號不可為負數: {frame_idx} ({frame_numbers_path})"
+            )
+        numbers.append(frame_idx)
+
+    if not numbers:
+        raise ValueError(f"影格編號檔中沒有任何有效影格編號: {frame_numbers_path}")
+    return numbers
+
+
+def build_frame_plan_from_numbers(
+    frame_numbers: Sequence[int],
+    start_dt: datetime.datetime,
+    start_iso: str,
+    start_source: str,
+    frame_rate_num: Optional[int] = None,
+    frame_rate_den: Optional[int] = None,
+    validation_overrides: str = "",
+) -> List[FrameSpec]:
+    """依指定的影格編號清單建立抽幀計畫（`seq` 依輸入順序從 1 連續編號）。"""
+    if not frame_numbers:
+        raise ValueError("影格編號清單不可為空")
+
+    fps_num = frame_rate_num if frame_rate_num is not None else Settings.VIDEO_PREP_FRAME_RATE_NUM
+    fps_den = frame_rate_den if frame_rate_den is not None else Settings.VIDEO_PREP_FRAME_RATE_DEN
+
+    specs: List[FrameSpec] = []
+    for seq, frame_index in enumerate(frame_numbers, start=1):
+        if frame_index < 0:
+            raise ValueError(f"影格編號不可為負數: {frame_index}")
+        frame_dt, offset_sec = compute_frame_utc(
+            start_dt, frame_index, frame_rate_num=fps_num, frame_rate_den=fps_den
+        )
+        specs.append(
+            FrameSpec(
+                seq=seq,
+                filename=f"pano_{seq:06d}.jpg",
+                frame_index=frame_index,
+                offset_sec=offset_sec,
+                utc_dt=frame_dt,
+                utc_iso=format_utc_ms(frame_dt),
+                start_time_source=start_source,
+                start_time_utc=start_iso,
+                validation_overrides=validation_overrides,
+            )
+        )
+    return specs
+
+
 def build_frame_plan(
     count: int,
     start_dt: datetime.datetime,
@@ -402,7 +475,7 @@ def run_extract_pipeline(
     mp4_path: Path,
     start_json_path: Path,
     out_dir: Path,
-    count: int = 60,
+    count: Optional[int] = 60,
     interval_sec: Optional[float] = None,
     expected_duration_sec: float = DEFAULT_EXPECTED_DURATION_SEC,
     duration_tolerance_sec: float = DEFAULT_DURATION_TOLERANCE_SEC,
@@ -413,6 +486,7 @@ def run_extract_pipeline(
     ffprobe_path: Optional[str] = None,
     duration_overridden: bool = False,
     timecode_overridden: bool = False,
+    frame_numbers_file: Optional[Path] = None,
 ) -> Dict[str, Any]:
     """執行完整抽幀流程：檢查路徑安全 → 驗證 mp4 → 計算影格計畫 → 逐張抽幀 → 寫出 manifest.csv。"""
     safe_out = validate_output_dir(out_dir)
@@ -436,22 +510,51 @@ def run_extract_pipeline(
         override_notes.append(f"timecode_check={do_tc},expected_timecode={expected_timecode}")
     overrides_str = ";".join(override_notes)
 
-    specs = build_frame_plan(
-        count=count,
-        start_dt=start_dt,
-        start_iso=start_iso,
-        start_source=start_source,
-        interval_sec=interval_sec,
-        validation_overrides=overrides_str,
-    )
-
-    # 檢查最後一張不得超過影片總長度
-    if specs[-1].offset_sec > probe.duration_sec:
-        raise Mp4ValidationError(
-            [
-                f"抽幀範圍超出影片總長度：最後一張偏移 {specs[-1].offset_sec:.3f} 秒 > 影片長度 {probe.duration_sec:.3f} 秒"
-            ]
+    if frame_numbers_file is not None:
+        frame_numbers = load_frame_numbers_file(frame_numbers_file)
+        specs = build_frame_plan_from_numbers(
+            frame_numbers=frame_numbers,
+            start_dt=start_dt,
+            start_iso=start_iso,
+            start_source=start_source,
+            validation_overrides=overrides_str,
         )
+        # 檢查所有指定影格編號皆位於影片總影格數與總長度範圍內
+        range_errors: List[str] = []
+        if probe.nb_frames is not None:
+            out_of_frames = [sp.frame_index for sp in specs if sp.frame_index >= probe.nb_frames]
+            if out_of_frames:
+                preview = ", ".join(str(x) for x in out_of_frames[:10])
+                suffix = f" ...（共 {len(out_of_frames)} 個）" if len(out_of_frames) > 10 else ""
+                range_errors.append(
+                    f"影格編號超出影片總影格數（nb_frames={probe.nb_frames}，有效範圍 0..{probe.nb_frames - 1}）：{preview}{suffix}"
+                )
+        out_of_duration = [sp for sp in specs if sp.offset_sec > probe.duration_sec]
+        if out_of_duration:
+            worst = max(out_of_duration, key=lambda s: s.offset_sec)
+            range_errors.append(
+                f"指定影格偏移超出影片總長度：影格 {worst.frame_index} 偏移 {worst.offset_sec:.3f} 秒 > 影片長度 {probe.duration_sec:.3f} 秒"
+            )
+        if range_errors:
+            raise Mp4ValidationError(range_errors)
+    else:
+        effective_count = 60 if count is None else count
+        specs = build_frame_plan(
+            count=effective_count,
+            start_dt=start_dt,
+            start_iso=start_iso,
+            start_source=start_source,
+            interval_sec=interval_sec,
+            validation_overrides=overrides_str,
+        )
+
+        # 檢查最後一張不得超過影片總長度
+        if specs[-1].offset_sec > probe.duration_sec:
+            raise Mp4ValidationError(
+                [
+                    f"抽幀範圍超出影片總長度：最後一張偏移 {specs[-1].offset_sec:.3f} 秒 > 影片長度 {probe.duration_sec:.3f} 秒"
+                ]
+            )
 
     safe_out.mkdir(parents=True, exist_ok=True)
     t_all = time.perf_counter()
@@ -505,7 +608,18 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         default=None,
         help="輸出資料夾（預設為 Settings.VIDEO_PREP_OUTPUT_DIR/frames，不得位於 repo 內或 D 槽）",
     )
-    parser.add_argument("--count", type=int, default=60, help="抽取張數（預設 60）")
+    mode_group = parser.add_mutually_exclusive_group()
+    mode_group.add_argument(
+        "--count",
+        type=int,
+        default=None,
+        help="抽取張數（預設 60，與 --frame-numbers-file 互斥）",
+    )
+    mode_group.add_argument(
+        "--frame-numbers-file",
+        default=None,
+        help="指定要抽取的新 mp4 影格編號檔（每行一個整數，空行與 # 開頭行忽略；與 --count 互斥）",
+    )
     parser.add_argument(
         "--interval",
         type=float,
@@ -540,7 +654,10 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         default=DEFAULT_PER_FRAME_TIMEOUT_SEC,
         help=f"單張 ffmpeg 抽幀逾時秒數（預設 {DEFAULT_PER_FRAME_TIMEOUT_SEC:.0f} 秒）",
     )
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if args.frame_numbers_file is None and args.count is None:
+        args.count = 60
+    return args
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
@@ -560,6 +677,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     expected_timecode = args.expected_timecode if args.expected_timecode is not None else DEFAULT_EXPECTED_TIMECODE
     check_tc = False if args.no_timecode_check else None
 
+    frame_numbers_file = Path(args.frame_numbers_file) if args.frame_numbers_file else None
+
     try:
         res = run_extract_pipeline(
             mp4_path=Path(args.mp4),
@@ -574,6 +693,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             per_frame_timeout_sec=args.per_frame_timeout,
             duration_overridden=duration_overridden,
             timecode_overridden=timecode_overridden,
+            frame_numbers_file=frame_numbers_file,
         )
     except Mp4ValidationError as exc:
         print(f"錯誤: {exc}", file=sys.stderr)

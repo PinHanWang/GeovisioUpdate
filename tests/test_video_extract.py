@@ -22,10 +22,13 @@ from src.video.extract import (
     Mp4ValidationError,
     VideoProbeInfo,
     build_frame_plan,
+    build_frame_plan_from_numbers,
     compute_frame_index,
     compute_frame_offset_sec,
     compute_frame_utc,
+    load_frame_numbers_file,
     main,
+    parse_args,
     run_extract_pipeline,
     validate_mp4_before_extract,
 )
@@ -257,6 +260,260 @@ class TestVideoExtract(unittest.TestCase):
             validation_overrides="expected_duration_sec=100.0±1.0",
         )
         self.assertEqual(specs[0].validation_overrides, "expected_duration_sec=100.0±1.0")
+
+    # ------------------------------------------------------------------
+    # 4. 第四批 Task 1：--frame-numbers-file 模式與既有行為不變驗證
+    # ------------------------------------------------------------------
+    def test_cli_frame_numbers_file_mutually_exclusive_with_count(self):
+        # 同時提供 --count 與 --frame-numbers-file 必須被 argparse 拒絕
+        with self.assertRaises(SystemExit) as ctx:
+            parse_args(
+                [
+                    "--mp4",
+                    "sample.mp4",
+                    "--start-json",
+                    "start.json",
+                    "--count",
+                    "10",
+                    "--frame-numbers-file",
+                    "frames.txt",
+                ]
+            )
+        self.assertEqual(ctx.exception.code, 2)
+
+        # 不提供 --frame-numbers-file 也不提供 --count 時，預設維持 count=60
+        args_default = parse_args(["--mp4", "sample.mp4", "--start-json", "start.json"])
+        self.assertEqual(args_default.count, 60)
+        self.assertIsNone(args_default.frame_numbers_file)
+
+        # 僅提供 --frame-numbers-file 時，count 為 None
+        args_file = parse_args(
+            ["--mp4", "sample.mp4", "--start-json", "start.json", "--frame-numbers-file", "frames.txt"]
+        )
+        self.assertIsNone(args_file.count)
+        self.assertEqual(args_file.frame_numbers_file, "frames.txt")
+
+    def test_load_frame_numbers_file_ignores_blank_and_comments(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "frame_numbers.txt"
+            p.write_text(
+                "\ufeff# 這是註解行\n"
+                "\n"
+                "  # 帶縮排的註解\n"
+                "18934\n"
+                "   \n"
+                "  19234  \n"
+                "19534\n",
+                encoding="utf-8",
+            )
+            nums = load_frame_numbers_file(p)
+            self.assertEqual(nums, [18934, 19234, 19534])
+
+            # 只有空行與註解應報錯
+            empty_p = Path(tmp) / "empty.txt"
+            empty_p.write_text("# only comment\n\n   \n", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                load_frame_numbers_file(empty_p)
+
+            # 非整數應報錯
+            bad_p = Path(tmp) / "bad.txt"
+            bad_p.write_text("18934\nnot_an_int\n", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                load_frame_numbers_file(bad_p)
+
+            # 負數應報錯
+            neg_p = Path(tmp) / "neg.txt"
+            neg_p.write_text("-1\n", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                load_frame_numbers_file(neg_p)
+
+    def test_frame_number_18934_exact_offset_and_continuous_seq(self):
+        start_dt = parse_utc_timestamp("2025-05-27T02:50:15.000Z")
+        expected_offset = Fraction(18934 * 1001, 30000)
+        self.assertEqual(compute_frame_offset_sec(18934, 30000, 1001), expected_offset)
+
+        specs = build_frame_plan_from_numbers(
+            frame_numbers=[18934, 19234, 35734],
+            start_dt=start_dt,
+            start_iso="2025-05-27T02:50:15.000Z",
+            start_source="start_time.json:creation_time",
+        )
+        self.assertEqual([s.seq for s in specs], [1, 2, 3])
+        self.assertEqual([s.filename for s in specs], ["pano_000001.jpg", "pano_000002.jpg", "pano_000003.jpg"])
+        self.assertEqual([s.frame_index for s in specs], [18934, 19234, 35734])
+        self.assertAlmostEqual(specs[0].offset_sec, float(expected_offset), places=9)
+        # 18934 * 1001 / 30000 = 631.764466... 秒 = 10 分 31.764 秒 -> 03:00:46.764Z
+        self.assertEqual(specs[0].utc_iso, "2025-05-27T03:00:46.764Z")
+
+    def test_frame_numbers_file_out_of_range_aborts_before_ffmpeg(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fake_mp4 = root / "sample.mp4"
+            fake_mp4.write_bytes(b"mp4")
+            start_json = root / "start_time.json"
+            start_json.write_text(json.dumps({"creation_time": "2025-05-27T02:50:15.000Z"}), encoding="utf-8")
+            # 總影格數 nb_frames=70363，有效範圍 0..70362；70363 已超出範圍
+            fn_file = root / "frames_bad.txt"
+            fn_file.write_text("18934\n70363\n", encoding="utf-8")
+            out_dir = root / "out_bad"
+            called_ffmpeg = False
+
+            def _fake_run(cmd, **kwargs):
+                nonlocal called_ffmpeg
+                if "ffprobe" in str(cmd[0]).lower():
+                    return MagicMock(returncode=0, stdout=_ffprobe_json_from_probe(_valid_probe()), stderr="")
+                called_ffmpeg = True
+                return MagicMock(returncode=0, stdout="", stderr="")
+
+            with patch("src.video.extract.subprocess.run", side_effect=_fake_run):
+                rc = main(
+                    [
+                        "--mp4",
+                        str(fake_mp4),
+                        "--start-json",
+                        str(start_json),
+                        "--out",
+                        str(out_dir),
+                        "--frame-numbers-file",
+                        str(fn_file),
+                    ]
+                )
+
+            self.assertEqual(rc, 2)
+            self.assertFalse(called_ffmpeg)
+            self.assertFalse((out_dir / "manifest.csv").exists())
+
+    def test_frame_numbers_file_still_runs_mp4_validation_checks(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fake_mp4 = root / "bad.mp4"
+            fake_mp4.write_bytes(b"mp4")
+            start_json = root / "start_time.json"
+            start_json.write_text(json.dumps({"creation_time": "2025-05-27T02:50:15.000Z"}), encoding="utf-8")
+            fn_file = root / "frames_ok.txt"
+            fn_file.write_text("18934\n", encoding="utf-8")
+            out_dir = root / "out_bad_mp4"
+            called_ffmpeg = False
+
+            def _fake_run(cmd, **kwargs):
+                nonlocal called_ffmpeg
+                if "ffprobe" in str(cmd[0]).lower():
+                    return MagicMock(
+                        returncode=0,
+                        stdout=_ffprobe_json_from_probe(_valid_probe(timecode="00:00:00:00")),
+                        stderr="",
+                    )
+                called_ffmpeg = True
+                return MagicMock(returncode=0, stdout="", stderr="")
+
+            with patch("src.video.extract.subprocess.run", side_effect=_fake_run):
+                rc = main(
+                    [
+                        "--mp4",
+                        str(fake_mp4),
+                        "--start-json",
+                        str(start_json),
+                        "--out",
+                        str(out_dir),
+                        "--frame-numbers-file",
+                        str(fn_file),
+                    ]
+                )
+
+            self.assertEqual(rc, 2)
+            self.assertFalse(called_ffmpeg)
+            self.assertFalse((out_dir / "manifest.csv").exists())
+
+    def test_frame_numbers_file_end_to_end_and_legacy_mode_unchanged(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fake_mp4 = root / "sample.mp4"
+            fake_mp4.write_bytes(b"mp4")
+            start_json = root / "start_time.json"
+            start_json.write_text(
+                json.dumps(
+                    {
+                        "source_insv": "VID_20250527_105015_00_005.insv",
+                        "creation_time": "2025-05-27T02:50:15.000Z",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            fn_file = root / "frames_ann.txt"
+            fn_file.write_text("# 註解\n\n18934\n19234\n70362\n", encoding="utf-8")
+            out_new = root / "out_new"
+            out_legacy = root / "out_legacy"
+            ffmpeg_cmds_new = []
+            ffmpeg_cmds_legacy = []
+
+            def _make_fake_run(collector):
+                def _fake_run(cmd, **kwargs):
+                    if "ffprobe" in str(cmd[0]).lower():
+                        return MagicMock(returncode=0, stdout=_ffprobe_json_from_probe(_valid_probe()), stderr="")
+                    collector.append(list(cmd))
+                    Path(cmd[-1]).write_bytes(b"\xff\xd8\xff\xe0FAKEJPG")
+                    return MagicMock(returncode=0, stdout="", stderr="")
+                return _fake_run
+
+            # (A) 新模式：--frame-numbers-file
+            with patch("src.video.extract.subprocess.run", side_effect=_make_fake_run(ffmpeg_cmds_new)):
+                rc_new = main(
+                    [
+                        "--mp4",
+                        str(fake_mp4),
+                        "--start-json",
+                        str(start_json),
+                        "--out",
+                        str(out_new),
+                        "--frame-numbers-file",
+                        str(fn_file),
+                    ]
+                )
+            self.assertEqual(rc_new, 0)
+            self.assertEqual(len(ffmpeg_cmds_new), 3)
+            with (out_new / "manifest.csv").open("r", encoding="utf-8") as f:
+                rows_new = list(csv.DictReader(f))
+            expected_headers = [
+                "filename",
+                "seq",
+                "frame_index",
+                "utc_time",
+                "offset_sec",
+                "start_time_source",
+                "start_time_utc",
+                "validation_overrides",
+            ]
+            self.assertEqual(list(rows_new[0].keys()), expected_headers)
+            self.assertEqual([r["seq"] for r in rows_new], ["1", "2", "3"])
+            self.assertEqual([r["filename"] for r in rows_new], ["pano_000001.jpg", "pano_000002.jpg", "pano_000003.jpg"])
+            self.assertEqual([r["frame_index"] for r in rows_new], ["18934", "19234", "70362"])
+            self.assertEqual(rows_new[0]["utc_time"], "2025-05-27T03:00:46.764Z")
+            self.assertEqual(rows_new[0]["offset_sec"], f"{float(Fraction(18934 * 1001, 30000)):.6f}")
+
+            # (B) 舊模式：不帶 --frame-numbers-file，透過 main() 使用 --count 3，驗證行為與欄位完全不變
+            with patch("src.video.extract.subprocess.run", side_effect=_make_fake_run(ffmpeg_cmds_legacy)):
+                rc_legacy = main(
+                    [
+                        "--mp4",
+                        str(fake_mp4),
+                        "--start-json",
+                        str(start_json),
+                        "--out",
+                        str(out_legacy),
+                        "--count",
+                        "3",
+                    ]
+                )
+            self.assertEqual(rc_legacy, 0)
+            self.assertEqual(len(ffmpeg_cmds_legacy), 3)
+            with (out_legacy / "manifest.csv").open("r", encoding="utf-8") as f:
+                rows_legacy = list(csv.DictReader(f))
+            self.assertEqual(list(rows_legacy[0].keys()), expected_headers)
+            self.assertEqual([r["seq"] for r in rows_legacy], ["1", "2", "3"])
+            self.assertEqual([r["frame_index"] for r in rows_legacy], ["0", "30", "60"])
+            self.assertEqual(rows_legacy[0]["utc_time"], "2025-05-27T02:50:15.000Z")
+            self.assertEqual(rows_legacy[1]["utc_time"], "2025-05-27T02:50:16.001Z")
+            self.assertEqual(rows_legacy[2]["utc_time"], "2025-05-27T02:50:17.002Z")
 
 
 if __name__ == "__main__":
