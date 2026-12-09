@@ -35,6 +35,7 @@
 | B1 回填 Part 1 | ✅ 完成（dry-run、照片上傳防護、限制僅回填模式），**已同步主線**，32 個測試通過 | — |
 | B1 回填 Part 2 | ⏸ 未開始 | **你**：準備兩組已上傳過的 CSV（小：≤30 張含一張多辨識框；中型：500~1,000 張）並說明 CAR 或 MOTORCYCLE，再說「可以開始 Part 2」|
 | 360 影像第一批（P0～P2） | 📄 **交接文件已備（2026-12-09）**：骨架與設定、insv 內嵌 GPS 讀取、從 Studio 匯出的 mp4 抽前 60 張；本批不上傳。依據 `docs/plans/360影像上傳與影片前處理規劃.md`。文件：`2026-12-09-360-pano-batch1-p0-p2.md` | **Gemini**：依文件實作（分支 `feature/360-pano-upload`）；完成後由 Claude 審查，通過才開第二批 |
+| 360 影像第二批（P3～P4） | 📄 **交接文件已備（2026-12-09）**：第一批審查通過後，做 GPS 內插與方位角、方向驗證素材、寫入 EXIF 與 XMP GPano、輸出標準 JSONL 與 360 範本；本批仍不上傳。文件：`2026-12-09-360-pano-batch2-p3-p4.md` | **Gemini**：依文件實作（分支 `feature/360-pano-upload`，起點 `fb7bb11`）；方向驗證由 **Claude 與 Peter** 看 `F:\pano_prep\geo\direction_check\` 判斷 |
 
 ## 執行順序（一條線）
 
@@ -53,7 +54,7 @@
 | `D:\MyProject\GeovisioUpdate` | `upgrade/geovisio-2.15` | 主目錄：文件、P1b、P2、P3 |
 | `D:\MyProject\GeovisioUpdate-b1` | `upgrade/geovisio-2.15-b1-backfill` | B1，刻意沒有 `.env` |
 | `D:\MyProject\GeovisioUpdate-b2` | `upgrade/geovisio-2.15-b2-adapter` | B2，刻意沒有 `.env` |
-| `D:\MyProject\GeovisioUpdate` | `feature/360-pano-upload`（從 `main` 開出） | 360 影像前處理與上傳，目前為第一批 |
+| `D:\MyProject\GeovisioUpdate` | `feature/360-pano-upload`（從 `main` 開出） | 360 影像前處理與上傳，第一批已完成，進行第二批 |
 
 啟動 Gemini 前先 `cd` 到對應資料夾。
 
