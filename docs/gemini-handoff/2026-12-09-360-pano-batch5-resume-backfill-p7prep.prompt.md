@@ -16,7 +16,7 @@
 3. **不得有任何真實上傳或寫入伺服器，不得連線任何 GeoVisio 伺服器、不得碰資料庫、不得印出 `.env` 內容與 token、不得執行 `python -m src.main`（只能 `--help`）。`python -m src.pano` 只能加 `--dry-run`。任何指令若會發出網路請求，立刻停止並回報。**
 4. 平面上傳相關檔案、adapter、API client（含 `GeoVisioAPIClient`）、`schema.py` 一律不得修改；不得匯入或呼叫 `ImageUploader`。需要 API client 沒有的呼叫時，在 `src/pano` 內用注入的 `ClientSession` 自己組。
 5. `Settings` 與 `config.toml` 只能新增行，不改既有行；其他模組一律用 `Settings.ATTR`，不得呼叫 `os.getenv()`；不得新增第三方套件。
-6. 護欄（埠白名單、禁用埠、標題前綴、確認目標、並發上限、單次張數上限）不得放寬，也不得新增繞過旗標；所有新模式都要經過同一組護欄。護欄的預設值一律不動。
+6. 護欄（埠白名單、禁用埠、標題前綴、確認目標、並發上限、單次張數上限）不得放寬，也不得新增繞過旗標；所有新模式都要經過同一組護欄。護欄的預設值一律不動（**唯一例外：單次上限改為 100**，見交接檔「單次上限決定」一節，並附測試）。
 7. 隱藏序列的 PATCH body 是 `{"visible": "false"}`，**必須是字串**；布林 `false` 會被伺服器拒絕。
 8. 改任何既有 symbol 前先跑 GitNexus `impact`；commit 前跑 `detect_changes`。
 9. 開始前先跑 `pytest -q` 記錄基準；你的修改不得讓通過數減少。既有失敗不要修。

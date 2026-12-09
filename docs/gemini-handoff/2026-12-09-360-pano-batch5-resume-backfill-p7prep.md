@@ -41,21 +41,21 @@
 6. `--limit` 與 `max_pictures_per_run` 的新語意為「**本次實際會處理（尚未完成）的張數上限**」，仍是單次最多新寫入張數，沒有放寬上限。
 7. 起點不校正、heading 計算、keyname 規則、`isBlurred = true`、模型名稱等一律沿用，不得改動。
 
-## 單次上限決定（待 Peter，決定前不派 Gemini）
+## 單次上限決定（Peter 已決定：選項 B，上限 100）
 
 目前 `src/pano/guards.py` 的 `HARD_MAX_PICTURES_PER_RUN = 20` 是程式常數，`config.toml` 的 `max_pictures_per_run` 只能更小，不能更大。整段約 1255 張：
 
 - **選項 A：維持 20。** 約需執行 63 次；本文件所有 `--limit 100` 範例與 dry-run 改用 20。
 - **選項 B：Peter 明確同意提高為某個值（建議 100）。** 這是本批**唯一允許的護欄修改**：Task 4 內修改 `HARD_MAX_PICTURES_PER_RUN` 與 `config.toml` 預設，附單元測試（新上限被擋、上限內通過、`--limit` 超過上限被擋、dry-run 與非 dry-run 一致），其餘護欄一概不動。
 
-決定結果：（待填）
+**決定結果：選項 B。單次上限提高為 100**（Peter，2026-12-09）。這是本批**唯一允許的護欄修改**：Task 4 內把 `guards.py` 的 `HARD_MAX_PICTURES_PER_RUN` 改為 100，`config.toml` 的 `max_pictures_per_run` 預設同步改為 100（這是本批唯一允許改動既有行的設定），其餘護欄（埠白名單、禁用埠、標題前綴、確認目標、並發上限）一概不動。必須附測試：101 張被擋、100 張通過、`--limit 101` 被擋、dry-run 與非 dry-run 結果一致。
 
 ## 全域限制
 
 1. **分支：** 在 `feature/360-pano-upload` 工作。**絕不 push、絕不 merge 到 `main`、不建 PR。**
 2. **不得有任何真實上傳或寫入伺服器**，不得連線任何 GeoVisio 伺服器、不得碰資料庫、不得印出 `.env` 內容與 token、**不得執行 `python -m src.main`**（只能 `--help`）。`python -m src.pano` 只能加 `--dry-run`。任何指令若會發出網路請求，立刻停止並回報。
 3. **不得修改：** `src/main.py`、`src/upload_pipeline.py`、`src/api/*`、`src/adapters/*`（`README.md` 除外）、`src/models/schema.py`、`src/preprocessing/*`、`src/optimization/*`。**不得修改 `GeoVisioAPIClient`**；需要它沒有的呼叫（例如讀取照片、序列 PATCH）時，在 `src/pano` 內用注入的 `ClientSession` 自己組請求。不得匯入或呼叫 `ImageUploader`。
-4. **允許修改的既有檔案：** `src/pano/uploader.py`、`src/pano/__main__.py`、`src/pano/guards.py`、`src/pano/README.md`、`src/video/select_frames.py`（僅新增功能）、`src/video/extract.py`（僅新增 `--seq-start` 參數）、`src/config/settings.py` 與 `config.toml`（**只能新增行**，不改既有行）、`.env.example`、`src/video/README.md`。**允許新增：** `src/pano/` 下新檔案與對應測試檔。其餘不動。
+4. **允許修改的既有檔案：** `src/pano/uploader.py`、`src/pano/__main__.py`、`src/pano/guards.py`、`src/pano/README.md`、`src/video/select_frames.py`（僅新增功能）、`src/video/extract.py`（僅新增 `--seq-start` 參數）、`src/video/embed_metadata.py`（僅新增 `--sequence-title` 參數）、`src/config/settings.py` 與 `config.toml`（**只能新增行**，不改既有行）、`.env.example`、`src/video/README.md`。**允許新增：** `src/pano/` 下新檔案與對應測試檔。其餘不動。
 5. 設定走 `Settings`：其他模組用 `Settings.ATTR`，**不得呼叫 `os.getenv()`**；浮點數用 `_env_float`。**不得新增第三方套件。**
 6. 型別標注、繁體中文注釋與 commit 說明，commit 首行 ≤ 50 字元，一個 commit 一件事，讀 `~/.gitmessage`。**每個 Task 一個 commit。文件與程式檔一律用 LF 行尾；不得在檔案路徑字串中使用未跳脫的反斜線（請用原始字串或 `pathlib`）。**
 7. 改既有 symbol 前先跑 GitNexus `impact`；commit 前跑 `detect_changes`。索引可能過期，同時用 grep 列出呼叫端。
@@ -128,9 +128,13 @@
 
 **風險（未驗證，P6c 由 Claude 實測）：** 伺服器可能對相鄰照片依軌跡重算 `view:azimuth`，且重算可能發生在後面的照片上傳之後；手動 `PATCH heading` 之後是否被重算覆蓋也未驗證。因此本 Task 採「每張一律設定＋序列結束時流程內驗證」，不採「相同就跳過」。
 
-1. `config.toml` 的 `[pano]` 新增 `patch_heading_after_ready = true`，`Settings` 新增 `PANO_PATCH_HEADING_AFTER_READY`（預設 `true`）與 `heading_tolerance_deg = 1.0`（`PANO_HEADING_TOLERANCE_DEG`，浮點，用 `_env_float`）。
+1. `config.toml` 的 `[pano]` 新增 `patch_heading_after_ready = true`，`Settings` 新增 `PANO_PATCH_HEADING_AFTER_READY`（預設 `true`）與 `heading_tolerance_deg = 1.0`（`PANO_HEADING_TOLERANCE_DEG`，浮點，用 `_env_float`）、`heading_verify_tail_k = 3`（`PANO_HEADING_VERIFY_TAIL_K`，整數）。
 2. **逐張設定（a）：** 照片 `ready` 且語意、辨識框處理完之後（順序固定為 ready → 語意 → 辨識框 → heading），若記錄有 `heading`：**一律**送 `PATCH /api/collections/{cid}/items/{iid}`，body `{"heading": <record.normalized_heading，整數>}`，**不做「與伺服器相同就跳過」**。使用 `GeoVisioAPIClient.update_item_metadata(collection_id, item_id, heading=...)`；**它回傳 bool、失敗只記 log 不丟例外，必須以回傳值判斷成功與否**。使用的 client 必須是第三批 `create_pano_api_client`（明確 `dry_run=False`）建立的，不得被 `Settings.BACKFILL_DRY_RUN` 靜默攔截。
-3. **序列結束驗證（b）：** 同一個序列在本次執行內的最後一張完成後（仍在同一次執行中），對本次處理的該序列全部照片重新讀 `view:azimuth`（用 Task 1 的 `fetch_item_state`），與 `record.normalized_heading` 比對；**比對用圓周差**（`d = abs(a - b) % 360; d = min(d, 360 - d)`），`d > heading_tolerance_deg` 視為不一致，不一致的再送一次 `PATCH` 並再讀回確認一次。仍不一致的記為「方位角未設定」。
+3. **執行結束驗證（b），分批時的範圍：** 整段是**同一個序列、會分成很多次執行**（每次最多單次上限張），所以「這一次執行結束」不等於「序列結束」。若伺服器在後續照片上傳後才重算前面照片的 `view:azimuth`，前一次執行驗證通過的照片仍可能被下一次執行新增的相鄰照片改掉。因此兩層驗證都要做（仍在同一次上傳執行內完成，不算另跑一輪修正）：
+   1. **每次執行結束：** 驗證範圍＝本次處理的照片＋**同序列在狀態檔裡最近完成的 `heading_verify_tail_k` 張**（預設 3，涵蓋重算可能影響的相鄰照片）。用 Task 1 的 `fetch_item_state` 重新讀 `view:azimuth`，與 `record.normalized_heading` 比對。
+   2. **最後一批（該序列已沒有未完成記錄時）：** 額外對**整個序列全部照片**讀回一次（只讀；不一致才補 PATCH），並在摘要中標明「整序列驗證」。
+   3. 比對用**圓周差**（`d = abs(a - b) % 360; d = min(d, 360 - d)`），`d > heading_tolerance_deg` 視為不一致；不一致的再送一次 `PATCH` 並讀回確認一次；仍不一致的記為「方位角未設定」。
+   4. 驗證範圍內若有照片沒有對應的 JSONL 記錄（例如記錄不在本次輸入內），略過並記錄，不得中止。
 4. **狀態檔：** 新增欄位 `heading_done`：只有在 PATCH 回傳成功**且**序列結束驗證讀回一致時才寫 `True`；記錄沒有 `heading` 時視為 `True`。續傳時 `heading_done=False` 的照片要補做（同樣走 2、3）。
 5. **失敗處理：** 查詢失敗、PATCH 失敗**不得中止整張或整批，也不影響已寫入的語意與辨識框**；記為「方位角未設定」並彙總回報（含 `keyname`、伺服器讀到的值、我們的值）。
 6. `--mode heading`（Task 2，修復工具）與本 Task **共用同一個**「圓周差比對、PATCH、讀回確認」函式。
@@ -138,7 +142,7 @@
 8. 輸出摘要新增：方位角已設定、序列結束時修正、失敗的張數，並列出序列結束驗證時發現不一致的張數（這個數字對 Peter 判斷伺服器是否重算很重要，請清楚輸出）。
 9. 請求量：每張多 1 次 PATCH、序列結束時每張多 1 次 GET，另有辨識框查詢；Task 4 的進度與預估剩餘時間要把這些請求算進去（以實測的平均每張耗時為準，不要用估計值）。
 
-**完成條件：** 單元測試（全部 mock）涵蓋：順序為 ready → 語意 → 辨識框 → heading；每張有 heading 的照片一律送 PATCH（body 為整數）；沒有 heading 的記錄不處理；PATCH 回傳 False 不中止且 `heading_done=False`；序列結束時圓周差比對（359 與 0、容差邊界 1.0）；不一致時再 PATCH 並讀回；讀回仍不一致記為未設定；續傳會補做；開關關閉時不查詢也不 PATCH；使用的 client 是 `dry_run=False`（即使 `Settings.BACKFILL_DRY_RUN` 為真也會真的送出）。
+**完成條件：** 單元測試（全部 mock）涵蓋：順序為 ready → 語意 → 辨識框 → heading；每張有 heading 的照片一律送 PATCH（body 為整數）；沒有 heading 的記錄不處理；PATCH 回傳 False 不中止且 `heading_done=False`；每次執行結束驗證涵蓋「本次處理＋最近 K 張」（含前一次執行已完成的照片被改掉的情境）；最後一批做整序列驗證且摘要標明；圓周差比對（359 與 0、容差邊界 1.0）；不一致時再 PATCH 並讀回；讀回仍不一致記為未設定；續傳會補做；開關關閉時不查詢也不 PATCH；使用的 client 是 `dry_run=False`（即使 `Settings.BACKFILL_DRY_RUN` 為真也會真的送出）。
 
 **停止條件：** 需要修改 `src/api/*`。
 
@@ -164,9 +168,10 @@
 2. 行為：必留影格**一律保留**（不受 `min_move_m` 約束）；一般候選影格若與任一必留影格的時間差小於 `mandatory_exclusion_sec` 就丟棄；其餘照原有「距離上一張保留影格不足 `min_move_m` 就跳過」的規則，**距離以前一張實際保留的影格（含必留）計算**。輸出的影格編號檔依影格編號遞增排序，且不重複。
 3. 報告（`select_report.md`）新增：必留張數、因靠近必留影格而丟棄的張數。
 4. **`src/video/extract.py` 新增參數 `--seq-start <整數>`（預設 1）：** 輸出檔名 `pano_{seq:06d}.jpg` 與 `manifest.csv` 的 `seq` 從該值起算。目前每次執行都從 1 起算，分段抽幀會覆蓋同名檔；新參數讓分段時序號連續。不帶時行為與現在完全相同。
-5. **不帶新參數時，`select_frames` 與 `extract` 的行為都與現在完全相同。**
+5. **`src/video/embed_metadata.py` 新增參數 `--sequence-title <字串>`：** 給定時，輸出的每筆 JSONL 記錄加上標準格式本來就有的選填欄位 `sequence_title`（`StandardSchemaAdapter` 會優先使用它當序列標題，見 `src/adapters/README.md`）；**不得新增任何其他欄位**。不給時輸出與現在完全相同。
+6. **不帶新參數時，`select_frames`、`extract`、`embed_metadata` 的行為都與現在完全相同。**
 
-**完成條件：** 單元測試涵蓋：`--seq-start` 讓檔名與 `seq` 連續、預設值不變；必留影格在靜止期間仍保留；靠近必留影格的一般影格被丟棄；輸出排序且無重複；不帶新參數時輸出與舊版逐筆相同。
+**完成條件：** 單元測試涵蓋：`--sequence-title` 讓每筆記錄多出 `sequence_title` 且經 `StandardSchemaAdapter` 載入後序列標題等於該字串、不給時輸出逐筆相同；`--seq-start` 讓檔名與 `seq` 連續、預設值不變；必留影格在靜止期間仍保留；靠近必留影格的一般影格被丟棄；輸出排序且無重複；不帶新參數時輸出與舊版逐筆相同。
 
 **停止條件：** 需要改變不帶新參數時的既有輸出。
 
@@ -177,7 +182,7 @@
 1. **必留影格檔：** 由 `H:\DCIM\Camera01\output\detections.jsonl` 的不重複 `frame_idx` 加上 18934，排序後寫成 `mandatory_frames.txt`（57 行）。
 2. **選取：** `select_frames` 全片（不加 `--max-seconds`），帶 `--mandatory-frames-file`，輸出 `frame_numbers_full.txt` 與報告。回報：候選、保留、跳過、必留張數。
 3. **抽幀：** 用 `extract.py` 的指定影格模式抽出全部保留影格。**這一步要讀 38 GB 的 mp4，耗時可能很長：先抽前 20 張計時，估算全部耗時並回報；單張超過 60 秒就停止並回報。** 長時間執行請用背景方式並每 5 分鐘輸出進度；分成每 200 張一段執行，用 Task 5 的 `--seq-start` 讓段與段之間的檔名與 `seq` 連續（每段的影格編號檔為 `frame_numbers_full.txt` 的對應區間），並在每段完成後核對沒有覆蓋或缺號。
-4. 依序執行 `geo_align`、`embed_metadata`（序列 ID 用 `pano_005_006_20250527`）、`convert_detections`（對 57 格寫辨識框，`--model-name YoloTraffic-test`），產出 `pano_out\`、`records.jsonl`、`records_annotated.jsonl`。
+4. 依序執行 `geo_align`、`embed_metadata`（序列 ID 用 `pano_005_006_20250527`，**`--sequence-title 全景影像巡檢測試`**；正式標題由上傳時的 `--title-prefix 20250527_` 與它組成 `20250527_全景影像巡檢測試`，這是 Peter 指定的標題格式「日期_全景影像巡檢測試」）、`convert_detections`（對 57 格寫辨識框，`--model-name YoloTraffic-test`），產出 `pano_out\`、`records.jsonl`、`records_annotated.jsonl`。
 5. **全數檢查：** 對 `pano_out\` 內全部 JPG 做上傳前中繼資料檢查（可用 `src.pano` 內的 `preflight_check_images`，只讀），回報通過與拒絕張數；對 `records_annotated.jsonl` 用既有 `StandardSchemaAdapter().load_batches(Path)` 驗證（記錄數、序列數、辨識框總數、驗證錯誤；測試用 monkeypatch 清掉 `IMAGE_BASE_PATH`）。
 6. **dry-run：** `python -m src.pano --input F:\pano_prep\full\records_annotated.jsonl --images F:\pano_prep\full\pano_out --dry-run --limit <單次上限>`，貼出完整輸出。
 7. 回報：全部張數、`pano_out\` 總大小、`F:` 剩餘空間、各步驟耗時、heading 為空的張數、時間與位置是否單調。
@@ -189,7 +194,7 @@
 ## 範圍外（不要做）
 
 1. 任何真實上傳、對任何 GeoVisio 環境的寫入或刪除，包括刪除測試序列。
-2. 解除或繞過任何護欄、修改護欄的預設值（`allowed_ports`、`blocked_ports`、`title_prefix`、`max_pictures_per_run`、`max_concurrent` 一律不動）。
+2. 解除或繞過任何護欄、修改護欄的預設值（`allowed_ports`、`blocked_ports`、`title_prefix`、`max_concurrent` 一律不動；**唯一例外：單次上限改為 100，見「單次上限決定」一節**）。
 3. 辨識本身（跑 YOLO）、處理 `segments_px`、跨邊緣框拆分。
 4. 修改平面上傳程式、adapter、API client、`schema.py`。
 5. 新增第三方套件。
