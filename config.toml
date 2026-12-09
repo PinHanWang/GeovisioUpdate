@@ -184,3 +184,15 @@ frame_rate_den = 1001                # 預期影格率分母
 expected_width = 7680                # 預期全景影像寬度（像素）
 expected_height = 3840               # 預期全景影像高度（像素）
 expected_timecode_check = true       # 抽幀前是否檢查起始 timecode
+
+# ============================================================
+# 360 全景上傳 (src/pano/) 設定
+# ============================================================
+[pano]
+title_prefix = "__test_360_"              # 序列標題前綴（非 dry-run 不可為空）
+max_concurrent = 1                        # 上傳最大並發數（預設 1，硬上限 2）
+max_pictures_per_run = 20                 # 單次執行張數上限
+allowed_ports = [13000]                   # 允許上傳的目標埠白名單（fail-closed，無覆蓋旗標）
+blocked_ports = [3000, 5000, 5001, 5446]  # 禁止上傳的目標埠黑名單（第二層防護，無覆蓋旗標）
+send_gpano_overrides = true               # 是否於上傳表單送出 override_Xmp.GPano.*
+is_blurred = true                         # 上傳表單 isBlurred（暫定 true）

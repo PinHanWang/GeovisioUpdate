@@ -282,6 +282,21 @@ class Settings:
     VIDEO_PREP_EXPECTED_HEIGHT: int           = _env_int("VIDEO_PREP_EXPECTED_HEIGHT",           "video_prep.expected_height",         3840)
     VIDEO_PREP_EXPECTED_TIMECODE_CHECK: bool  = _env_bool("VIDEO_PREP_EXPECTED_TIMECODE_CHECK",  "video_prep.expected_timecode_check", True)
 
+    # ========================================
+    # 360 全景上傳 (src/pano/) 設定
+    # ========================================
+    # 環境特定值（狀態檔資料夾，.env 設定；預設空，不可指向 D 槽或 repo 內）
+    PANO_STATE_DIR: str = os.getenv("PANO_STATE_DIR", "")
+
+    # 可調校與護欄參數（config.toml [pano]；埠白名單／黑名單 fail-closed，缺漏時退回安全預設）
+    PANO_TITLE_PREFIX: str              = _env_str("PANO_TITLE_PREFIX",         "pano.title_prefix",         "__test_360_")
+    PANO_MAX_CONCURRENT: int            = _env_int("PANO_MAX_CONCURRENT",       "pano.max_concurrent",       1)
+    PANO_MAX_PICTURES_PER_RUN: int      = _env_int("PANO_MAX_PICTURES_PER_RUN", "pano.max_pictures_per_run", 20)
+    PANO_ALLOWED_PORTS: tuple[int, ...] = tuple(int(p) for p in (_cfg_get("pano.allowed_ports") if _cfg_get("pano.allowed_ports") is not None else (13000,)))
+    PANO_BLOCKED_PORTS: tuple[int, ...] = tuple(int(p) for p in (_cfg_get("pano.blocked_ports") if _cfg_get("pano.blocked_ports") is not None else (3000, 5000, 5001, 5446)))
+    PANO_SEND_GPANO_OVERRIDES: bool     = _env_bool("PANO_SEND_GPANO_OVERRIDES", "pano.send_gpano_overrides", True)
+    PANO_IS_BLURRED: bool               = _env_bool("PANO_IS_BLURRED",           "pano.is_blurred",           True)
+
     # ============================================================
 
     @classmethod
