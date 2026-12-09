@@ -48,14 +48,28 @@
 - **選項 A：維持 20。** 約需執行 63 次；本文件所有 `--limit 100` 範例與 dry-run 改用 20。
 - **選項 B：Peter 明確同意提高為某個值（建議 100）。** 這是本批**唯一允許的護欄修改**：Task 4 內修改 `HARD_MAX_PICTURES_PER_RUN` 與 `config.toml` 預設，附單元測試（新上限被擋、上限內通過、`--limit` 超過上限被擋、dry-run 與非 dry-run 一致），其餘護欄一概不動。
 
-**決定結果：選項 B。單次上限提高為 100**（Peter，2026-12-09）。這是本批**唯一允許的護欄修改**：Task 4 內把 `guards.py` 的 `HARD_MAX_PICTURES_PER_RUN` 改為 100，`config.toml` 的 `max_pictures_per_run` 預設同步改為 100（這是本批唯一允許改動既有行的設定），其餘護欄（埠白名單、禁用埠、標題前綴、確認目標、並發上限）一概不動。必須附測試：101 張被擋、100 張通過、`--limit 101` 被擋、dry-run 與非 dry-run 結果一致。
+**決定結果：選項 B。單次上限提高為 100**（Peter，2026-12-09）。這是本批**唯一允許的護欄修改**，其餘護欄（埠白名單、禁用埠、標題前綴、確認目標、並發上限）一概不動。
+
+**允許修改的既有行（僅限這些，逐一列出於回報）：**
+1. `src/pano/guards.py` 約第 29 行：`HARD_MAX_PICTURES_PER_RUN = 20` → `100`。
+2. `src/config/settings.py` 約第 295 行：`PANO_MAX_PICTURES_PER_RUN` 的預設值 `20` → `100`（否則設定缺項時會退回 20）。**這是全域限制第 4 點「`settings.py` 只能新增行」的唯一例外。**
+3. `config.toml` 約第 195 行：`max_pictures_per_run = 20` → `100`（同上，唯一允許改動的既有行）。
+4. `src/pano/README.md`（約第 95 行寫「硬上限 20」）與 `src/pano/__main__.py` 內寫死或顯示上限的文字（約第 133、446 行附近，目前用 Settings 值；請核對輸出文字，不得留下「20」的寫死說明）。
+5. 既有測試 `tests/test_pano_guards.py`（約第 93、123 行斷言預設 20；約第 205～211 行 `validate_picture_count(21)`、`limit=21` 被擋）：**允許把這些既有斷言的預期值改為 100／101**，並**逐一列出每個被修改的斷言與原因**；護欄測試被改動，審查者會特別檢查，不得因此削弱任何檢查。其他測試若因預設值變動需要調整，同樣逐一列出。
+6. Task 0 要先列出**所有**寫死 20 的位置（含測試、文件、字串），Task 4 修改前以該清單為準。
+
+**必須附測試（在原有 101 被擋、100 通過、`--limit 101` 被擋、dry-run 與非 dry-run 一致之外，補強以下）：**
+1. `config.toml` 設定值大於硬上限（例如 500）時仍被截為 100。
+2. 設定值小於 100（例如 50）時以 50 為準。
+3. 整段 JSONL 共 1255 筆（全部待處理）且不帶 `--limit`：以「待處理張數」比對（1255 > 100）**會被擋，不是默默截取前 100 筆**。
+4. `--limit` 為 0 或負數維持被擋。
 
 ## 全域限制
 
 1. **分支：** 在 `feature/360-pano-upload` 工作。**絕不 push、絕不 merge 到 `main`、不建 PR。**
 2. **不得有任何真實上傳或寫入伺服器**，不得連線任何 GeoVisio 伺服器、不得碰資料庫、不得印出 `.env` 內容與 token、**不得執行 `python -m src.main`**（只能 `--help`）。`python -m src.pano` 只能加 `--dry-run`。任何指令若會發出網路請求，立刻停止並回報。
 3. **不得修改：** `src/main.py`、`src/upload_pipeline.py`、`src/api/*`、`src/adapters/*`（`README.md` 除外）、`src/models/schema.py`、`src/preprocessing/*`、`src/optimization/*`。**不得修改 `GeoVisioAPIClient`**；需要它沒有的呼叫（例如讀取照片、序列 PATCH）時，在 `src/pano` 內用注入的 `ClientSession` 自己組請求。不得匯入或呼叫 `ImageUploader`。
-4. **允許修改的既有檔案：** `src/pano/uploader.py`、`src/pano/__main__.py`、`src/pano/guards.py`、`src/pano/README.md`、`src/video/select_frames.py`（僅新增功能）、`src/video/extract.py`（僅新增 `--seq-start` 參數）、`src/video/embed_metadata.py`（僅新增 `--sequence-title` 參數）、`src/config/settings.py` 與 `config.toml`（**只能新增行**，不改既有行）、`.env.example`、`src/video/README.md`。**允許新增：** `src/pano/` 下新檔案與對應測試檔。其餘不動。
+4. **允許修改的既有檔案：** `src/pano/uploader.py`、`src/pano/__main__.py`、`src/pano/guards.py`、`src/pano/README.md`、`src/video/select_frames.py`（僅新增功能）、`src/video/extract.py`（僅新增 `--seq-start` 參數）、`src/video/embed_metadata.py`（僅新增 `--sequence-title` 參數）、`src/config/settings.py` 與 `config.toml`（**只能新增行**；唯一例外是「單次上限決定」一節列出的 `PANO_MAX_PICTURES_PER_RUN` 與 `max_pictures_per_run` 兩行預設值）、`.env.example`、`src/video/README.md`。**允許新增：** `src/pano/` 下新檔案與對應測試檔。其餘不動。
 5. 設定走 `Settings`：其他模組用 `Settings.ATTR`，**不得呼叫 `os.getenv()`**；浮點數用 `_env_float`。**不得新增第三方套件。**
 6. 型別標注、繁體中文注釋與 commit 說明，commit 首行 ≤ 50 字元，一個 commit 一件事，讀 `~/.gitmessage`。**每個 Task 一個 commit。文件與程式檔一律用 LF 行尾；不得在檔案路徑字串中使用未跳脫的反斜線（請用原始字串或 `pathlib`）。**
 7. 改既有 symbol 前先跑 GitNexus `impact`；commit 前跑 `detect_changes`。索引可能過期，同時用 grep 列出呼叫端。
@@ -100,7 +114,7 @@
 3. **`heading`（修復工具，非主要流程；主要流程見 Task 3b）：** 對每筆有 `heading` 的記錄，先讀伺服器的 `view:azimuth`；與 `record.normalized_heading` 的**圓周差**大於 `heading_tolerance_deg` 才送 `PATCH /api/collections/{cid}/items/{iid}`，body `{"heading": <整數>}`（可用既有 `GeoVisioAPIClient.update_item_metadata(collection_id, item_id, heading=...)`，注意它會四捨五入並限制在 0～360）；輸出已修正、本來就相同、失敗、無 heading 的張數。
 4. **`visibility`：** 必須帶 `--visible true` 或 `--visible false`；對 JSONL 內出現的每個 `sequence_id` 在狀態檔找序列 ID，送 `PATCH /api/collections/{cid}`，body `{"visible": "true"}` 或 `{"visible": "false"}`（**必須是字串**）。**`--visible true`（公開）必須同時帶 `--confirm-publish`，否則中止**；送出後再 `GET` 確認，並輸出結果。
 5. **序列保護（所有非 `upload` 模式，必須在寫入任何東西之前完成，fail-closed）：**
-   1. 對每個要處理的序列（不論是由狀態檔或 `--collection-id` 找到）先 `GET /api/collections/{cid}`，**標題必須以 `--title-prefix`（預設 `Settings.PANO_TITLE_PREFIX`）開頭**，否則整批中止並列出不符的序列 ID。`--collection-id` 因此不能用來改別人的序列。
+   1. 對每個要處理的序列（不論是由狀態檔或 `--collection-id` 找到）先 `GET /api/collections/{cid}`，**標題必須與「預期完整標題」完全一致**，否則整批中止並列出不符的序列 ID。預期完整標題 ＝ `--title-prefix`（預設 `Settings.PANO_TITLE_PREFIX`）＋ 該序列在 JSONL 的標題（`sequence_title`，沒有時用 `StandardSchemaAdapter` 產生的 `batch.title`），也就是與上傳時 `create_collection` 用的標題相同（例如 `20250527_全景影像巡檢測試`）。**不接受「只以前綴開頭」**，避免前綴很寬鬆時（例如日期開頭）誤動別的序列。`--collection-id` 因此不能用來改別人的序列。
    2. 寫入每張照片前，確認該照片 `GET` 回應的 `keyname` 語意與 JSONL 記錄的 `keyname` 一致，否則略過並記錄。
    3. `visibility --visible true` 同樣只能對通過上述檢查的序列執行。
    4. **自組 GET 請求（用注入的 `session` 與驗證過的 `base_url`，token 用 `await api_client.get_token()`）；不得使用 `GeoVisioAPIClient.get_collection_by_id`**，因為它會把回應寫檔到 repo 內的 `output/`。
