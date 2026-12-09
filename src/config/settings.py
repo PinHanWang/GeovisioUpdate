@@ -301,6 +301,7 @@ class Settings:
     PANO_WRITE_ANNOTATIONS: bool        = _env_bool("PANO_WRITE_ANNOTATIONS",        "pano.write_annotations",        True)
     PANO_MAX_ANNOTATIONS_PER_PICTURE: int = _env_int("PANO_MAX_ANNOTATIONS_PER_PICTURE", "pano.max_annotations_per_picture", 100)
     PANO_HIDE_NEW_SEQUENCES: bool       = _env_bool("PANO_HIDE_NEW_SEQUENCES",       "pano.hide_new_sequences",       True)
+    PANO_PROTECTED_COLLECTION_IDS: tuple[str, ...] = tuple(str(cid).strip().lower() for cid in (_cfg_get("pano.protected_collection_ids") if _cfg_get("pano.protected_collection_ids") is not None else ("a581d3fe-7656-4dd9-a6e7-7ce04d7d2b2d", "f5b47c7f-93c8-47cc-b156-be79e661e10c")) if str(cid).strip())
 
     # ============================================================
 

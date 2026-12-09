@@ -31,8 +31,13 @@ from src.api.exceptions import ImageAlreadyExistsError, RetryableUploadError
 from src.api.geovisio_api_client import GeoVisioAPIClient
 from src.config.settings import Settings
 from src.models.schema import SequenceBatch, StandardImageRecord
-from src.pano.guards import validate_concurrency, validate_state_dir
+from src.pano.guards import (
+    validate_concurrency,
+    validate_not_protected_collection,
+    validate_state_dir,
+)
 from src.pano.jpeg_size import InvalidJpegError, is_equirectangular_2_to_1, read_jpeg_dimensions
+from src.pano.registry import PanoCollectionRegistry
 
 logger = logging.getLogger(__name__)
 
@@ -1310,6 +1315,7 @@ class PanoUploadRunner:
         title_prefix: str,
         max_concurrent: int = 1,
         hide_new_sequences: Optional[bool] = None,
+        collection_registry: Optional[PanoCollectionRegistry] = None,
     ):
         self.api_client = api_client
         self.uploader = uploader
@@ -1318,6 +1324,11 @@ class PanoUploadRunner:
         self.max_concurrent = validate_concurrency(max_concurrent)
         self.hide_new_sequences: bool = (
             Settings.PANO_HIDE_NEW_SEQUENCES if hide_new_sequences is None else bool(hide_new_sequences)
+        )
+        self.collection_registry: PanoCollectionRegistry = (
+            collection_registry
+            if collection_registry is not None
+            else PanoCollectionRegistry(self.state_store.state_dir)
         )
 
     async def run(
@@ -1328,6 +1339,23 @@ class PanoUploadRunner:
         """依序處理每個 SequenceBatch，並以 Semaphore 控制單序列內並發數。"""
         summary = PanoUploadSummary()
         sem = asyncio.Semaphore(self.max_concurrent)
+
+        # 受保護序列檢查（fail-closed）：在任何預檢、補寫辨識框、建序列或上傳之前，
+        # 先確認所有待處理序列與記錄均未對應到受保護序列清單，命中立即中止並提示改用新 sequence_id
+        for batch in batches:
+            seq_key = batch.sequence_id
+            state_cid = self.state_store.get_collection_id(seq_key)
+            validate_not_protected_collection(state_cid, mode="upload", sequence_id=seq_key)
+            for reg_cid in self.collection_registry.get_all_collection_ids_for_sequence(seq_key):
+                validate_not_protected_collection(reg_cid, mode="upload", sequence_id=seq_key)
+            for rec in batch.records:
+                entry = self.state_store.get_entry(rec.keyname)
+                if entry:
+                    validate_not_protected_collection(
+                        str(entry.get("collection_id") or "").strip() or None,
+                        mode="upload",
+                        sequence_id=seq_key,
+                    )
 
         for batch in batches:
             seq_key = batch.sequence_id
@@ -1491,6 +1519,14 @@ class PanoUploadRunner:
                             )
                         )
                     continue
+
+                validate_not_protected_collection(collection_id, mode="upload", sequence_id=seq_key)
+                # 註冊表寫入（Task 2b）：create_collection 成功後、隱藏與上傳任何照片之前立即落盤
+                self.collection_registry.register_collection(
+                    collection_id=collection_id,
+                    sequence_id=seq_key,
+                    title=full_title,
+                )
 
                 if self.hide_new_sequences:
                     hide_ok, hide_detail = await hide_collection_and_verify(

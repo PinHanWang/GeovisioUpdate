@@ -71,7 +71,9 @@ $env:PANO_STATE_DIR = "F:\pano_prep\upload_state"
 5. **張數上限**：預設且硬上限為 `20` 張，超過必須以 `--limit N`（`1 <= N <= 20`）限制。
 6. **並發上限**：預設 `1`，硬上限 `2`。
 7. **狀態檔路徑安全**：`PANO_STATE_DIR` 不可為空，且不得位於 D 槽或專案 repo 內。
-8. **不洩漏機密**：輸出與日誌絕不印出 token 或 `.env` 內容；`GeoVisioAPIClient` 建構時強制傳入 `dry_run=False`，`create_collection` 回 `None` 視為致命錯誤。
+8. **受保護永久公開序列清單（fail-closed，無覆蓋旗標）**：`[pano] protected_collection_ids` 預設保護已永久公開的序列（`a581d3fe…`、`f5b47c7f…`）；任何模式（`upload`、`annotate`、`heading`、`visibility`）遇到受保護序列皆立即中止。
+9. **本機序列註冊表（`pano_collections.jsonl`）**：`upload` 模式於 `create_collection` 成功後、上傳任何照片前立即寫入 `{collection_id, sequence_id, title, created_at}`；`--collection-id` 僅接受存在於註冊表且非受保護的序列 ID，後補模式除完整標題外亦強制核對 JSONL `sequence_id` 對應的 `collection_id` 一致。
+10. **不洩漏機密**：輸出與日誌絕不印出 token 或 `.env` 內容；`GeoVisioAPIClient` 建構時強制傳入 `dry_run=False`，`create_collection` 回 `None` 視為致命錯誤。
 
 ## 續傳狀態檔
 
@@ -115,3 +117,4 @@ $env:PANO_STATE_DIR = "F:\pano_prep\upload_state"
 | `PANO_WRITE_ANNOTATIONS` | `pano.write_annotations` | `True` | 照片 `ready` 後是否寫入辨識框 (`annotations`) |
 | `PANO_MAX_ANNOTATIONS_PER_PICTURE` | `pano.max_annotations_per_picture` | `100` | 單張照片最多寫入的辨識框數量上限（超過只寫前 N 個並記警告） |
 | `PANO_HIDE_NEW_SEQUENCES` | `pano.hide_new_sequences` | `True` | 新建立序列於上傳任何照片前先以 `PATCH {"visible": "false"}` 設為隱藏並 `GET` 確認（失敗則中止該序列並回報序列 ID；續傳既有序列不重送） |
+| `PANO_PROTECTED_COLLECTION_IDS` | `pano.protected_collection_ids` | 兩個永久公開序列 ID | 受保護序列 ID 清單（無覆蓋旗標、`_cfg_get` 為 `None` 時退回預設清單；任何模式命中立即中止） |

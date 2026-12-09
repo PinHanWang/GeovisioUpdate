@@ -29,7 +29,12 @@ from aiohttp import ClientTimeout
 from src.api.geovisio_api_client import GeoVisioAPIClient
 from src.config.settings import Settings
 from src.models.schema import SequenceBatch, StandardImageRecord
+from src.pano.guards import (
+    CollectionRegistryGuardError,
+    validate_not_protected_collection,
+)
 from src.pano.jpeg_size import InvalidJpegError, read_jpeg_dimensions
+from src.pano.registry import PanoCollectionRegistry
 from src.pano.uploader import (
     ItemNotReadyError,
     ItemState,
@@ -431,10 +436,118 @@ async def _fetch_ready_item_state_with_poll(
     return state
 
 
-async def _locate_records_for_backfill(
+def verify_backfill_collection_protection(
     *,
+    mode: str,
     batches: Sequence[SequenceBatch],
     state_store: PanoUploadStateStore,
+    collection_registry: PanoCollectionRegistry,
+    fallback_collection_id: Optional[str] = None,
+    record_predicate=None,
+) -> Dict[str, Optional[str]]:
+    """
+    後補模式本機保護檢查（Task 2b，fail-closed，零網路請求）：
+
+    1. 受保護清單：任何出現在 `Settings.PANO_PROTECTED_COLLECTION_IDS`（含 None 回退預設）的序列 ID
+       一律拋出 `ProtectedCollectionGuardError` 中止，無覆蓋旗標。
+    2. `--collection-id` 備援路徑：必須存在於本機序列註冊表 `pano_collections.jsonl` 且非受保護，
+       否則拋出 `CollectionRegistryGuardError` / `ProtectedCollectionGuardError` 中止。
+    3. 標題之外再比對序列 ID：每個待處理 `batch` 的目標 `collection_id` 必須與
+       「JSONL `sequence_id` → 狀態檔或註冊表記錄的 `collection_id`」一致，不一致立即中止。
+
+    Returns:
+        `{sequence_id: resolved_collection_id_or_None}` 供摘要／護欄顯示使用。
+    """
+    fallback_cid = (fallback_collection_id or "").strip() or None
+    if fallback_cid:
+        collection_registry.validate_fallback_collection_id(
+            fallback_cid,
+            mode=mode,
+        )
+
+    resolved_by_seq: Dict[str, Optional[str]] = {}
+    unique_batches: List[SequenceBatch] = []
+    seen_seqs: set[str] = set()
+    for b in batches:
+        if b.sequence_id not in seen_seqs:
+            seen_seqs.add(b.sequence_id)
+            unique_batches.append(b)
+
+    for b in batches:
+        seq_id = b.sequence_id
+        state_seq_cid = state_store.get_collection_id(seq_id)
+        reg_seq_cid = collection_registry.get_collection_id_for_sequence(seq_id)
+
+        validate_not_protected_collection(state_seq_cid, mode=mode, sequence_id=seq_id)
+        for all_reg_cid in collection_registry.get_all_collection_ids_for_sequence(seq_id):
+            validate_not_protected_collection(all_reg_cid, mode=mode, sequence_id=seq_id)
+
+        if state_seq_cid and reg_seq_cid and state_seq_cid.strip().lower() != reg_seq_cid.strip().lower():
+            raise CollectionRegistryGuardError(
+                f"sequence_id={seq_id!r} 在狀態檔對應 collection_id={state_seq_cid}，"
+                f"但序列註冊表對應 collection_id={reg_seq_cid}，兩者不一致，已中止"
+            )
+
+        candidate_cids: List[str] = []
+        if mode == "visibility":
+            cid = state_seq_cid
+            if not cid and fallback_cid and len(unique_batches) == 1:
+                cid = fallback_cid
+            if cid:
+                candidate_cids.append(cid)
+        else:
+            for rec in b.records:
+                if record_predicate is not None and not record_predicate(rec):
+                    continue
+                entry = state_store.get_entry(rec.keyname) or {}
+                entry_cid = str(entry.get("collection_id") or "").strip()
+                entry_pid = str(entry.get("picture_id") or "").strip()
+                if entry_cid and entry_pid:
+                    candidate_cids.append(entry_cid)
+                elif fallback_cid:
+                    candidate_cids.append(fallback_cid)
+
+        for target_cid in candidate_cids:
+            validate_not_protected_collection(target_cid, mode=mode, sequence_id=seq_id)
+            norm_target = target_cid.strip().lower()
+
+            if state_seq_cid and state_seq_cid.strip().lower() != norm_target:
+                raise CollectionRegistryGuardError(
+                    f"sequence_id={seq_id!r} 在狀態檔對應 collection_id={state_seq_cid}，"
+                    f"與實際目標 collection_id={target_cid} 不一致，已中止"
+                )
+            if reg_seq_cid and reg_seq_cid.strip().lower() != norm_target:
+                raise CollectionRegistryGuardError(
+                    f"sequence_id={seq_id!r} 在序列註冊表對應 collection_id={reg_seq_cid}，"
+                    f"與實際目標 collection_id={target_cid} 不一致，已中止"
+                )
+
+            reg_entry = collection_registry.get_entry(target_cid)
+            if reg_entry is not None:
+                reg_entry_seq = str(reg_entry.get("sequence_id") or "").strip()
+                if reg_entry_seq and reg_entry_seq != seq_id:
+                    raise CollectionRegistryGuardError(
+                        f"目標 collection_id={target_cid} 在序列註冊表屬於 sequence_id={reg_entry_seq!r}，"
+                        f"與 JSONL 的 sequence_id={seq_id!r} 不一致，已中止"
+                    )
+            elif not state_seq_cid and not reg_seq_cid:
+                raise CollectionRegistryGuardError(
+                    f"目標 collection_id={target_cid} 與 sequence_id={seq_id!r} "
+                    f"在狀態檔與序列註冊表皆無對應紀錄，已中止"
+                )
+
+        if seq_id not in resolved_by_seq or resolved_by_seq[seq_id] is None:
+            resolved_by_seq[seq_id] = candidate_cids[0] if candidate_cids else (state_seq_cid or reg_seq_cid)
+
+    return resolved_by_seq
+
+
+async def _locate_records_for_backfill(
+    *,
+    mode: str,
+    batches: Sequence[SequenceBatch],
+    state_store: PanoUploadStateStore,
+    collection_registry: PanoCollectionRegistry,
     session: aiohttp.ClientSession,
     verified_base_url: str,
     api_client: GeoVisioAPIClient,
@@ -443,13 +556,23 @@ async def _locate_records_for_backfill(
     record_predicate,
 ) -> Tuple[List[Tuple[SequenceBatch, StandardImageRecord, str, str]], int]:
     """
-    為後補模式定位照片並完成寫入前的序列完整標題保護。
+    為後補模式定位照片並完成寫入前的多層序列保護（受保護清單、註冊表、sequence_id 一致性、完整標題）。
 
     順序：
-    1. 優先以狀態檔查詢 `(collection_id, picture_id)`；找不到的記錄若有 `--collection-id`，
+    1. 本機保護檢查（受保護清單、--collection-id 註冊表、sequence_id ↔ collection_id 一致性，零網路請求）。
+    2. 在任何寫入或分頁查詢前，對所有涉及序列呼叫 `verify_collections_full_titles`（完整標題比對，fail-closed）。
+    3. 優先以狀態檔查詢 `(collection_id, picture_id)`；找不到的記錄若有 `--collection-id`，
        分頁讀取該序列的 `keyname -> picture_id` 對照表。
-    2. 在任何寫入之前，對所有涉及的序列呼叫 `verify_collections_full_titles`（完整標題比對，fail-closed）。
     """
+    verify_backfill_collection_protection(
+        mode=mode,
+        batches=batches,
+        state_store=state_store,
+        collection_registry=collection_registry,
+        fallback_collection_id=fallback_collection_id,
+        record_predicate=record_predicate,
+    )
+
     selected: List[Tuple[SequenceBatch, StandardImageRecord]] = [
         (b, r) for b in batches for r in b.records if record_predicate(r)
     ]
@@ -525,17 +648,30 @@ async def run_backfill_annotate(
     title_prefix: str,
     images_dir: Optional[Path] = None,
     fallback_collection_id: Optional[str] = None,
+    collection_registry: Optional[PanoCollectionRegistry] = None,
     max_concurrent: int = 1,
 ) -> BackfillAnnotateSummary:
     """執行 `--mode annotate`：不重傳照片，對已存在伺服器上的照片進行辨識框冪等補寫。"""
+    registry = collection_registry if collection_registry is not None else PanoCollectionRegistry(state_store.state_dir)
+    verify_backfill_collection_protection(
+        mode="annotate",
+        batches=batches,
+        state_store=state_store,
+        collection_registry=registry,
+        fallback_collection_id=fallback_collection_id,
+        record_predicate=lambda r: bool(r.annotations),
+    )
+
     summary = BackfillAnnotateSummary()
     summary.total_targets = sum(1 for b in batches for r in b.records if r.annotations)
     if summary.total_targets == 0:
         return summary
 
     located, not_found = await _locate_records_for_backfill(
+        mode="annotate",
         batches=batches,
         state_store=state_store,
+        collection_registry=registry,
         session=session,
         verified_base_url=verified_base_url,
         api_client=api_client,
@@ -627,12 +763,23 @@ async def run_backfill_heading(
     verified_base_url: str,
     title_prefix: str,
     fallback_collection_id: Optional[str] = None,
+    collection_registry: Optional[PanoCollectionRegistry] = None,
     tolerance_deg: float = DEFAULT_HEADING_TOLERANCE_DEG,
     max_concurrent: int = 1,
     item_ready_timeout: Optional[int] = None,
     upload_timeout: Optional[int] = None,
 ) -> BackfillHeadingSummary:
     """執行 `--mode heading`：不重傳照片，對圓周差超過容差之照片送 PATCH heading 修正。"""
+    registry = collection_registry if collection_registry is not None else PanoCollectionRegistry(state_store.state_dir)
+    verify_backfill_collection_protection(
+        mode="heading",
+        batches=batches,
+        state_store=state_store,
+        collection_registry=registry,
+        fallback_collection_id=fallback_collection_id,
+        record_predicate=lambda r: r.normalized_heading is not None,
+    )
+
     summary = BackfillHeadingSummary()
     all_records = [(b, r) for b in batches for r in b.records]
     summary.no_heading = sum(1 for _b, r in all_records if r.normalized_heading is None)
@@ -641,8 +788,10 @@ async def run_backfill_heading(
         return summary
 
     located, not_found = await _locate_records_for_backfill(
+        mode="heading",
         batches=batches,
         state_store=state_store,
+        collection_registry=registry,
         session=session,
         verified_base_url=verified_base_url,
         api_client=api_client,
@@ -725,8 +874,18 @@ async def run_backfill_visibility(
     title_prefix: str,
     visible: bool,
     fallback_collection_id: Optional[str] = None,
+    collection_registry: Optional[PanoCollectionRegistry] = None,
 ) -> BackfillVisibilitySummary:
-    """執行 `--mode visibility`：經完整標題保護後以字串送出 PATCH visible 並 GET 確認。"""
+    """執行 `--mode visibility`：經受保護清單、註冊表、sequence_id 與完整標題保護後以字串送出 PATCH visible 並 GET 確認。"""
+    registry = collection_registry if collection_registry is not None else PanoCollectionRegistry(state_store.state_dir)
+    verify_backfill_collection_protection(
+        mode="visibility",
+        batches=batches,
+        state_store=state_store,
+        collection_registry=registry,
+        fallback_collection_id=fallback_collection_id,
+    )
+
     summary = BackfillVisibilitySummary(target_visible=visible)
     seen_seq_ids: set[str] = set()
     unique_batches: List[SequenceBatch] = []

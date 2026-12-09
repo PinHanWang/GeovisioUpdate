@@ -25,6 +25,10 @@ _REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 
 DEFAULT_ALLOWED_PORTS: tuple[int, ...] = (13000,)
 DEFAULT_BLOCKED_PORTS: tuple[int, ...] = (3000, 5000, 5001, 5446)
+DEFAULT_PROTECTED_COLLECTION_IDS: tuple[str, ...] = (
+    "a581d3fe-7656-4dd9-a6e7-7ce04d7d2b2d",
+    "f5b47c7f-93c8-47cc-b156-be79e661e10c",
+)
 HARD_MAX_CONCURRENT: int = 2
 HARD_MAX_PICTURES_PER_RUN: int = 20
 
@@ -55,6 +59,14 @@ class ConcurrencyGuardError(PanoGuardError):
 
 class StateDirGuardError(PanoGuardError):
     """續傳狀態檔資料夾檢查失敗。"""
+
+
+class ProtectedCollectionGuardError(PanoGuardError):
+    """目標序列屬於受保護永久公開清單，任何模式均禁止修改（無覆蓋旗標）。"""
+
+
+class CollectionRegistryGuardError(PanoGuardError):
+    """序列註冊表或 sequence_id 對應 collection_id 一致性檢查失敗。"""
 
 
 @dataclass(frozen=True)
@@ -227,3 +239,58 @@ def validate_state_dir(state_dir: Optional[str]) -> Path:
     else:
         raise StateDirGuardError(f"安全限制：續傳狀態檔資料夾不得位於 repo 專案內: {resolved}")
     return resolved
+
+
+def get_protected_collection_ids(
+    protected_ids: Optional[Sequence[str]] = None,
+) -> tuple[str, ...]:
+    """
+    取得受保護的永久公開序列 ID 清單（一律正規化為小寫去空白）。
+
+    fail-closed：若 `Settings.PANO_PROTECTED_COLLECTION_IDS` 讀不到或為 `None`，
+    退回內建預設清單 `DEFAULT_PROTECTED_COLLECTION_IDS`，絕不變成不保護。
+    """
+    raw = protected_ids if protected_ids is not None else getattr(Settings, "PANO_PROTECTED_COLLECTION_IDS", None)
+    if raw is None:
+        return DEFAULT_PROTECTED_COLLECTION_IDS
+    return tuple(str(cid).strip().lower() for cid in raw if str(cid).strip())
+
+
+def format_protected_collection_ids(
+    protected_ids: Optional[Sequence[str]] = None,
+) -> list[str]:
+    """將受保護序列 ID 清單格式化為僅含前 8 碼的預覽清單（供護欄輸出使用）。"""
+    return [cid[:8] for cid in get_protected_collection_ids(protected_ids)]
+
+
+def validate_not_protected_collection(
+    collection_id: Optional[str],
+    *,
+    protected_ids: Optional[Sequence[str]] = None,
+    mode: str = "",
+    sequence_id: Optional[str] = None,
+) -> Optional[str]:
+    """
+    檢查目標 `collection_id` 不得落於受保護序列清單（fail-closed，無覆蓋旗標）。
+
+    任何模式遇到受保護序列皆立即拋出 `ProtectedCollectionGuardError` 中止。
+    """
+    if collection_id is None:
+        return None
+    cleaned = str(collection_id).strip()
+    if not cleaned:
+        return None
+    eff_protected = get_protected_collection_ids(protected_ids)
+    if cleaned.lower() in eff_protected:
+        mode_tag = f" [{mode}]" if mode else ""
+        preview = format_protected_collection_ids(eff_protected)
+        seq_hint = (
+            f"（sequence_id={sequence_id!r}；若要重新上傳請改用新的 sequence_id）"
+            if sequence_id
+            else ""
+        )
+        raise ProtectedCollectionGuardError(
+            f"目標序列 {cleaned[:8]}... 屬於受保護永久公開清單 {preview}，"
+            f"禁止任何模式{mode_tag}修改或寫入{seq_hint}（不提供覆蓋旗標）"
+        )
+    return cleaned

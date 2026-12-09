@@ -35,6 +35,7 @@ from src.pano.backfill import (
     run_backfill_heading,
     run_backfill_visibility,
 )
+from src.pano.registry import PanoCollectionRegistry
 from src.pano.uploader import PanoImageUploader, PanoUploadStateStore
 
 
@@ -413,6 +414,13 @@ class TestPanoBackfillModes(unittest.IsolatedAsyncioTestCase):
             mock_sess.post = MagicMock()
 
             uploader = PanoImageUploader(mock_api, mock_sess, verified_base_url="http://192.168.61.1:13000")
+            # Task 2b：--collection-id 備援路徑須存在於本機序列註冊表 pano_collections.jsonl
+            registry = PanoCollectionRegistry(state_dir)
+            registry.register_collection(
+                collection_id="col-fb",
+                sequence_id=batch.sequence_id,
+                title="__test_360_FallbackTitle",
+            )
             summary = await run_backfill_annotate(
                 batches=[batch],
                 state_store=store,
@@ -422,6 +430,7 @@ class TestPanoBackfillModes(unittest.IsolatedAsyncioTestCase):
                 verified_base_url="http://192.168.61.1:13000",
                 title_prefix="__test_360_",
                 fallback_collection_id="col-fb",
+                collection_registry=registry,
                 max_concurrent=1,
             )
 
