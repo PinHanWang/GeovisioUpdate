@@ -18,7 +18,9 @@ from dataclasses import dataclass, field
 import datetime
 import json
 import logging
+import math
 from pathlib import Path
+import subprocess
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import aiohttp
@@ -85,6 +87,245 @@ def create_pano_api_client(
     )
 
 
+@dataclass(frozen=True)
+class PreflightCheckResult:
+    """單張 360 照片的上傳前中繼資料檢查結果（不修改檔案）"""
+
+    keyname: str
+    image_path: Path
+    ok: bool
+    width: Optional[int] = None
+    height: Optional[int] = None
+    errors: Tuple[str, ...] = ()
+
+
+def _is_finite_number(val: Any) -> bool:
+    if isinstance(val, bool) or val is None:
+        return False
+    try:
+        return math.isfinite(float(val))
+    except (TypeError, ValueError):
+        return False
+
+
+def _parse_int_tag(val: Any) -> Optional[int]:
+    if isinstance(val, bool) or val is None:
+        return None
+    try:
+        fval = float(val)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(fval):
+        return None
+    ival = int(round(fval))
+    if abs(fval - ival) > 1e-6:
+        return None
+    return ival
+
+
+async def read_exiftool_metadata_batch(
+    image_paths: Sequence[Path],
+    exiftool_path: Optional[str] = None,
+) -> Dict[Path, Dict[str, Any]]:
+    """
+    以非同步子行程批次呼叫 `exiftool -json -n` 讀取多張照片的必要 EXIF／XMP 標籤。
+
+    - 使用 `asyncio.to_thread(subprocess.run, ...)` 避免阻塞事件迴圈。
+    - 純唯讀讀取，絕不修改任何檔案。
+    """
+    unique_paths: List[Path] = []
+    seen: set[Path] = set()
+    for p in image_paths:
+        rp = p.resolve()
+        if rp not in seen:
+            seen.add(rp)
+            unique_paths.append(rp)
+
+    if not unique_paths:
+        return {}
+
+    exe = exiftool_path or Settings.EXIFTOOL_PATH
+    cmd: List[str] = [
+        exe,
+        "-json",
+        "-n",
+        "-GPSLatitude",
+        "-GPSLongitude",
+        "-DateTimeOriginal",
+        "-GPSImgDirection",
+        "-XMP-GPano:ProjectionType",
+        "-XMP-GPano:FullPanoWidthPixels",
+        "-XMP-GPano:FullPanoHeightPixels",
+        *(str(p) for p in unique_paths),
+    ]
+
+    try:
+        proc = await asyncio.to_thread(
+            subprocess.run,
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+    except FileNotFoundError as exc:
+        raise RuntimeError(f"找不到 exiftool 執行檔 ({exe}): {exc}") from exc
+
+    stdout = (proc.stdout or "").strip()
+    if proc.returncode != 0 and not stdout:
+        stderr = (proc.stderr or "").strip()
+        raise RuntimeError(f"exiftool 讀取中繼資料失敗 (exit={proc.returncode}): {stderr[:200]}")
+
+    try:
+        parsed = json.loads(stdout)
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(f"exiftool JSON 輸出解析失敗: {exc}") from exc
+
+    if not isinstance(parsed, list):
+        raise RuntimeError("exiftool JSON 輸出格式非陣列")
+
+    result: Dict[Path, Dict[str, Any]] = {}
+    for entry in parsed:
+        if not isinstance(entry, dict):
+            continue
+        src_raw = entry.get("SourceFile")
+        if src_raw:
+            result[Path(str(src_raw)).resolve()] = entry
+    return result
+
+
+def validate_image_metadata_tags(
+    record: StandardImageRecord,
+    width: int,
+    height: int,
+    tags: Optional[Dict[str, Any]],
+) -> List[str]:
+    """
+    檢查單張待上傳 360 照片之 EXIF／XMP-GPano 標籤是否齊全且與實際尺寸一致。
+
+    必填項目：
+    - GPSLatitude、GPSLongitude（有限數值）
+    - DateTimeOriginal（非空字串）
+    - XMP GPano:ProjectionType 等於 `equirectangular`
+    - FullPanoWidthPixels、FullPanoHeightPixels 與實際圖檔尺寸一致
+    - 若記錄有 `heading`（`record.normalized_heading is not None`），另須具 `GPSImgDirection`
+    """
+    if not tags:
+        return ["無法以 exiftool 讀取檔案中繼資料"]
+
+    errors: List[str] = []
+    if not _is_finite_number(tags.get("GPSLatitude")):
+        errors.append("缺少 GPSLatitude")
+    if not _is_finite_number(tags.get("GPSLongitude")):
+        errors.append("缺少 GPSLongitude")
+
+    dto = tags.get("DateTimeOriginal")
+    if not isinstance(dto, str) or not dto.strip():
+        errors.append("缺少 DateTimeOriginal")
+
+    proj = tags.get("ProjectionType")
+    proj_str = str(proj).strip() if proj is not None else ""
+    if proj_str != "equirectangular":
+        errors.append(
+            f"XMP GPano:ProjectionType 必須為 'equirectangular'（實得: {proj_str or '缺失'}）"
+        )
+
+    fp_w = _parse_int_tag(tags.get("FullPanoWidthPixels"))
+    if fp_w is None:
+        errors.append("缺少 XMP GPano:FullPanoWidthPixels")
+    elif fp_w != width:
+        errors.append(f"FullPanoWidthPixels ({fp_w}) 與實際圖檔寬度 ({width}) 不一致")
+
+    fp_h = _parse_int_tag(tags.get("FullPanoHeightPixels"))
+    if fp_h is None:
+        errors.append("缺少 XMP GPano:FullPanoHeightPixels")
+    elif fp_h != height:
+        errors.append(f"FullPanoHeightPixels ({fp_h}) 與實際圖檔高度 ({height}) 不一致")
+
+    if record.normalized_heading is not None:
+        if not _is_finite_number(tags.get("GPSImgDirection")):
+            errors.append("記錄具 heading 但圖檔缺少 EXIF GPSImgDirection")
+
+    return errors
+
+
+async def preflight_check_images(
+    records: Sequence[StandardImageRecord],
+    images_dir: Path,
+    exiftool_path: Optional[str] = None,
+) -> Dict[str, PreflightCheckResult]:
+    """
+    對一批待上傳記錄執行上傳前檢查（圖檔實際尺寸 2:1 ＋ 批次 exiftool 中繼資料檢查）。
+
+    - 不修改任何檔案。
+    - 任一張缺少任一必要標籤或尺寸不符即標記 `ok=False` 與原因清單，不中止整批。
+    """
+    results: Dict[str, PreflightCheckResult] = {}
+    valid_dims: List[Tuple[StandardImageRecord, Path, int, int]] = []
+
+    for rec in records:
+        img_path = images_dir / f"{rec.keyname}.jpg"
+        try:
+            width, height = read_jpeg_dimensions(img_path)
+        except (FileNotFoundError, InvalidJpegError, OSError) as exc:
+            results[rec.keyname] = PreflightCheckResult(
+                keyname=rec.keyname,
+                image_path=img_path,
+                ok=False,
+                errors=(f"無法讀取圖檔尺寸: {exc}",),
+            )
+            continue
+
+        if not is_equirectangular_2_to_1(width, height):
+            results[rec.keyname] = PreflightCheckResult(
+                keyname=rec.keyname,
+                image_path=img_path,
+                ok=False,
+                width=width,
+                height=height,
+                errors=(f"影像寬高比非 2:1 ({width}x{height})",),
+            )
+            continue
+
+        valid_dims.append((rec, img_path, width, height))
+
+    if not valid_dims:
+        return results
+
+    try:
+        tags_map = await read_exiftool_metadata_batch(
+            [item[1] for item in valid_dims],
+            exiftool_path=exiftool_path,
+        )
+    except Exception as exc:
+        err_msg = f"exiftool 批次檢查失敗: {exc}"
+        for rec, img_path, width, height in valid_dims:
+            results[rec.keyname] = PreflightCheckResult(
+                keyname=rec.keyname,
+                image_path=img_path,
+                ok=False,
+                width=width,
+                height=height,
+                errors=(err_msg,),
+            )
+        return results
+
+    for rec, img_path, width, height in valid_dims:
+        tags = tags_map.get(img_path.resolve())
+        errs = validate_image_metadata_tags(rec, width, height, tags)
+        results[rec.keyname] = PreflightCheckResult(
+            keyname=rec.keyname,
+            image_path=img_path,
+            ok=(len(errs) == 0),
+            width=width,
+            height=height,
+            errors=tuple(errs),
+        )
+
+    return results
+
+
 def build_form_fields(
     record: StandardImageRecord,
     image_path: Path,
@@ -93,14 +334,16 @@ def build_form_fields(
     *,
     send_gpano_overrides: bool,
     is_blurred: bool,
+    send_heading_override: bool = True,
 ) -> List[Tuple[str, str]]:
     """
     組裝 360 照片上傳的 multipart 文字欄位（不含 `picture` 檔案），欄位順序固定供測試斷言。
 
     規則：
-    - `heading` 為 None 時不加 `override_Exif.GPSInfo.GPSImgDirection` 與 `GPSImgDirectionRef`
-    - 有 `heading` 時使用 `record.normalized_heading`（整數 0~359，與平面舊流程一致）
-    - `send_gpano_overrides=False` 時不加三個 `override_Xmp.GPano.*`
+    - `send_heading_override=False`（P6a 實測後 360 預設）或 `heading` 為 None 時，
+      不加 `override_Exif.GPSInfo.GPSImgDirection` 與 `GPSImgDirectionRef`
+    - `send_heading_override=True` 且有 `heading` 時使用 `record.normalized_heading`（整數 0~359）
+    - `send_gpano_overrides=False`（預設）時不加三個 `override_Xmp.GPano.*`
     - 寬高一律使用傳入的實際圖檔 `width`、`height`，絕不使用預設 1920x1080
     """
     _ = image_path  # 保留簽名一致性，檔案由呼叫端以欄位名 picture 串流附加
@@ -113,7 +356,7 @@ def build_form_fields(
     ]
 
     norm_heading = record.normalized_heading
-    if norm_heading is not None:
+    if send_heading_override and norm_heading is not None:
         fields.append(("override_Exif.GPSInfo.GPSImgDirection", str(norm_heading)))
         fields.append(("override_Exif.GPSInfo.GPSImgDirectionRef", "T"))
 
@@ -252,6 +495,7 @@ class PanoImageUploader:
         *,
         verified_base_url: str,
         send_gpano_overrides: Optional[bool] = None,
+        send_heading_override: Optional[bool] = None,
         is_blurred: Optional[bool] = None,
         write_annotations: Optional[bool] = None,
         max_annotations_per_picture: Optional[int] = None,
@@ -263,6 +507,9 @@ class PanoImageUploader:
         self.base_url: str = verified_base_url.strip().rstrip("/")
         self.send_gpano_overrides: bool = (
             Settings.PANO_SEND_GPANO_OVERRIDES if send_gpano_overrides is None else send_gpano_overrides
+        )
+        self.send_heading_override: bool = (
+            Settings.PANO_SEND_HEADING_OVERRIDE if send_heading_override is None else send_heading_override
         )
         self.is_blurred: bool = Settings.PANO_IS_BLURRED if is_blurred is None else is_blurred
         self.write_annotations: bool = (
@@ -446,8 +693,10 @@ class PanoImageUploader:
         collection_id: str,
         record: StandardImageRecord,
         image_path: Path,
+        *,
+        preflight_checked: bool = False,
     ) -> UploadResult:
-        """讀取實際圖檔尺寸、驗證 2:1、重試上傳並寫入照片層級語意與辨識框。"""
+        """讀取實際圖檔尺寸、驗證 2:1 與檔內 EXIF／XMP-GPano、重試上傳並寫入語意與辨識框。"""
         keyname = record.keyname
         try:
             width, height = read_jpeg_dimensions(image_path)
@@ -460,6 +709,19 @@ class PanoImageUploader:
             logger.error("360 上傳 - %s", msg)
             return UploadResult(keyname=keyname, status="failed", collection_id=collection_id, error=msg)
 
+        if not preflight_checked:
+            try:
+                tags_map = await read_exiftool_metadata_batch([image_path])
+            except Exception as exc:
+                msg = f"上傳前中繼資料檢查失敗: {exc}"
+                logger.error("360 上傳 - %s (keyname=%s)", msg, keyname)
+                return UploadResult(keyname=keyname, status="failed", collection_id=collection_id, error=msg)
+            meta_errors = validate_image_metadata_tags(record, width, height, tags_map.get(image_path.resolve()))
+            if meta_errors:
+                msg = "上傳前中繼資料檢查失敗，拒絕上傳: " + "；".join(meta_errors)
+                logger.error("360 上傳 - %s (keyname=%s)", msg, keyname)
+                return UploadResult(keyname=keyname, status="failed", collection_id=collection_id, error=msg)
+
         form_fields = build_form_fields(
             record,
             image_path,
@@ -467,6 +729,7 @@ class PanoImageUploader:
             height,
             send_gpano_overrides=self.send_gpano_overrides,
             is_blurred=self.is_blurred,
+            send_heading_override=self.send_heading_override,
         )
         url = f"{self.base_url}/api/collections/{collection_id}/items"
 
@@ -698,6 +961,33 @@ class PanoUploadRunner:
             if not pending_records:
                 continue
 
+            # 上傳前檢查必須在 create_collection 之前完成，避免全部失敗時留下空序列
+            preflight_map = await preflight_check_images(pending_records, images_dir)
+            passed_records: List[StandardImageRecord] = []
+            for rec in pending_records:
+                pf = preflight_map[rec.keyname]
+                if pf.ok:
+                    passed_records.append(rec)
+                else:
+                    reason = "上傳前中繼資料檢查失敗，拒絕上傳: " + "；".join(pf.errors)
+                    logger.error("360 上傳 - %s (keyname=%s)", reason, rec.keyname)
+                    summary.failed += 1
+                    summary.results.append(
+                        UploadResult(
+                            keyname=rec.keyname,
+                            status="failed",
+                            error=reason,
+                        )
+                    )
+
+            if not passed_records:
+                logger.error(
+                    "360 上傳 - 序列內所有待上傳照片均未通過上傳前檢查，不建立序列: sequence_id=%s",
+                    seq_key,
+                )
+                summary.failed_sequences.append(seq_key)
+                continue
+
             # 同 sequence_id 優先沿用續傳狀態檔中的 collection_id
             collection_id = self.state_store.get_collection_id(seq_key)
             if not collection_id:
@@ -710,7 +1000,7 @@ class PanoUploadRunner:
                         full_title,
                     )
                     summary.failed_sequences.append(seq_key)
-                    for rec in pending_records:
+                    for rec in passed_records:
                         summary.failed += 1
                         summary.results.append(
                             UploadResult(
@@ -724,7 +1014,12 @@ class PanoUploadRunner:
             async def _upload_task(rec: StandardImageRecord) -> UploadResult:
                 async with sem:
                     img_path = images_dir / f"{rec.keyname}.jpg"
-                    res = await self.uploader.upload_one(collection_id, rec, img_path)
+                    res = await self.uploader.upload_one(
+                        collection_id,
+                        rec,
+                        img_path,
+                        preflight_checked=True,
+                    )
                     if res.status == "uploaded":
                         self.state_store.record_uploaded(
                             keyname=rec.keyname,
@@ -735,7 +1030,7 @@ class PanoUploadRunner:
                         )
                     return res
 
-            task_results = await asyncio.gather(*(_upload_task(r) for r in pending_records))
+            task_results = await asyncio.gather(*(_upload_task(r) for r in passed_records))
             for res in task_results:
                 summary.results.append(res)
                 if res.status == "uploaded":

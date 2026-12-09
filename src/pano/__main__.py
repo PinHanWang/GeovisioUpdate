@@ -42,8 +42,10 @@ from src.pano.uploader import (
     PanoUploadRunner,
     PanoUploadStateStore,
     PanoUploadSummary,
+    PreflightCheckResult,
     build_form_fields,
     create_pano_api_client,
+    preflight_check_images,
 )
 
 logger = logging.getLogger(__name__)
@@ -153,6 +155,7 @@ def _render_dry_run_summary(
     title_prefix: str,
     concurrency: int,
     send_gpano_overrides: bool,
+    send_heading_override: bool = False,
     is_blurred: bool,
     write_annotations: bool = True,
     max_annotations_per_picture: int = 100,
@@ -160,6 +163,7 @@ def _render_dry_run_summary(
     sliced_batches: Sequence[SequenceBatch],
     images_dir: Path,
     guard_checks: Sequence[Tuple[str, bool, str]],
+    preflight_results: Optional[Dict[str, PreflightCheckResult]] = None,
 ) -> str:
     """產出 dry-run 完整摘要文字（不含檔案二進位內容、絕不含 token）。"""
     target_display = raw_url.strip().rstrip("/") if (raw_url and raw_url.strip()) else "(未設定 TMS_GEOVISIO_URL，dry-run 占位)"
@@ -167,6 +171,9 @@ def _render_dry_run_summary(
     selected_count = sum(len(b.records) for b in sliced_batches)
     selected_records: List[StandardImageRecord] = [rec for b in sliced_batches for rec in b.records]
     total_selected_anns = sum(len(rec.annotations) for rec in selected_records)
+    pf_map = preflight_results or {}
+    pf_passed = sum(1 for r in selected_records if pf_map.get(r.keyname) and pf_map[r.keyname].ok)
+    pf_failed = selected_count - pf_passed
 
     lines: List[str] = []
     lines.append("=" * 80)
@@ -178,15 +185,27 @@ def _render_dry_run_summary(
     lines.append(f"本次辨識框總數              : {total_selected_anns}")
     lines.append(f"並發數                      : {concurrency}")
     lines.append(f"send_gpano_overrides        : {send_gpano_overrides}")
+    lines.append(f"send_heading_override       : {send_heading_override}")
     lines.append(f"is_blurred                  : {is_blurred}")
     lines.append(f"write_annotations           : {write_annotations}")
     lines.append(f"max_annotations_per_picture : {max_annotations_per_picture}")
+    lines.append(f"上傳前中繼資料檢查          : 通過 {pf_passed} 張 / 拒絕 {pf_failed} 張")
     lines.append(f"標題前綴                    : {title_prefix!r}")
     lines.append("-" * 80)
     lines.append("序列清單（前綴後標題）：")
     for idx, b in enumerate(sliced_batches, start=1):
         seq_anns = sum(len(r.annotations) for r in b.records)
-        lines.append(f"  {idx}. [{b.sequence_id}] {title_prefix}{b.title} ({len(b.records)} 張, 辨識框 {seq_anns} 個)")
+        seq_pass = sum(1 for r in b.records if pf_map.get(r.keyname) and pf_map[r.keyname].ok)
+        seq_fail = len(b.records) - seq_pass
+        seq_note = (
+            "（全部未通過上傳前檢查，非 dry-run 不會呼叫 create_collection）"
+            if seq_pass == 0 and len(b.records) > 0
+            else f"（檢查通過 {seq_pass} / 拒絕 {seq_fail}）"
+        )
+        lines.append(
+            f"  {idx}. [{b.sequence_id}] {title_prefix}{b.title} "
+            f"({len(b.records)} 張, 辨識框 {seq_anns} 個) {seq_note}"
+        )
 
     lines.append("-" * 80)
     lines.append("防呆護欄狀態（若切為非 dry-run 之檢查結果）：")
@@ -195,12 +214,13 @@ def _render_dry_run_summary(
         lines.append(f"  {tag:<7} {name}: {detail}")
 
     lines.append("-" * 80)
-    lines.append("前 3 張預定上傳表單欄位、圖檔 2:1 尺寸檢查與辨識框預覽（不含檔案內容與 token）：")
+    lines.append("前 3 張預定上傳表單欄位、圖檔 2:1 尺寸檢查、上傳前中繼資料檢查與辨識框預覽（不含檔案內容與 token）：")
     preview_records: List[StandardImageRecord] = selected_records[:3]
 
     for idx, rec in enumerate(preview_records, start=1):
         img_path = images_dir / f"{rec.keyname}.jpg"
         ann_total = len(rec.annotations)
+        pf = pf_map.get(rec.keyname)
         lines.append(f"  [{idx}] keyname={rec.keyname} ({img_path.name})")
         width: Optional[int] = None
         height: Optional[int] = None
@@ -208,6 +228,11 @@ def _render_dry_run_summary(
             width, height = read_jpeg_dimensions(img_path)
             is_2to1 = is_equirectangular_2_to_1(width, height)
             lines.append(f"      圖檔實際尺寸: {width}x{height} | 2:1 檢查: {'通過' if is_2to1 else '不符（非 dry-run 將拒絕上傳）'}")
+            if pf is not None:
+                if pf.ok:
+                    lines.append("      上傳前中繼資料檢查: 通過（EXIF GPS/時間/方向與 XMP-GPano 皆符合）")
+                else:
+                    lines.append(f"      上傳前中繼資料檢查: 拒絕上傳（原因: {'；'.join(pf.errors)}）")
             fields = build_form_fields(
                 rec,
                 img_path,
@@ -215,11 +240,14 @@ def _render_dry_run_summary(
                 height,
                 send_gpano_overrides=send_gpano_overrides,
                 is_blurred=is_blurred,
+                send_heading_override=send_heading_override,
             )
             for fname, fval in fields:
                 lines.append(f"      - {fname} = {fval}")
         except (FileNotFoundError, InvalidJpegError, OSError) as exc:
             lines.append(f"      圖檔尺寸讀取失敗: {exc}")
+            if pf is not None and not pf.ok:
+                lines.append(f"      上傳前中繼資料檢查: 拒絕上傳（原因: {'；'.join(pf.errors)}）")
 
         if not write_annotations:
             ann_note = "（write_annotations=False，非 dry-run 不寫入）"
@@ -244,9 +272,11 @@ def _render_dry_run_summary(
                         lines.append(f"        辨識框 #{a_idx} semantics: {sem_json}")
 
     if len(selected_records) > 3:
-        lines.append("  其餘預定處理照片的辨識框數量：")
+        lines.append("  其餘預定處理照片的上傳前檢查與辨識框數量：")
         for idx, rec in enumerate(selected_records[3:], start=4):
-            lines.append(f"  [{idx}] keyname={rec.keyname} | 辨識框數量: {len(rec.annotations)} 個")
+            pf = pf_map.get(rec.keyname)
+            pf_label = "通過" if (pf and pf.ok) else f"拒絕（{'；'.join(pf.errors) if pf else '未檢查'}）"
+            lines.append(f"  [{idx}] keyname={rec.keyname} | 上傳前檢查: {pf_label} | 辨識框數量: {len(rec.annotations)} 個")
 
     lines.append("=" * 80)
     return "\n".join(lines)
@@ -261,6 +291,7 @@ async def _run_live_upload(
     title_prefix: str,
     concurrency: int,
     send_gpano_overrides: bool,
+    send_heading_override: bool,
     is_blurred: bool,
     write_annotations: bool,
     max_annotations_per_picture: int,
@@ -283,6 +314,7 @@ async def _run_live_upload(
             session=session,
             verified_base_url=verified_base_url,
             send_gpano_overrides=send_gpano_overrides,
+            send_heading_override=send_heading_override,
             is_blurred=is_blurred,
             write_annotations=write_annotations,
             max_annotations_per_picture=max_annotations_per_picture,
@@ -343,6 +375,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     title_prefix = Settings.PANO_TITLE_PREFIX if args.title_prefix is None else args.title_prefix
     concurrency_raw = Settings.PANO_MAX_CONCURRENT if args.concurrency is None else args.concurrency
     send_gpano = Settings.PANO_SEND_GPANO_OVERRIDES
+    send_heading = Settings.PANO_SEND_HEADING_OVERRIDE
     is_blurred = Settings.PANO_IS_BLURRED
     write_annotations = Settings.PANO_WRITE_ANNOTATIONS
     max_annotations_per_picture = Settings.PANO_MAX_ANNOTATIONS_PER_PICTURE
@@ -412,12 +445,15 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         )
         eff_count = min(total_pictures, args.limit) if args.limit is not None else min(total_pictures, Settings.PANO_MAX_PICTURES_PER_RUN)
         sliced_batches = _slice_batches(batches, eff_count)
+        selected_records = [rec for b in sliced_batches for rec in b.records]
+        preflight_results = asyncio.run(preflight_check_images(selected_records, images_dir))
         print(
             _render_dry_run_summary(
                 raw_url=Settings.TMS_GEOVISIO_URL,
                 title_prefix=title_prefix,
                 concurrency=concurrency,
                 send_gpano_overrides=send_gpano,
+                send_heading_override=send_heading,
                 is_blurred=is_blurred,
                 write_annotations=write_annotations,
                 max_annotations_per_picture=max_annotations_per_picture,
@@ -425,6 +461,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 sliced_batches=sliced_batches,
                 images_dir=images_dir,
                 guard_checks=guard_checks,
+                preflight_results=preflight_results,
             )
         )
         return 0
@@ -450,6 +487,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             title_prefix=title_prefix,
             concurrency=concurrency,
             send_gpano_overrides=send_gpano,
+            send_heading_override=send_heading,
             is_blurred=is_blurred,
             write_annotations=write_annotations,
             max_annotations_per_picture=max_annotations_per_picture,

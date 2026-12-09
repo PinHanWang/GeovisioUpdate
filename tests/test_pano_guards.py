@@ -42,7 +42,10 @@ _PANO_ENV_KEYS = (
     "PANO_MAX_CONCURRENT",
     "PANO_MAX_PICTURES_PER_RUN",
     "PANO_SEND_GPANO_OVERRIDES",
+    "PANO_SEND_HEADING_OVERRIDE",
     "PANO_IS_BLURRED",
+    "PANO_WRITE_ANNOTATIONS",
+    "PANO_MAX_ANNOTATIONS_PER_PICTURE",
 )
 
 
@@ -90,8 +93,11 @@ class TestPanoSettingsAndGuards(unittest.TestCase):
         self.assertEqual(isolated.PANO_MAX_PICTURES_PER_RUN, 20)
         self.assertEqual(isolated.PANO_ALLOWED_PORTS, (13000,))
         self.assertEqual(isolated.PANO_BLOCKED_PORTS, (3000, 5000, 5001, 5446))
-        self.assertIs(isolated.PANO_SEND_GPANO_OVERRIDES, True)
+        self.assertIs(isolated.PANO_SEND_GPANO_OVERRIDES, False)
+        self.assertIs(isolated.PANO_SEND_HEADING_OVERRIDE, False)
         self.assertIs(isolated.PANO_IS_BLURRED, True)
+        self.assertIs(isolated.PANO_WRITE_ANNOTATIONS, True)
+        self.assertEqual(isolated.PANO_MAX_ANNOTATIONS_PER_PICTURE, 100)
 
         # 即使 _cfg_get 回 None，用該預設清單仍擋住 3000、無埠號，只放行 13000
         self.assertEqual(
@@ -115,8 +121,11 @@ class TestPanoSettingsAndGuards(unittest.TestCase):
         self.assertEqual(Settings.PANO_TITLE_PREFIX, "__test_360_")
         self.assertEqual(Settings.PANO_MAX_CONCURRENT, 1)
         self.assertEqual(Settings.PANO_MAX_PICTURES_PER_RUN, 20)
-        self.assertIs(Settings.PANO_SEND_GPANO_OVERRIDES, True)
+        self.assertIs(Settings.PANO_SEND_GPANO_OVERRIDES, False)
+        self.assertIs(Settings.PANO_SEND_HEADING_OVERRIDE, False)
         self.assertIs(Settings.PANO_IS_BLURRED, True)
+        self.assertIs(Settings.PANO_WRITE_ANNOTATIONS, True)
+        self.assertEqual(Settings.PANO_MAX_ANNOTATIONS_PER_PICTURE, 100)
 
     def test_guard_falls_back_to_safe_defaults_if_settings_ports_are_none(self):
         with patch.object(Settings, "PANO_ALLOWED_PORTS", None), patch.object(Settings, "PANO_BLOCKED_PORTS", None):

@@ -14,7 +14,8 @@
 | **獨立性** | 維持既有平面管線 | 獨立入口，不修改、不匯入也不呼叫 `ImageUploader` |
 | **去重與續傳** | `DuplicateChecker`（PostgreSQL + 台北時間 naive 比對） | 本機續傳狀態檔（`pano_upload_state.jsonl`）＋ 伺服器 HTTP 409（360 `keyname` 為 UTC，不重用 `DuplicateChecker`） |
 | **影像尺寸與比例** | 允許回退 `1920×1080` | 以純標準庫 `jpeg_size.py` 讀取實際 JPEG SOF 寬高並強制檢查 2:1 |
-| **全景表單欄位** | 不送 `GPano` | 可由 `[pano] send_gpano_overrides` 切換送出 `override_Xmp.GPano.*` |
+| **全景表單欄位** | 不送 `GPano` | 預設不送表單覆寫（`send_gpano_overrides=false`、`send_heading_override=false`），由伺服器直接採用檔內 EXIF 與 XMP `GPano` |
+| **上傳前檢查** | 無 | 批次非同步 `exiftool -json -n` 檢查 GPS、拍攝時間、XMP `GPano`（與實際尺寸一致）及方向，於 `create_collection` 前執行，任一缺失即拒絕上傳 |
 | **辨識框 (annotations)** | 支援上傳與回填 | 上傳並 `ready` 後寫入（`[pano] write_annotations` 預設 `true`，單張上限 `max_annotations_per_picture=100`）；單框失敗不中止整張 |
 | **上傳流程** | 支援 legacy 與 UploadSet | 僅使用 Collection ＋ Items 舊流程（不使用 UploadSet） |
 
@@ -39,7 +40,7 @@
 - `--input`（必填）：標準格式 `records.jsonl`（或含辨識框的 `records_annotated.jsonl`）路徑。
 - `--images`（必填）：360 全景 `.jpg` 所在資料夾。
   - **註**：呼叫 `StandardSchemaAdapter().load_batches(Path)` 前，`src.pano` 會在程式執行期暫時將 `Settings.IMAGE_BASE_PATH` 設為 `--images`（執行完畢還原），不需修改 `.env`。
-- `--dry-run`：預覽目標 URL、前綴後標題、護欄狀態、前 3 張完整表單欄位、實際尺寸 2:1 檢查、每張照片的辨識框數量及前 2 個辨識框的完整 `shape` 與 `semantics`，不發出任何網路請求。
+- `--dry-run`：預覽目標 URL、前綴後標題、護欄狀態、前 3 張完整表單欄位、實際尺寸 2:1 檢查、上傳前中繼資料（EXIF／XMP `GPano`）檢查結果、每張照片的辨識框數量及前 2 個辨識框的完整 `shape` 與 `semantics`，不發出任何網路請求。
 - `--limit N`：限制本次最多處理張數（不可超過上限 20）。
 - `--confirm-target <URL>`：非 dry-run 必填，必須與 `Settings.TMS_GEOVISIO_URL`（去掉尾端 `/`）完全相符。
 - `--title-prefix <字串>`：覆蓋序列標題前綴（非 dry-run 不可為空字串）。
@@ -71,6 +72,19 @@
 - 若前次圖片已上傳但 `annotations_done` 為 `false`，且本次啟用 `write_annotations=true`，僅補寫辨識框而不重傳圖片。
 - 相同 `sequence_id` 沿用已記錄的 `collection_id`，不重建序列。
 
+## P6a 實測結論、表單覆寫開關與上傳前檢查
+
+依據 2026-12-09 單張上傳實測（詳見 `docs/reports/360單張上傳實測報告.md`）：
+
+1. **為何預設不送方位角覆寫（`send_heading_override = false`）**：實測送出表單 `override_Exif.GPSInfo.GPSImgDirection`（整數字串）會讓 GeoVisio 伺服器將方向存成空字串、導致 `view:azimuth` 變為 `0`；不送時，伺服器直接採用檔內 EXIF `GPSImgDirection`，方向正確。因此 `[pano] send_heading_override` 預設為 `false`（開關保留，`build_form_fields` 函式層預設仍為 `True` 維持向下相容，由執行入口明確傳入 `Settings.PANO_SEND_HEADING_OVERRIDE`）。
+2. **為何預設不送 GPano 覆寫（`send_gpano_overrides = false`）**：實測只靠檔內嵌入的 XMP `GPano`（`ProjectionType=equirectangular`、`FullPanoWidthPixels`、`FullPanoHeightPixels`），伺服器就會正確標示為 360 全景並完成切片，無須再送表單 `override_Xmp.GPano.*`，因此預設改為 `false`（開關保留）。
+3. **為何強制執行上傳前中繼資料檢查（於 `create_collection` 之前）**：實測沒有任何 EXIF 與 XMP 的原始影格加上表單覆寫會導致連線被中斷（`WinError 64`），且先建序列再失敗會留下空序列。本模組於建立序列之前先以非同步批次 `exiftool -json -n`（不修改任何檔案、不阻塞事件迴圈）檢查以下項目：
+   - 實際圖檔為合法 JPEG 且寬高比為 2:1；
+   - 檔內具 `GPSLatitude`、`GPSLongitude` 與 `DateTimeOriginal`；
+   - XMP `GPano:ProjectionType` 等於 `equirectangular`，且 `FullPanoWidthPixels`、`FullPanoHeightPixels` 與實際圖檔尺寸一致；
+   - 若記錄有 `heading`，檔內須具 `GPSImgDirection`。
+   - 任一項缺失即拒絕上傳該張（記為失敗、不中止整批）；若整個序列無任何一張通過檢查，則**不呼叫 `create_collection`**，避免留下空序列。`--dry-run` 同樣會執行此本機檢查並顯示每張結果。
+
 ## `[pano]` 設定表
 
 | `Settings` 屬性 | `config.toml` / 來源 | 預設值 | 說明 |
@@ -81,7 +95,8 @@
 | `PANO_MAX_PICTURES_PER_RUN` | `pano.max_pictures_per_run` | `20` | 單次張數上限（硬上限 `20`） |
 | `PANO_ALLOWED_PORTS` | `pano.allowed_ports` | `(13000,)` | 允許目標埠白名單（無 env 覆蓋） |
 | `PANO_BLOCKED_PORTS` | `pano.blocked_ports` | `(3000, 5000, 5001, 5446)` | 禁用目標埠黑名單（無 env 覆蓋） |
-| `PANO_SEND_GPANO_OVERRIDES` | `pano.send_gpano_overrides` | `True` | 表單是否附送 `override_Xmp.GPano.*` |
+| `PANO_SEND_GPANO_OVERRIDES` | `pano.send_gpano_overrides` | `False` | 表單是否附送 `override_Xmp.GPano.*`（實測檔內 XMP 即足夠，預設關閉） |
+| `PANO_SEND_HEADING_OVERRIDE` | `pano.send_heading_override` | `False` | 表單是否附送 `override_Exif.GPSInfo.GPSImgDirection*`（實測 360 會導致方位角歸零，預設關閉） |
 | `PANO_IS_BLURRED` | `pano.is_blurred` | `True` | 表單 `isBlurred`（暫定值） |
 | `PANO_WRITE_ANNOTATIONS` | `pano.write_annotations` | `True` | 照片 `ready` 後是否寫入辨識框 (`annotations`) |
 | `PANO_MAX_ANNOTATIONS_PER_PICTURE` | `pano.max_annotations_per_picture` | `100` | 單張照片最多寫入的辨識框數量上限（超過只寫前 N 個並記警告） |

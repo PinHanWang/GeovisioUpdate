@@ -62,7 +62,26 @@ class TestPanoCliAndTightenedUploader(unittest.TestCase):
         self._img_patch = patch.object(Settings, "IMAGE_BASE_PATH", None)
         self._img_patch.start()
 
+        async def _valid_exif_batch(paths, exiftool_path=None):
+            return {
+                Path(p).resolve(): {
+                    "SourceFile": str(Path(p).resolve()),
+                    "GPSLatitude": 25.0,
+                    "GPSLongitude": 121.5,
+                    "DateTimeOriginal": "2026:01:01 00:00:01",
+                    "GPSImgDirection": 90.4,
+                    "ProjectionType": "equirectangular",
+                    "FullPanoWidthPixels": 7680,
+                    "FullPanoHeightPixels": 3840,
+                }
+                for p in paths
+            }
+
+        self._exif_patch = patch("src.pano.uploader.read_exiftool_metadata_batch", side_effect=_valid_exif_batch)
+        self._exif_patch.start()
+
     def tearDown(self):
+        self._exif_patch.stop()
         self._img_patch.stop()
 
     def test_uploader_requires_non_empty_verified_base_url(self):
@@ -99,9 +118,13 @@ class TestPanoCliAndTightenedUploader(unittest.TestCase):
             self.assertIn("__test_360_", out)
             self.assertIn("7680x3840", out)
             self.assertIn("2:1 檢查: 通過", out)
-            self.assertIn("override_Xmp.GPano.ProjectionType = equirectangular", out)
-            self.assertIn("override_Xmp.GPano.FullPanoWidthPixels = 7680", out)
-            self.assertIn("override_Exif.GPSInfo.GPSImgDirection = 90", out)
+            self.assertIn("上傳前中繼資料檢查: 通過", out)
+            # Task 6 後預設 send_gpano_overrides=False 與 send_heading_override=False，表單不再附送這兩組覆寫欄位
+            self.assertIn("send_gpano_overrides        : False", out)
+            self.assertIn("send_heading_override       : False", out)
+            self.assertNotIn("override_Xmp.GPano.ProjectionType", out)
+            self.assertNotIn("override_Xmp.GPano.FullPanoWidthPixels", out)
+            self.assertNotIn("override_Exif.GPSInfo.GPSImgDirection", out)
 
     def test_non_dry_run_blocked_without_confirm_target_makes_zero_network_calls(self):
         with tempfile.TemporaryDirectory() as tmp:

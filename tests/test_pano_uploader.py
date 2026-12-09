@@ -104,7 +104,26 @@ class TestPanoFormAndUploader(unittest.IsolatedAsyncioTestCase):
         self._img_base_patch = patch.object(Settings, "IMAGE_BASE_PATH", None)
         self._img_base_patch.start()
 
+        async def _valid_exif_batch(paths, exiftool_path=None):
+            return {
+                Path(p).resolve(): {
+                    "SourceFile": str(Path(p).resolve()),
+                    "GPSLatitude": 25.03345978,
+                    "GPSLongitude": 121.50517596,
+                    "DateTimeOriginal": "2025:05:27 02:50:15",
+                    "GPSImgDirection": 135.9,
+                    "ProjectionType": "equirectangular",
+                    "FullPanoWidthPixels": 7680,
+                    "FullPanoHeightPixels": 3840,
+                }
+                for p in paths
+            }
+
+        self._exif_patch = patch("src.pano.uploader.read_exiftool_metadata_batch", side_effect=_valid_exif_batch)
+        self._exif_patch.start()
+
     def tearDown(self):
+        self._exif_patch.stop()
         self._img_base_patch.stop()
 
     def test_build_form_fields_heading_gpano_and_actual_dimensions(self):
