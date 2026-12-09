@@ -215,8 +215,18 @@ class TestPanoLongRunAndBatching(unittest.IsolatedAsyncioTestCase):
 
                 sess = MagicMock()
                 sess.post = MagicMock(side_effect=_fake_post)
-                sess.patch = MagicMock(return_value=_mock_http_response(200, {"geovisio:status": "hidden"}))
-                sess.get = MagicMock(return_value=_mock_http_response(200, {"geovisio:status": "hidden"}))
+                sess.patch = MagicMock(
+                    return_value=_mock_http_response(
+                        200,
+                        {"geovisio:status": "waiting-for-process", "geovisio:visibility": "owner-only"},
+                    )
+                )
+                sess.get = MagicMock(
+                    return_value=_mock_http_response(
+                        200,
+                        {"geovisio:status": "waiting-for-process", "geovisio:visibility": "owner-only"},
+                    )
+                )
                 cm = MagicMock()
                 cm.__aenter__ = AsyncMock(return_value=sess)
                 cm.__aexit__ = AsyncMock(return_value=None)
@@ -335,8 +345,18 @@ class TestPanoLongRunAndBatching(unittest.IsolatedAsyncioTestCase):
             mock_api.update_item_metadata = AsyncMock(return_value=True)
 
             mock_sess = MagicMock()
-            mock_sess.patch = MagicMock(return_value=_mock_http_response(200, {"geovisio:status": "hidden"}))
-            mock_sess.get = MagicMock(return_value=_mock_http_response(200, {"geovisio:status": "hidden"}))
+            mock_sess.patch = MagicMock(
+                return_value=_mock_http_response(
+                    200,
+                    {"geovisio:status": "waiting-for-process", "geovisio:visibility": "owner-only"},
+                )
+            )
+            mock_sess.get = MagicMock(
+                return_value=_mock_http_response(
+                    200,
+                    {"geovisio:status": "waiting-for-process", "geovisio:visibility": "owner-only"},
+                )
+            )
             mock_sess.post = MagicMock(side_effect=responses)
 
             store = PanoUploadStateStore(state_dir)
@@ -391,8 +411,18 @@ class TestPanoLongRunAndBatching(unittest.IsolatedAsyncioTestCase):
                 return _mock_http_response(201, {"id": f"pic-{counter['n']}"})
 
             mock_sess = MagicMock()
-            mock_sess.patch = MagicMock(return_value=_mock_http_response(200, {"geovisio:status": "hidden"}))
-            mock_sess.get = MagicMock(return_value=_mock_http_response(200, {"geovisio:status": "hidden"}))
+            mock_sess.patch = MagicMock(
+                return_value=_mock_http_response(
+                    200,
+                    {"geovisio:status": "waiting-for-process", "geovisio:visibility": "owner-only"},
+                )
+            )
+            mock_sess.get = MagicMock(
+                return_value=_mock_http_response(
+                    200,
+                    {"geovisio:status": "waiting-for-process", "geovisio:visibility": "owner-only"},
+                )
+            )
             mock_sess.post = MagicMock(side_effect=_fake_post)
 
             progress_msgs: list[str] = []
@@ -449,8 +479,18 @@ class TestPanoLongRunAndBatching(unittest.IsolatedAsyncioTestCase):
             mock_api.update_item_metadata = AsyncMock(return_value=True)
 
             mock_sess = MagicMock()
-            mock_sess.patch = MagicMock(return_value=_mock_http_response(200, {"geovisio:status": "hidden"}))
-            mock_sess.get = MagicMock(return_value=_mock_http_response(200, {"geovisio:status": "hidden"}))
+            mock_sess.patch = MagicMock(
+                return_value=_mock_http_response(
+                    200,
+                    {"geovisio:status": "waiting-for-process", "geovisio:visibility": "owner-only"},
+                )
+            )
+            mock_sess.get = MagicMock(
+                return_value=_mock_http_response(
+                    200,
+                    {"geovisio:status": "waiting-for-process", "geovisio:visibility": "owner-only"},
+                )
+            )
             mock_sess.post = MagicMock(return_value=_mock_http_response(201, {"id": "pic-1"}))
 
             store = PanoUploadStateStore(state_dir)
@@ -513,8 +553,18 @@ class TestPanoLongRunAndBatching(unittest.IsolatedAsyncioTestCase):
             mock_api.update_item_metadata = AsyncMock(return_value=True)
 
             mock_sess = MagicMock()
-            mock_sess.patch = MagicMock(return_value=_mock_http_response(200, {"geovisio:status": "hidden"}))
-            mock_sess.get = MagicMock(return_value=_mock_http_response(200, {"geovisio:status": "hidden"}))
+            mock_sess.patch = MagicMock(
+                return_value=_mock_http_response(
+                    200,
+                    {"geovisio:status": "waiting-for-process", "geovisio:visibility": "owner-only"},
+                )
+            )
+            mock_sess.get = MagicMock(
+                return_value=_mock_http_response(
+                    200,
+                    {"geovisio:status": "waiting-for-process", "geovisio:visibility": "owner-only"},
+                )
+            )
             mock_sess.post = MagicMock(
                 side_effect=[
                     _mock_http_response(201, {"id": "pic-1"}),

@@ -217,7 +217,13 @@ class TestPanoCliAndTightenedUploader(unittest.TestCase):
 
             mock_patch_resp = MagicMock()
             mock_patch_resp.status = 200
-            mock_patch_resp.json = AsyncMock(return_value={"id": "col-mock-1", "geovisio:status": "hidden"})
+            mock_patch_resp.json = AsyncMock(
+                return_value={
+                    "id": "col-mock-1",
+                    "geovisio:status": "waiting-for-process",
+                    "geovisio:visibility": "owner-only",
+                }
+            )
             mock_patch_resp.text = AsyncMock(return_value="")
             patch_cm = MagicMock()
             patch_cm.__aenter__ = AsyncMock(return_value=mock_patch_resp)
@@ -225,7 +231,13 @@ class TestPanoCliAndTightenedUploader(unittest.TestCase):
 
             mock_get_resp = MagicMock()
             mock_get_resp.status = 200
-            mock_get_resp.json = AsyncMock(return_value={"id": "col-mock-1", "geovisio:status": "hidden"})
+            mock_get_resp.json = AsyncMock(
+                return_value={
+                    "id": "col-mock-1",
+                    "geovisio:status": "waiting-for-process",
+                    "geovisio:visibility": "owner-only",
+                }
+            )
             mock_get_resp.text = AsyncMock(return_value="")
             get_cm = MagicMock()
             get_cm.__aenter__ = AsyncMock(return_value=mock_get_resp)

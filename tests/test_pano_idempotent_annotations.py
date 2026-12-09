@@ -324,7 +324,10 @@ class TestPanoIdempotentAnnotations(unittest.IsolatedAsyncioTestCase):
             def _fake_get(*args, **kwargs):
                 url = args[0] if args else kwargs.get("url", "")
                 if "/items/" not in str(url):
-                    return _mock_http_response(200, {"id": "col-idemp-1", "geovisio:status": "hidden"})
+                    return _mock_http_response(
+                        200,
+                        {"id": "col-idemp-1", "geovisio:status": "waiting-for-process", "geovisio:visibility": "owner-only"},
+                    )
                 return _mock_http_response(
                     200,
                     {
@@ -345,7 +348,12 @@ class TestPanoIdempotentAnnotations(unittest.IsolatedAsyncioTestCase):
 
             mock_session = MagicMock()
             mock_session.post = MagicMock(return_value=_mock_http_response(201, {"id": "pic-1"}))
-            mock_session.patch = MagicMock(return_value=_mock_http_response(200, {"geovisio:status": "hidden"}))
+            mock_session.patch = MagicMock(
+                return_value=_mock_http_response(
+                    200,
+                    {"geovisio:status": "waiting-for-process", "geovisio:visibility": "owner-only"},
+                )
+            )
             mock_session.get = MagicMock(side_effect=_fake_get)
 
             # 第 1 次執行：寫入 3 個後中斷（第 4、5 個失敗）
@@ -544,10 +552,18 @@ class TestPanoIdempotentAnnotations(unittest.IsolatedAsyncioTestCase):
                     _mock_http_response(201, {"id": "pic-2"}),
                 ]
             )
-            mock_sess.patch = MagicMock(return_value=_mock_http_response(200, {"geovisio:status": "hidden"}))
+            mock_sess.patch = MagicMock(
+                return_value=_mock_http_response(
+                    200,
+                    {"geovisio:status": "waiting-for-process", "geovisio:visibility": "owner-only"},
+                )
+            )
             mock_sess.get = MagicMock(
                 side_effect=[
-                    _mock_http_response(200, {"id": "col-nr-1", "geovisio:status": "hidden"}),
+                    _mock_http_response(
+                        200,
+                        {"id": "col-nr-1", "geovisio:status": "waiting-for-process", "geovisio:visibility": "owner-only"},
+                    ),
                     _mock_http_response(102, text_body="Processing"),
                     _mock_http_response(200, {"properties": {"geovisio:status": "ready", "annotations": []}}),
                 ]

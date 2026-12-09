@@ -361,42 +361,34 @@ def _is_collection_confirmed_hidden(info: Any) -> Tuple[bool, str]:
     """
     從 `GET /api/collections/{cid}` 的 JSON 回應嚴格確認序列已隱藏（fail-closed）。
 
-    僅當伺服器明確回報為隱藏（`geovisio:status == "hidden"`、`visible` 為 `False`/`"false"`、
-    或 `geovisio:visibility == "owner-only"`）時回傳 `(True, ...)`；
-    若為可見或無法從回應確認，一律回傳 `(False, ...)`。
+    唯一判定依據為 `geovisio:visibility == "owner-only"`（不分大小寫、去前後空白）；
+    `"anyone"`、`"logged-only"`、缺少、`None` 或任何無法判斷的值一律視為未隱藏。
+    `geovisio:status`（處理狀態）與 `visible` 欄位絕不作為可見度判定依據。
     """
     if not isinstance(info, dict):
-        return False, "GET 回應非 JSON 物件，無法確認已隱藏"
+        return (
+            False,
+            f"GET 回應非 JSON 物件，無法確認已隱藏 (geovisio:visibility=<非物件:{type(info).__name__}>)",
+        )
 
-    if "visible" in info and info["visible"] is not None:
-        v = info["visible"]
-        if isinstance(v, bool):
-            if v is False:
-                return True, "GET 確認 visible=false"
-            return False, "GET 確認序列仍為可見 (visible=true)"
-        sv = str(v).strip().lower()
-        if sv == "false":
-            return True, "GET 確認 visible='false'"
-        if sv == "true":
-            return False, "GET 確認序列仍為可見 (visible='true')"
-
-    status_raw = info.get("geovisio:status")
-    if status_raw is not None:
-        st = str(status_raw).strip().lower()
-        if st == "hidden":
-            return True, "GET 確認 geovisio:status='hidden'"
-        if st:
-            return False, f"GET 確認序列未處於隱藏狀態 (geovisio:status={st!r})"
+    if "geovisio:visibility" not in info:
+        return (
+            False,
+            "GET 回應缺少可見度欄位 (geovisio:visibility=缺失)，基於 fail-closed 原則視為未確認隱藏",
+        )
 
     vis_raw = info.get("geovisio:visibility")
-    if vis_raw is not None:
-        vs = str(vis_raw).strip().lower()
-        if vs == "owner-only":
-            return True, "GET 確認 geovisio:visibility='owner-only'"
-        if vs:
-            return False, f"GET 確認序列非隱藏可見度 (geovisio:visibility={vs!r})"
+    if vis_raw is None:
+        return False, "GET 確認序列未處於隱藏狀態 (geovisio:visibility=None)"
 
-    return False, "GET 回應缺少可見度／狀態欄位，基於 fail-closed 原則視為未確認隱藏"
+    if not isinstance(vis_raw, str):
+        return False, f"GET 確認序列可見度無法判斷 (geovisio:visibility={vis_raw!r})"
+
+    vs = vis_raw.strip().lower()
+    if vs == "owner-only":
+        return True, "GET 確認 geovisio:visibility='owner-only'"
+
+    return False, f"GET 確認序列非隱藏可見度 (geovisio:visibility={vis_raw!r})"
 
 
 async def hide_collection_and_verify(

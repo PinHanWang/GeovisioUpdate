@@ -195,7 +195,10 @@ class TestPanoHeadingRationalAndVerify(unittest.IsolatedAsyncioTestCase):
 
             def _fake_get(url, headers=None, timeout=None):
                 if "/items/" not in url:
-                    return _mock_http_response(200, {"id": "col-ver-1", "geovisio:status": "hidden"})
+                    return _mock_http_response(
+                        200,
+                        {"id": "col-ver-1", "geovisio:status": "waiting-for-process", "geovisio:visibility": "owner-only"},
+                    )
                 pid = url.rsplit("/", 1)[-1]
                 return _mock_http_response(
                     200,
@@ -204,7 +207,12 @@ class TestPanoHeadingRationalAndVerify(unittest.IsolatedAsyncioTestCase):
 
             mock_sess = MagicMock()
             mock_sess.post = MagicMock(side_effect=_fake_post)
-            mock_sess.patch = MagicMock(return_value=_mock_http_response(200, {"geovisio:status": "hidden"}))
+            mock_sess.patch = MagicMock(
+                return_value=_mock_http_response(
+                    200,
+                    {"geovisio:status": "waiting-for-process", "geovisio:visibility": "owner-only"},
+                )
+            )
             mock_sess.get = MagicMock(side_effect=_fake_get)
             sess_cm = MagicMock()
             sess_cm.__aenter__ = AsyncMock(return_value=mock_sess)
@@ -273,7 +281,10 @@ class TestPanoHeadingRationalAndVerify(unittest.IsolatedAsyncioTestCase):
             def _fake_get(url, headers=None, timeout=None):
                 if "/items/" in url:
                     item_gets.append(url)
-                return _mock_http_response(200, {"id": "col-nv-1", "geovisio:status": "hidden"})
+                return _mock_http_response(
+                    200,
+                    {"id": "col-nv-1", "geovisio:status": "waiting-for-process", "geovisio:visibility": "owner-only"},
+                )
 
             mock_api = MagicMock(base_url="http://192.168.61.1:13000", auth_config=None)
             mock_api.create_collection = AsyncMock(return_value="col-nv-1")
@@ -281,7 +292,12 @@ class TestPanoHeadingRationalAndVerify(unittest.IsolatedAsyncioTestCase):
             mock_api.update_item_metadata = AsyncMock(return_value=True)
             mock_sess = MagicMock()
             mock_sess.post = MagicMock(return_value=_mock_http_response(201, {"id": "pic-1"}))
-            mock_sess.patch = MagicMock(return_value=_mock_http_response(200, {"geovisio:status": "hidden"}))
+            mock_sess.patch = MagicMock(
+                return_value=_mock_http_response(
+                    200,
+                    {"geovisio:status": "waiting-for-process", "geovisio:visibility": "owner-only"},
+                )
+            )
             mock_sess.get = MagicMock(side_effect=_fake_get)
 
             store = PanoUploadStateStore(state_dir)
@@ -351,7 +367,10 @@ class TestPanoHeadingRationalAndVerify(unittest.IsolatedAsyncioTestCase):
                         200,
                         {"id": pid, "properties": {"geovisio:status": "ready", "view:azimuth": az_map[pid]}},
                     )
-                return _mock_http_response(200, {"id": "col-split-1", "geovisio:status": "hidden"})
+                return _mock_http_response(
+                    200,
+                    {"id": "col-split-1", "geovisio:status": "waiting-for-process", "geovisio:visibility": "owner-only"},
+                )
 
             mock_api = MagicMock(base_url="http://192.168.61.1:13000", auth_config=None)
             mock_api.create_collection = AsyncMock(return_value="col-split-1")
@@ -359,7 +378,12 @@ class TestPanoHeadingRationalAndVerify(unittest.IsolatedAsyncioTestCase):
             mock_api.update_item_metadata = AsyncMock(return_value=True)
             mock_sess = MagicMock()
             mock_sess.post = MagicMock(side_effect=_fake_post)
-            mock_sess.patch = MagicMock(return_value=_mock_http_response(200, {"geovisio:status": "hidden"}))
+            mock_sess.patch = MagicMock(
+                return_value=_mock_http_response(
+                    200,
+                    {"geovisio:status": "waiting-for-process", "geovisio:visibility": "owner-only"},
+                )
+            )
             mock_sess.get = MagicMock(side_effect=_fake_get)
 
             # 第 1 批（前 2 張，尚有第 3 張未完成）：不觸發序列結束驗證

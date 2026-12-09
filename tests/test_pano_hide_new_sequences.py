@@ -25,8 +25,20 @@ from src.pano.uploader import (
     PanoUploadRunner,
     PanoUploadStateStore,
     PreflightCheckResult,
+    _is_collection_confirmed_hidden,
     hide_collection_and_verify,
 )
+
+# GeoVisio 2.16.0 對剛建立且已 PATCH {"visible": "false"} 之空序列的真實 GET 回應（節錄）
+REAL_HIDDEN_COLLECTION_RESPONSE = {
+    "id": "55a63904-c6ec-41cc-a0ea-b83248cab7e6",
+    "title": "20250527_全景影像巡檢測試",
+    "type": "Collection",
+    "geovisio:status": "waiting-for-process",
+    "geovisio:visibility": "owner-only",
+    "stats:items": {"count": 0},
+    "semantics": [],
+}
 
 
 def _minimal_jpeg(width: int = 7680, height: int = 3840) -> bytes:
@@ -145,14 +157,20 @@ class TestPanoHideNewSequences(unittest.IsolatedAsyncioTestCase):
             def _fake_patch(url, json=None, headers=None, timeout=None):
                 events.append("patch_hide")
                 patch_calls.append({"url": url, "json": json, "headers": dict(headers or {})})
-                return _mock_http_response(200, {"id": "col-new-1", "geovisio:status": "hidden"})
+                return _mock_http_response(
+                    200,
+                    {**REAL_HIDDEN_COLLECTION_RESPONSE, "id": "col-new-1"},
+                )
 
             def _fake_get(url, headers=None, timeout=None):
                 if "/items/" in str(url):
                     events.append("get_heading_verify")
                     return _mock_http_response(200, {"properties": {"geovisio:status": "ready", "view:azimuth": 106}})
                 events.append("get_verify")
-                return _mock_http_response(200, {"id": "col-new-1", "geovisio:status": "hidden"})
+                return _mock_http_response(
+                    200,
+                    {**REAL_HIDDEN_COLLECTION_RESPONSE, "id": "col-new-1"},
+                )
 
             post_counter = {"n": 0}
 
@@ -212,14 +230,75 @@ class TestPanoHideNewSequences(unittest.IsolatedAsyncioTestCase):
 
     async def test_hide_failure_aborts_sequence_without_uploading_and_preserves_collection_id(self):
         cases = [
-            ("patch_400", _mock_http_response(400, text_body="Bad Request"), _mock_http_response(200, {"geovisio:status": "hidden"})),
-            ("patch_net_err", aiohttp.ClientError("conn reset"), _mock_http_response(200, {"geovisio:status": "hidden"})),
-            ("get_500", _mock_http_response(200, {}), _mock_http_response(500, text_body="err")),
-            ("get_still_visible", _mock_http_response(200, {}), _mock_http_response(200, {"geovisio:status": "ready"})),
-            ("get_missing_fields_fail_closed", _mock_http_response(200, {}), _mock_http_response(200, {"id": "col-orphan-99"})),
+            (
+                "patch_400",
+                _mock_http_response(400, text_body="Bad Request"),
+                _mock_http_response(200, {**REAL_HIDDEN_COLLECTION_RESPONSE, "id": "col-orphan-99"}),
+                None,
+            ),
+            (
+                "patch_net_err",
+                aiohttp.ClientError("conn reset"),
+                _mock_http_response(200, {**REAL_HIDDEN_COLLECTION_RESPONSE, "id": "col-orphan-99"}),
+                None,
+            ),
+            (
+                "get_500",
+                _mock_http_response(200, {}),
+                _mock_http_response(500, text_body="err"),
+                None,
+            ),
+            (
+                "get_public_anyone",
+                _mock_http_response(200, {}),
+                _mock_http_response(200, {**REAL_HIDDEN_COLLECTION_RESPONSE, "id": "col-orphan-99", "geovisio:visibility": "anyone"}),
+                "anyone",
+            ),
+            (
+                "get_logged_only",
+                _mock_http_response(200, {}),
+                _mock_http_response(200, {**REAL_HIDDEN_COLLECTION_RESPONSE, "id": "col-orphan-99", "geovisio:visibility": "logged-only"}),
+                "logged-only",
+            ),
+            (
+                "get_missing_visibility_fail_closed",
+                _mock_http_response(200, {}),
+                _mock_http_response(200, {"id": "col-orphan-99", "geovisio:status": "waiting-for-process"}),
+                "geovisio:visibility",
+            ),
+            (
+                "get_visibility_none",
+                _mock_http_response(200, {}),
+                _mock_http_response(200, {**REAL_HIDDEN_COLLECTION_RESPONSE, "id": "col-orphan-99", "geovisio:visibility": None}),
+                "None",
+            ),
+            (
+                "get_non_dict_json",
+                _mock_http_response(200, {}),
+                _mock_http_response(200, ["not", "an", "object"]),
+                "geovisio:visibility",
+            ),
+            (
+                "get_status_hidden_but_visibility_anyone",
+                _mock_http_response(200, {}),
+                _mock_http_response(
+                    200,
+                    {**REAL_HIDDEN_COLLECTION_RESPONSE, "id": "col-orphan-99", "geovisio:status": "hidden", "geovisio:visibility": "anyone"},
+                ),
+                "anyone",
+            ),
+            (
+                "get_visible_false_but_visibility_anyone",
+                _mock_http_response(200, {}),
+                _mock_http_response(
+                    200,
+                    {**REAL_HIDDEN_COLLECTION_RESPONSE, "id": "col-orphan-99", "visible": False, "geovisio:visibility": "anyone"},
+                ),
+                "anyone",
+            ),
         ]
 
-        for label, patch_outcome, get_outcome in cases:
+        for label, patch_outcome, get_outcome, expected_reason_substr in cases:
             with self.subTest(case=label):
                 with tempfile.TemporaryDirectory() as tmp:
                     root = Path(tmp)
@@ -266,6 +345,8 @@ class TestPanoHideNewSequences(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(len(summary.sequence_visibility), 1)
                     self.assertEqual(summary.sequence_visibility[0].status, "hide_failed")
                     self.assertEqual(summary.sequence_visibility[0].collection_id, "col-orphan-99")
+                    if expected_reason_substr is not None:
+                        self.assertIn(expected_reason_substr, summary.sequence_visibility[0].detail)
                     for res in summary.results:
                         self.assertEqual(res.status, "failed")
                         self.assertEqual(res.collection_id, "col-orphan-99")
@@ -425,23 +506,86 @@ class TestPanoHideNewSequences(unittest.IsolatedAsyncioTestCase):
             self.assertIn("col-orphan-cli-42", stdout_buf.getvalue())
             self.assertIn("col-orphan-cli-42", stderr_buf.getvalue())
 
-    async def test_hide_collection_and_verify_accepts_visible_false_formats(self):
-        for body in (
-            {"geovisio:status": "hidden"},
-            {"visible": False},
-            {"visible": "false"},
-            {"geovisio:visibility": "owner-only"},
-        ):
-            with self.subTest(body=body):
+    async def test_real_hidden_collection_response_is_confirmed_hidden(self):
+        # 真實回應（geovisio:status='waiting-for-process', geovisio:visibility='owner-only'，沒有 visible）
+        ok_direct, detail_direct = _is_collection_confirmed_hidden(dict(REAL_HIDDEN_COLLECTION_RESPONSE))
+        self.assertTrue(ok_direct)
+        self.assertIn("owner-only", detail_direct)
+
+        mock_sess = MagicMock()
+        mock_sess.patch = MagicMock(return_value=_mock_http_response(200, dict(REAL_HIDDEN_COLLECTION_RESPONSE)))
+        mock_sess.get = MagicMock(return_value=_mock_http_response(200, dict(REAL_HIDDEN_COLLECTION_RESPONSE)))
+        ok, detail = await hide_collection_and_verify(
+            session=mock_sess,
+            verified_base_url="http://192.168.61.1:13000",
+            collection_id=REAL_HIDDEN_COLLECTION_RESPONSE["id"],
+        )
+        self.assertTrue(ok)
+        self.assertIn("owner-only", detail)
+        # 確認 PATCH 仍嚴格送出字串 {"visible": "false"}
+        patch_kwargs = mock_sess.patch.call_args.kwargs
+        self.assertEqual(patch_kwargs["json"], {"visible": "false"})
+        self.assertIs(type(patch_kwargs["json"]["visible"]), str)
+
+    async def test_is_collection_confirmed_hidden_strict_visibility_only(self):
+        missing_vis = {k: v for k, v in REAL_HIDDEN_COLLECTION_RESPONSE.items() if k != "geovisio:visibility"}
+        rejected_cases = [
+            ("anyone", {**REAL_HIDDEN_COLLECTION_RESPONSE, "geovisio:visibility": "anyone"}, "anyone"),
+            ("logged_only", {**REAL_HIDDEN_COLLECTION_RESPONSE, "geovisio:visibility": "logged-only"}, "logged-only"),
+            ("missing_visibility", missing_vis, "geovisio:visibility"),
+            ("visibility_none", {**REAL_HIDDEN_COLLECTION_RESPONSE, "geovisio:visibility": None}, "None"),
+            ("visibility_empty_str", {**REAL_HIDDEN_COLLECTION_RESPONSE, "geovisio:visibility": ""}, "geovisio:visibility"),
+            ("visibility_non_str", {**REAL_HIDDEN_COLLECTION_RESPONSE, "geovisio:visibility": False}, "False"),
+            ("non_dict_list", ["owner-only"], "geovisio:visibility"),
+            ("non_dict_str", "owner-only", "geovisio:visibility"),
+            ("non_dict_none", None, "geovisio:visibility"),
+            (
+                "status_hidden_but_visibility_anyone",
+                {**REAL_HIDDEN_COLLECTION_RESPONSE, "geovisio:status": "hidden", "geovisio:visibility": "anyone"},
+                "anyone",
+            ),
+            (
+                "only_status_hidden_without_visibility",
+                {"id": "col-old", "geovisio:status": "hidden"},
+                "geovisio:visibility",
+            ),
+            (
+                "visible_bool_false_but_visibility_anyone",
+                {**REAL_HIDDEN_COLLECTION_RESPONSE, "visible": False, "geovisio:visibility": "anyone"},
+                "anyone",
+            ),
+            (
+                "visible_str_false_but_visibility_anyone",
+                {**REAL_HIDDEN_COLLECTION_RESPONSE, "visible": "false", "geovisio:visibility": "anyone"},
+                "anyone",
+            ),
+            (
+                "only_visible_false_without_visibility",
+                {"id": "col-old", "visible": False},
+                "geovisio:visibility",
+            ),
+            (
+                "only_visible_str_false_without_visibility",
+                {"id": "col-old", "visible": "false"},
+                "geovisio:visibility",
+            ),
+        ]
+        for label, body, expected_substr in rejected_cases:
+            with self.subTest(case=label):
+                ok_direct, detail_direct = _is_collection_confirmed_hidden(body)
+                self.assertFalse(ok_direct, msg=f"案例 {label} 應判為未隱藏")
+                self.assertIn(expected_substr, detail_direct)
+
                 mock_sess = MagicMock()
-                mock_sess.patch = MagicMock(return_value=_mock_http_response(200, body))
+                mock_sess.patch = MagicMock(return_value=_mock_http_response(200, {}))
                 mock_sess.get = MagicMock(return_value=_mock_http_response(200, body))
-                ok, _detail = await hide_collection_and_verify(
+                ok, detail = await hide_collection_and_verify(
                     session=mock_sess,
                     verified_base_url="http://192.168.61.1:13000",
-                    collection_id="col-fmt-1",
+                    collection_id="col-reject-1",
                 )
-                self.assertTrue(ok)
+                self.assertFalse(ok, msg=f"案例 {label} 經 hide_collection_and_verify 應判為失敗")
+                self.assertIn(expected_substr, detail)
 
 
 if __name__ == "__main__":

@@ -433,14 +433,20 @@ class TestPanoProtectedCollectionsAndRegistry(unittest.IsolatedAsyncioTestCase):
 
             def _fake_patch(url, json=None, headers=None, timeout=None):
                 events.append("patch_hide")
-                return _mock_http_response(200, {"id": "col-fresh-2026", "geovisio:status": "hidden"})
+                return _mock_http_response(
+                    200,
+                    {"id": "col-fresh-2026", "geovisio:status": "waiting-for-process", "geovisio:visibility": "owner-only"},
+                )
 
             def _fake_get(url, headers=None, timeout=None):
                 if "/items/" in str(url):
                     events.append("get_heading_verify")
                     return _mock_http_response(200, {"properties": {"geovisio:status": "ready", "view:azimuth": 106}})
                 events.append("get_verify_hide")
-                return _mock_http_response(200, {"id": "col-fresh-2026", "geovisio:status": "hidden"})
+                return _mock_http_response(
+                    200,
+                    {"id": "col-fresh-2026", "geovisio:status": "waiting-for-process", "geovisio:visibility": "owner-only"},
+                )
 
             def _fake_post(url, data=None, headers=None, timeout=None):
                 events.append("post_photo")
