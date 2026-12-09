@@ -263,6 +263,8 @@ class TestPanoPreflightAndForm(unittest.IsolatedAsyncioTestCase):
             mock_api.update_item_metadata = AsyncMock(return_value=True)
             mock_session = MagicMock()
             mock_session.post = MagicMock(return_value=_mock_post_response(201, {"id": "pic-ok"}))
+            mock_session.patch = MagicMock(return_value=_mock_post_response(200, {"geovisio:status": "hidden"}))
+            mock_session.get = MagicMock(return_value=_mock_post_response(200, {"geovisio:status": "hidden"}))
 
             uploader = PanoImageUploader(mock_api, mock_session, verified_base_url="http://192.168.61.1:13000")
             store = PanoUploadStateStore(state_dir)

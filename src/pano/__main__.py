@@ -192,6 +192,7 @@ def _render_dry_run_summary(
     is_blurred: bool,
     write_annotations: bool = True,
     max_annotations_per_picture: int = 100,
+    hide_new_sequences: bool = True,
     total_pictures: int,
     sliced_batches: Sequence[SequenceBatch],
     images_dir: Path,
@@ -222,6 +223,7 @@ def _render_dry_run_summary(
     lines.append(f"is_blurred                  : {is_blurred}")
     lines.append(f"write_annotations           : {write_annotations}")
     lines.append(f"max_annotations_per_picture : {max_annotations_per_picture}")
+    lines.append(f"hide_new_sequences          : {hide_new_sequences}")
     lines.append(f"上傳前中繼資料檢查          : 通過 {pf_passed} 張 / 拒絕 {pf_failed} 張")
     lines.append(f"標題前綴                    : {title_prefix!r}")
     lines.append("-" * 80)
@@ -495,6 +497,7 @@ async def _run_live_upload(
     is_blurred: bool,
     write_annotations: bool,
     max_annotations_per_picture: int,
+    hide_new_sequences: bool = True,
     auth_config: Optional[Dict[str, Any]],
 ) -> PanoUploadSummary:
     """
@@ -526,6 +529,7 @@ async def _run_live_upload(
             state_store=state_store,
             title_prefix=title_prefix,
             max_concurrent=concurrency,
+            hide_new_sequences=hide_new_sequences,
         )
         return await runner.run(sliced_batches, images_dir)
 
@@ -602,6 +606,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     is_blurred = Settings.PANO_IS_BLURRED
     write_annotations = Settings.PANO_WRITE_ANNOTATIONS
     max_annotations_per_picture = Settings.PANO_MAX_ANNOTATIONS_PER_PICTURE
+    hide_new_sequences = Settings.PANO_HIDE_NEW_SEQUENCES
 
     # ================================================================
     # 步驟 1：防呆護欄檢查（所有模式走同一組護欄，在讀檔與建立任何連線物件之前）
@@ -820,6 +825,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 is_blurred=is_blurred,
                 write_annotations=write_annotations,
                 max_annotations_per_picture=max_annotations_per_picture,
+                hide_new_sequences=hide_new_sequences,
                 total_pictures=total_pictures,
                 sliced_batches=sliced_batches,
                 images_dir=images_dir,
@@ -854,6 +860,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             is_blurred=is_blurred,
             write_annotations=write_annotations,
             max_annotations_per_picture=max_annotations_per_picture,
+            hide_new_sequences=hide_new_sequences,
             auth_config=auth_config,
         )
     )
@@ -862,6 +869,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         f"HTTP 409 跳過={summary.skipped_409}, 失敗={summary.failed}, "
         f"辨識框已寫入={summary.annotations_written}, 辨識框已存在略過={summary.annotations_skipped_existing}"
     )
+    if summary.sequence_visibility:
+        print("序列隱藏狀態:")
+        for sv in summary.sequence_visibility:
+            cid_part = f"collection_id={sv.collection_id}" if sv.collection_id else "collection_id=None"
+            print(f"  - [{sv.status}] sequence_id={sv.sequence_id} | {cid_part} | {sv.detail}")
     if summary.attributes_unwritten_keynames:
         print(f"屬性未寫入 ({len(summary.attributes_unwritten_keynames)} 張): {summary.attributes_unwritten_keynames}")
     if summary.annotations_unwritten:
@@ -870,7 +882,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         )
         print(f"辨識框未寫入 ({len(summary.annotations_unwritten)} 張): [{items_str}]")
     if summary.failed_sequences:
-        print(f"失敗序列: {summary.failed_sequences}", file=sys.stderr)
+        if summary.failed_sequence_collection_ids:
+            ids_str = ", ".join(f"{seq}={cid}" for seq, cid in summary.failed_sequence_collection_ids.items())
+            print(f"失敗序列: {summary.failed_sequences} (殘留序列 ID，請手動清理: {ids_str})", file=sys.stderr)
+        else:
+            print(f"失敗序列: {summary.failed_sequences}", file=sys.stderr)
     return 0 if (summary.failed == 0 and not summary.failed_sequences) else 1
 
 

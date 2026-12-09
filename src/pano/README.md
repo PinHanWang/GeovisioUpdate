@@ -114,3 +114,4 @@ $env:PANO_STATE_DIR = "F:\pano_prep\upload_state"
 | `PANO_IS_BLURRED` | `pano.is_blurred` | `True` | 表單 `isBlurred`（暫定值） |
 | `PANO_WRITE_ANNOTATIONS` | `pano.write_annotations` | `True` | 照片 `ready` 後是否寫入辨識框 (`annotations`) |
 | `PANO_MAX_ANNOTATIONS_PER_PICTURE` | `pano.max_annotations_per_picture` | `100` | 單張照片最多寫入的辨識框數量上限（超過只寫前 N 個並記警告） |
+| `PANO_HIDE_NEW_SEQUENCES` | `pano.hide_new_sequences` | `True` | 新建立序列於上傳任何照片前先以 `PATCH {"visible": "false"}` 設為隱藏並 `GET` 確認（失敗則中止該序列並回報序列 ID；續傳既有序列不重送） |

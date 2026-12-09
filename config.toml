@@ -200,3 +200,4 @@ send_heading_override = false             # 是否於上傳表單送出 override
 is_blurred = true                         # 上傳表單 isBlurred（暫定 true）
 write_annotations = true                  # 上傳且 ready 後是否寫入辨識框 (annotations)
 max_annotations_per_picture = 100         # 單張照片最多寫入的辨識框數量上限
+hide_new_sequences = true                 # 新建立序列於上傳任何照片前是否先設為隱藏（visible="false"）

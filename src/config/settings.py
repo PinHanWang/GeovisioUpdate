@@ -300,6 +300,7 @@ class Settings:
     PANO_IS_BLURRED: bool               = _env_bool("PANO_IS_BLURRED",           "pano.is_blurred",           True)
     PANO_WRITE_ANNOTATIONS: bool        = _env_bool("PANO_WRITE_ANNOTATIONS",        "pano.write_annotations",        True)
     PANO_MAX_ANNOTATIONS_PER_PICTURE: int = _env_int("PANO_MAX_ANNOTATIONS_PER_PICTURE", "pano.max_annotations_per_picture", 100)
+    PANO_HIDE_NEW_SEQUENCES: bool       = _env_bool("PANO_HIDE_NEW_SEQUENCES",       "pano.hide_new_sequences",       True)
 
     # ============================================================
 

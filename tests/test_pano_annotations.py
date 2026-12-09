@@ -145,8 +145,13 @@ class TestPanoAnnotationsUpload(unittest.IsolatedAsyncioTestCase):
             mock_api.create_item_annotation = AsyncMock(side_effect=_create_ann)
 
             mock_session = MagicMock()
+            mock_session.patch = MagicMock(return_value=_mock_post_response(200, {"geovisio:status": "hidden"}))
             mock_session.get = MagicMock(
-                return_value=_mock_post_response(200, {"properties": {"geovisio:status": "ready", "annotations": []}})
+                side_effect=lambda url, **kwargs: (
+                    _mock_post_response(200, {"properties": {"geovisio:status": "ready", "annotations": []}})
+                    if "/items/" in url
+                    else _mock_post_response(200, {"id": "col-ann-1", "geovisio:status": "hidden"})
+                )
             )
 
             def _post(*args, **kwargs):
@@ -196,8 +201,13 @@ class TestPanoAnnotationsUpload(unittest.IsolatedAsyncioTestCase):
             mock_api.update_item_metadata = AsyncMock(return_value=True)
             mock_api.create_item_annotation = AsyncMock(return_value={"id": "ann-ok"})
             mock_session = MagicMock()
+            mock_session.patch = MagicMock(return_value=_mock_post_response(200, {"geovisio:status": "hidden"}))
             mock_session.get = MagicMock(
-                return_value=_mock_post_response(200, {"properties": {"geovisio:status": "ready", "annotations": []}})
+                side_effect=lambda url, **kwargs: (
+                    _mock_post_response(200, {"properties": {"geovisio:status": "ready", "annotations": []}})
+                    if "/items/" in url
+                    else _mock_post_response(200, {"id": "col-ann-1", "geovisio:status": "hidden"})
+                )
             )
             mock_session.post = MagicMock(return_value=_mock_post_response(201, {"id": "pic-1"}))
 
@@ -266,8 +276,13 @@ class TestPanoAnnotationsUpload(unittest.IsolatedAsyncioTestCase):
                 ]
             )
             mock_session = MagicMock()
+            mock_session.patch = MagicMock(return_value=_mock_post_response(200, {"geovisio:status": "hidden"}))
             mock_session.get = MagicMock(
-                return_value=_mock_post_response(200, {"properties": {"geovisio:status": "ready", "annotations": []}})
+                side_effect=lambda url, **kwargs: (
+                    _mock_post_response(200, {"properties": {"geovisio:status": "ready", "annotations": []}})
+                    if "/items/" in url
+                    else _mock_post_response(200, {"id": "col-ann-1", "geovisio:status": "hidden"})
+                )
             )
             mock_session.post = MagicMock(
                 side_effect=[
@@ -345,8 +360,13 @@ class TestPanoAnnotationsUpload(unittest.IsolatedAsyncioTestCase):
             mock_api.wait_item_ready = AsyncMock(return_value=True)
             mock_api.create_item_annotation = AsyncMock(return_value={"id": "ann-backfilled"})
             mock_session = MagicMock()
+            mock_session.patch = MagicMock(return_value=_mock_post_response(200, {"geovisio:status": "hidden"}))
             mock_session.get = MagicMock(
-                return_value=_mock_post_response(200, {"properties": {"geovisio:status": "ready", "annotations": []}})
+                side_effect=lambda url, **kwargs: (
+                    _mock_post_response(200, {"properties": {"geovisio:status": "ready", "annotations": []}})
+                    if "/items/" in url
+                    else _mock_post_response(200, {"id": "col-ann-1", "geovisio:status": "hidden"})
+                )
             )
 
             store2 = PanoUploadStateStore(state_dir)

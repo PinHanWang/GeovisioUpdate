@@ -214,8 +214,26 @@ class TestPanoCliAndTightenedUploader(unittest.TestCase):
             post_cm.__aenter__ = AsyncMock(return_value=mock_resp)
             post_cm.__aexit__ = AsyncMock(return_value=None)
 
+            mock_patch_resp = MagicMock()
+            mock_patch_resp.status = 200
+            mock_patch_resp.json = AsyncMock(return_value={"id": "col-mock-1", "geovisio:status": "hidden"})
+            mock_patch_resp.text = AsyncMock(return_value="")
+            patch_cm = MagicMock()
+            patch_cm.__aenter__ = AsyncMock(return_value=mock_patch_resp)
+            patch_cm.__aexit__ = AsyncMock(return_value=None)
+
+            mock_get_resp = MagicMock()
+            mock_get_resp.status = 200
+            mock_get_resp.json = AsyncMock(return_value={"id": "col-mock-1", "geovisio:status": "hidden"})
+            mock_get_resp.text = AsyncMock(return_value="")
+            get_cm = MagicMock()
+            get_cm.__aenter__ = AsyncMock(return_value=mock_get_resp)
+            get_cm.__aexit__ = AsyncMock(return_value=None)
+
             mock_session = MagicMock()
             mock_session.post = MagicMock(return_value=post_cm)
+            mock_session.patch = MagicMock(return_value=patch_cm)
+            mock_session.get = MagicMock(return_value=get_cm)
             session_cm = MagicMock()
             session_cm.__aenter__ = AsyncMock(return_value=mock_session)
             session_cm.__aexit__ = AsyncMock(return_value=None)

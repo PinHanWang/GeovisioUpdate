@@ -94,6 +94,16 @@ class UploadResult:
     error: Optional[str] = None
 
 
+@dataclass(frozen=True)
+class SequenceVisibilityRecord:
+    """單一序列在本次上傳流程中的隱藏狀態記錄"""
+
+    sequence_id: str
+    collection_id: Optional[str]
+    status: str  # "hidden" | "hide_failed" | "skipped_disabled" | "reused"
+    detail: str = ""
+
+
 @dataclass
 class PanoUploadSummary:
     """整批 360 上傳彙總統計"""
@@ -107,6 +117,8 @@ class PanoUploadSummary:
     attributes_unwritten_keynames: List[str] = field(default_factory=list)
     annotations_unwritten: List[Tuple[str, Tuple[int, ...]]] = field(default_factory=list)
     failed_sequences: List[str] = field(default_factory=list)
+    failed_sequence_collection_ids: Dict[str, str] = field(default_factory=dict)
+    sequence_visibility: List[SequenceVisibilityRecord] = field(default_factory=list)
     results: List[UploadResult] = field(default_factory=list)
 
 
@@ -309,6 +321,114 @@ async def fetch_item_state(
         ) from exc
 
     return parse_item_state_json(data, collection_id=collection_id, picture_id=picture_id)
+
+
+def _is_collection_confirmed_hidden(info: Any) -> Tuple[bool, str]:
+    """
+    從 `GET /api/collections/{cid}` 的 JSON 回應嚴格確認序列已隱藏（fail-closed）。
+
+    僅當伺服器明確回報為隱藏（`geovisio:status == "hidden"`、`visible` 為 `False`/`"false"`、
+    或 `geovisio:visibility == "owner-only"`）時回傳 `(True, ...)`；
+    若為可見或無法從回應確認，一律回傳 `(False, ...)`。
+    """
+    if not isinstance(info, dict):
+        return False, "GET 回應非 JSON 物件，無法確認已隱藏"
+
+    if "visible" in info and info["visible"] is not None:
+        v = info["visible"]
+        if isinstance(v, bool):
+            if v is False:
+                return True, "GET 確認 visible=false"
+            return False, "GET 確認序列仍為可見 (visible=true)"
+        sv = str(v).strip().lower()
+        if sv == "false":
+            return True, "GET 確認 visible='false'"
+        if sv == "true":
+            return False, "GET 確認序列仍為可見 (visible='true')"
+
+    status_raw = info.get("geovisio:status")
+    if status_raw is not None:
+        st = str(status_raw).strip().lower()
+        if st == "hidden":
+            return True, "GET 確認 geovisio:status='hidden'"
+        if st:
+            return False, f"GET 確認序列未處於隱藏狀態 (geovisio:status={st!r})"
+
+    vis_raw = info.get("geovisio:visibility")
+    if vis_raw is not None:
+        vs = str(vis_raw).strip().lower()
+        if vs == "owner-only":
+            return True, "GET 確認 geovisio:visibility='owner-only'"
+        if vs:
+            return False, f"GET 確認序列非隱藏可見度 (geovisio:visibility={vs!r})"
+
+    return False, "GET 回應缺少可見度／狀態欄位，基於 fail-closed 原則視為未確認隱藏"
+
+
+async def hide_collection_and_verify(
+    *,
+    session: aiohttp.ClientSession,
+    verified_base_url: str,
+    collection_id: str,
+    api_client: Optional[GeoVisioAPIClient] = None,
+    timeout_sec: Optional[int] = None,
+) -> Tuple[bool, str]:
+    """
+    將新建立的序列設為隱藏並讀回確認（fail-closed）：
+
+    1. 送出 `PATCH {verified_base_url}/api/collections/{collection_id}`，body 嚴格為字串 `{"visible": "false"}`
+    2. 送出 `GET {verified_base_url}/api/collections/{collection_id}` 確認伺服器端已隱藏
+    3. 絕不使用 `GeoVisioAPIClient.get_collection_by_id`（避免寫檔進 `output/`），日誌絕不印出 token
+    """
+    base = verified_base_url.strip().rstrip("/")
+    url = f"{base}/api/collections/{collection_id}"
+    headers: Dict[str, str] = {}
+    if api_client is not None and api_client.auth_config:
+        token = await api_client.get_token()
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+
+    patch_headers = dict(headers)
+    patch_headers["Content-Type"] = "application/json"
+    timeout = ClientTimeout(total=timeout_sec if timeout_sec is not None else Settings.UPLOAD_TIMEOUT)
+
+    try:
+        async with session.patch(
+            url,
+            json={"visible": "false"},
+            headers=patch_headers,
+            timeout=timeout,
+        ) as resp:
+            if resp.status not in (200, 204):
+                body = ""
+                try:
+                    body = (await resp.text())[:200]
+                except Exception:
+                    pass
+                return False, f"PATCH visible='false' 失敗 (HTTP {resp.status}): {body}"
+    except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as exc:
+        return False, f"PATCH visible='false' 發生網路例外 ({type(exc).__name__})"
+
+    try:
+        async with session.get(url, headers=headers, timeout=timeout) as resp:
+            if resp.status != 200:
+                body = ""
+                try:
+                    body = (await resp.text())[:200]
+                except Exception:
+                    pass
+                return False, f"PATCH 後 GET 確認失敗 (HTTP {resp.status}): {body}"
+            try:
+                after_info = await resp.json()
+            except Exception:
+                return False, "PATCH 後 GET 確認 JSON 解析失敗"
+    except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as exc:
+        return False, f"PATCH 後 GET 確認發生網路例外 ({type(exc).__name__})"
+
+    ok, verify_detail = _is_collection_confirmed_hidden(after_info)
+    if not ok:
+        return False, verify_detail
+    return True, f"已隱藏 (visible='false')，{verify_detail}"
 
 
 def create_pano_api_client(
@@ -1189,12 +1309,16 @@ class PanoUploadRunner:
         *,
         title_prefix: str,
         max_concurrent: int = 1,
+        hide_new_sequences: Optional[bool] = None,
     ):
         self.api_client = api_client
         self.uploader = uploader
         self.state_store = state_store
         self.title_prefix = title_prefix
         self.max_concurrent = validate_concurrency(max_concurrent)
+        self.hide_new_sequences: bool = (
+            Settings.PANO_HIDE_NEW_SEQUENCES if hide_new_sequences is None else bool(hide_new_sequences)
+        )
 
     async def run(
         self,
@@ -1338,7 +1462,16 @@ class PanoUploadRunner:
 
             # 同 sequence_id 優先沿用續傳狀態檔中的 collection_id
             collection_id = self.state_store.get_collection_id(seq_key)
-            if not collection_id:
+            if collection_id:
+                summary.sequence_visibility.append(
+                    SequenceVisibilityRecord(
+                        sequence_id=seq_key,
+                        collection_id=collection_id,
+                        status="reused",
+                        detail="續傳沿用既有序列，不重送隱藏",
+                    )
+                )
+            else:
                 full_title = f"{self.title_prefix}{batch.title}"
                 collection_id = await self.api_client.create_collection(title=full_title)
                 if not collection_id:
@@ -1358,6 +1491,67 @@ class PanoUploadRunner:
                             )
                         )
                     continue
+
+                if self.hide_new_sequences:
+                    hide_ok, hide_detail = await hide_collection_and_verify(
+                        session=self.uploader.session,
+                        verified_base_url=self.uploader.base_url,
+                        collection_id=collection_id,
+                        api_client=self.api_client,
+                        timeout_sec=self.uploader.upload_timeout,
+                    )
+                    if not hide_ok:
+                        logger.error(
+                            "360 上傳 - 新序列隱藏或確認失敗，中止該序列（不上傳任何照片，請手動刪除殘留序列）: "
+                            "sequence_id=%s, collection_id=%s, 原因=%s",
+                            seq_key,
+                            collection_id,
+                            hide_detail,
+                        )
+                        summary.sequence_visibility.append(
+                            SequenceVisibilityRecord(
+                                sequence_id=seq_key,
+                                collection_id=collection_id,
+                                status="hide_failed",
+                                detail=hide_detail,
+                            )
+                        )
+                        summary.failed_sequences.append(seq_key)
+                        summary.failed_sequence_collection_ids[seq_key] = collection_id
+                        for rec in passed_records:
+                            summary.failed += 1
+                            summary.results.append(
+                                UploadResult(
+                                    keyname=rec.keyname,
+                                    status="failed",
+                                    collection_id=collection_id,
+                                    error=f"新序列隱藏失敗 (collection_id={collection_id}): {hide_detail}",
+                                )
+                            )
+                        continue
+
+                    logger.info(
+                        "360 上傳 - 新序列已設為隱藏並確認完成: sequence_id=%s, collection_id=%s",
+                        seq_key,
+                        collection_id,
+                    )
+                    summary.sequence_visibility.append(
+                        SequenceVisibilityRecord(
+                            sequence_id=seq_key,
+                            collection_id=collection_id,
+                            status="hidden",
+                            detail=hide_detail,
+                        )
+                    )
+                else:
+                    summary.sequence_visibility.append(
+                        SequenceVisibilityRecord(
+                            sequence_id=seq_key,
+                            collection_id=collection_id,
+                            status="skipped_disabled",
+                            detail="hide_new_sequences=False，維持預設可見度",
+                        )
+                    )
 
             async def _upload_task(rec: StandardImageRecord) -> UploadResult:
                 async with sem:
