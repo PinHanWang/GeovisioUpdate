@@ -1,0 +1,424 @@
+"""
+360 全景照片獨立上傳程式入口（第三批 Task 3 / P5）
+
+執行方式：
+    python -m src.pano --input <records.jsonl> --images <資料夾> [--dry-run] [--limit N] [--confirm-target <URL>] [--title-prefix <字串>] [--concurrency N]
+
+嚴格順序：
+1. 防呆護欄檢查（埠白名單 fail-closed、禁用埠、confirm-target、標題前綴、並發、state_dir、認證）
+2. 讀取 JSONL（`StandardSchemaAdapter().load_batches`，執行期暫設 `Settings.IMAGE_BASE_PATH` 為 `--images`）
+3. 依 `--limit` 與張數上限截取待上傳記錄
+4. `--dry-run`：絕不建立 `ClientSession` 與 `GeoVisioAPIClient`，僅輸出摘要、前 3 張表單欄位、實際尺寸與 2:1 檢查結果與護欄狀態
+   非 dry-run：建立 `ClientSession` 與 `GeoVisioAPIClient(dry_run=False)` 並執行上傳（本程式在 P6 前僅允許 dry-run）
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import logging
+from pathlib import Path
+import sys
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+import aiohttp
+
+from src.adapters.standard_adapter import StandardSchemaAdapter
+from src.config.settings import Settings
+from src.models.schema import SequenceBatch, StandardImageRecord
+from src.pano.guards import (
+    PanoGuardError,
+    validate_concurrency,
+    validate_confirm_target,
+    validate_picture_count,
+    validate_state_dir,
+    validate_target_url,
+    validate_title_prefix,
+)
+from src.pano.jpeg_size import InvalidJpegError, is_equirectangular_2_to_1, read_jpeg_dimensions
+from src.pano.uploader import (
+    PanoImageUploader,
+    PanoUploadRunner,
+    PanoUploadStateStore,
+    PanoUploadSummary,
+    build_form_fields,
+    create_pano_api_client,
+)
+
+logger = logging.getLogger(__name__)
+
+
+def _load_batches_with_images_dir(input_path: Path, images_dir: Path) -> List[SequenceBatch]:
+    """
+    呼叫既有 `StandardSchemaAdapter().load_batches(Path)` 載入 JSONL。
+
+    呼叫前暫時將 `Settings.IMAGE_BASE_PATH` 設為 `--images`（此為 `src.pano` 程式內的執行期設定），
+    結束後於 finally 還原。
+    """
+    prev_base = Settings.IMAGE_BASE_PATH
+    try:
+        Settings.IMAGE_BASE_PATH = str(images_dir)
+        date_batches = StandardSchemaAdapter().load_batches(input_path)
+    finally:
+        Settings.IMAGE_BASE_PATH = prev_base
+    return [batch for _, batches in date_batches for batch in batches]
+
+
+def _slice_batches(batches: Sequence[SequenceBatch], max_count: int) -> List[SequenceBatch]:
+    """依序從 SequenceBatch 清單截取前 `max_count` 張記錄，保留原有序列歸屬與欄位。"""
+    remaining = max_count
+    sliced: List[SequenceBatch] = []
+    for b in batches:
+        if remaining <= 0:
+            break
+        take = b.records[:remaining]
+        if not take:
+            continue
+        sliced.append(
+            SequenceBatch(
+                sequence_id=b.sequence_id,
+                collection_date=b.collection_date,
+                title=b.title,
+                project_name=b.project_name,
+                subproject_name=b.subproject_name,
+                vehicle_type=b.vehicle_type,
+                records=list(take),
+                extra_semantics=list(b.extra_semantics),
+            )
+        )
+        remaining -= len(take)
+    return sliced
+
+
+def _evaluate_guards_for_dry_run(
+    *,
+    raw_url: str,
+    confirm_target: Optional[str],
+    title_prefix: str,
+    total_pictures: int,
+    limit: Optional[int],
+    concurrency: int,
+    state_dir: str,
+) -> List[Tuple[str, bool, str]]:
+    """逐項評估非 dry-run 護欄狀態，供 dry-run 報告清楚列出（不中止 dry-run）。"""
+    checks: List[Tuple[str, bool, str]] = []
+
+    verified_url: Optional[str] = None
+    try:
+        verified_url = validate_target_url(raw_url)
+        checks.append(("目標 URL 與埠白名單／禁用埠", True, f"通過 ({verified_url})"))
+    except PanoGuardError as exc:
+        checks.append(("目標 URL 與埠白名單／禁用埠", False, str(exc)))
+
+    if verified_url is not None:
+        try:
+            validate_confirm_target(verified_url, confirm_target)
+            checks.append(("--confirm-target 確認", True, "通過"))
+        except PanoGuardError as exc:
+            checks.append(("--confirm-target 確認", False, str(exc)))
+    else:
+        checks.append(("--confirm-target 確認", False, "目標 URL 未通過護欄，無法完成比對"))
+
+    try:
+        validate_title_prefix(title_prefix, dry_run=False)
+        checks.append(("序列標題前綴", True, f"通過 ({title_prefix!r})"))
+    except PanoGuardError as exc:
+        checks.append(("序列標題前綴", False, str(exc)))
+
+    try:
+        eff = validate_picture_count(total_pictures, limit=limit)
+        checks.append(("單次張數上限", True, f"通過（本次 {eff} 張 / 輸入共 {total_pictures} 張，上限 {Settings.PANO_MAX_PICTURES_PER_RUN}）"))
+    except PanoGuardError as exc:
+        checks.append(("單次張數上限", False, str(exc)))
+
+    try:
+        c = validate_concurrency(concurrency)
+        checks.append(("並發數上限", True, f"通過 ({c})"))
+    except PanoGuardError as exc:
+        checks.append(("並發數上限", False, str(exc)))
+
+    try:
+        sd = validate_state_dir(state_dir)
+        checks.append(("續傳狀態檔資料夾 (PANO_STATE_DIR)", True, f"通過 ({sd})"))
+    except PanoGuardError as exc:
+        checks.append(("續傳狀態檔資料夾 (PANO_STATE_DIR)", False, str(exc)))
+
+    return checks
+
+
+def _render_dry_run_summary(
+    *,
+    raw_url: str,
+    title_prefix: str,
+    concurrency: int,
+    send_gpano_overrides: bool,
+    is_blurred: bool,
+    total_pictures: int,
+    sliced_batches: Sequence[SequenceBatch],
+    images_dir: Path,
+    guard_checks: Sequence[Tuple[str, bool, str]],
+) -> str:
+    """產出 dry-run 完整摘要文字（不含檔案二進位內容、絕不含 token）。"""
+    target_display = raw_url.strip().rstrip("/") if (raw_url and raw_url.strip()) else "(未設定 TMS_GEOVISIO_URL，dry-run 占位)"
+    token_status = "已設定（已隱藏，dry-run 不使用）" if Settings.GEOVISIO_API_TOKEN else "(未設定，dry-run 不需 token)"
+    selected_count = sum(len(b.records) for b in sliced_batches)
+
+    lines: List[str] = []
+    lines.append("=" * 80)
+    lines.append("360 全景上傳 DRY-RUN 預覽（絕不連線、不建立 ClientSession 與 GeoVisioAPIClient）")
+    lines.append("=" * 80)
+    lines.append(f"目標 URL             : {target_display}")
+    lines.append(f"API Token 狀態       : {token_status}")
+    lines.append(f"輸入總張數 / 本次張數 : {total_pictures} / {selected_count}")
+    lines.append(f"並發數               : {concurrency}")
+    lines.append(f"send_gpano_overrides : {send_gpano_overrides}")
+    lines.append(f"is_blurred           : {is_blurred}")
+    lines.append(f"標題前綴             : {title_prefix!r}")
+    lines.append("-" * 80)
+    lines.append("序列清單（前綴後標題）：")
+    for idx, b in enumerate(sliced_batches, start=1):
+        lines.append(f"  {idx}. [{b.sequence_id}] {title_prefix}{b.title} ({len(b.records)} 張)")
+
+    lines.append("-" * 80)
+    lines.append("防呆護欄狀態（若切為非 dry-run 之檢查結果）：")
+    for name, ok, detail in guard_checks:
+        tag = "[PASS]" if ok else "[BLOCK]"
+        lines.append(f"  {tag:<7} {name}: {detail}")
+
+    lines.append("-" * 80)
+    lines.append("前 3 張預定上傳表單欄位與圖檔 2:1 尺寸檢查（不含檔案內容與 token）：")
+    preview_records: List[StandardImageRecord] = [
+        rec for b in sliced_batches for rec in b.records
+    ][:3]
+
+    for idx, rec in enumerate(preview_records, start=1):
+        img_path = images_dir / f"{rec.keyname}.jpg"
+        lines.append(f"  [{idx}] keyname={rec.keyname} ({img_path.name})")
+        try:
+            width, height = read_jpeg_dimensions(img_path)
+            is_2to1 = is_equirectangular_2_to_1(width, height)
+            lines.append(f"      圖檔實際尺寸: {width}x{height} | 2:1 檢查: {'通過' if is_2to1 else '不符（非 dry-run 將拒絕上傳）'}")
+            fields = build_form_fields(
+                rec,
+                img_path,
+                width,
+                height,
+                send_gpano_overrides=send_gpano_overrides,
+                is_blurred=is_blurred,
+            )
+            for fname, fval in fields:
+                lines.append(f"      - {fname} = {fval}")
+        except (FileNotFoundError, InvalidJpegError, OSError) as exc:
+            lines.append(f"      圖檔尺寸讀取失敗: {exc}")
+
+    lines.append("=" * 80)
+    return "\n".join(lines)
+
+
+async def _run_live_upload(
+    *,
+    verified_base_url: str,
+    verified_state_dir: Path,
+    sliced_batches: Sequence[SequenceBatch],
+    images_dir: Path,
+    title_prefix: str,
+    concurrency: int,
+    send_gpano_overrides: bool,
+    is_blurred: bool,
+    auth_config: Optional[Dict[str, Any]],
+) -> PanoUploadSummary:
+    """
+    非 dry-run 真實上傳路徑（由入口建立唯一 ClientSession 並注入）。
+
+    注意：僅在所有護欄通過後才可進入此函式；本批測試僅以 mock 驗證，不得對真實伺服器執行。
+    """
+    connector = aiohttp.TCPConnector(limit=Settings.MAX_POOL_SIZE)
+    async with aiohttp.ClientSession(connector=connector) as session:
+        api_client = create_pano_api_client(
+            verified_base_url=verified_base_url,
+            session=session,
+            auth_config=auth_config,
+        )
+        uploader = PanoImageUploader(
+            api_client=api_client,
+            session=session,
+            verified_base_url=verified_base_url,
+            send_gpano_overrides=send_gpano_overrides,
+            is_blurred=is_blurred,
+        )
+        state_store = PanoUploadStateStore(verified_state_dir)
+        runner = PanoUploadRunner(
+            api_client=api_client,
+            uploader=uploader,
+            state_store=state_store,
+            title_prefix=title_prefix,
+            max_concurrent=concurrency,
+        )
+        return await runner.run(sliced_batches, images_dir)
+
+
+def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        prog="python -m src.pano",
+        description="360 全景照片獨立上傳程式（P6 前僅允許 --dry-run；非 dry-run 受嚴格防呆護欄保護）",
+    )
+    parser.add_argument("--input", required=True, help="標準格式 JSONL 檔案路徑（例如 F:\\pano_prep\\pano_out\\records.jsonl）")
+    parser.add_argument("--images", required=True, help="360 全景 JPG 所在資料夾路徑")
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="預覽模式：絕不連線、不建立 ClientSession／GeoVisioAPIClient、不需要目標網址與 token",
+    )
+    parser.add_argument(
+        "--limit",
+        type=int,
+        default=None,
+        help="限制本次最多處理的張數（不可超過單次上限 20）",
+    )
+    parser.add_argument(
+        "--confirm-target",
+        default=None,
+        help="非 dry-run 必填：須與目標 TMS_GEOVISIO_URL（去尾端 /）完全相符",
+    )
+    parser.add_argument(
+        "--title-prefix",
+        default=None,
+        help="序列標題前綴（預設 Settings.PANO_TITLE_PREFIX；非 dry-run 不可為空）",
+    )
+    parser.add_argument(
+        "--concurrency",
+        type=int,
+        default=None,
+        help="上傳並發數（預設 Settings.PANO_MAX_CONCURRENT，硬上限 2）",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    args = parse_args(argv)
+
+    input_path = Path(args.input)
+    images_dir = Path(args.images)
+    title_prefix = Settings.PANO_TITLE_PREFIX if args.title_prefix is None else args.title_prefix
+    concurrency_raw = Settings.PANO_MAX_CONCURRENT if args.concurrency is None else args.concurrency
+    send_gpano = Settings.PANO_SEND_GPANO_OVERRIDES
+    is_blurred = Settings.PANO_IS_BLURRED
+
+    # ================================================================
+    # 步驟 1：防呆護欄檢查（在讀檔與建立任何連線物件之前）
+    # ================================================================
+    try:
+        concurrency = validate_concurrency(concurrency_raw)
+        title_prefix = validate_title_prefix(title_prefix, dry_run=args.dry_run)
+        if args.limit is not None:
+            # 預先驗證 --limit 合法性（1 <= limit <= 20），即使超過上限立刻中止
+            validate_picture_count(args.limit, limit=args.limit)
+    except PanoGuardError as exc:
+        print(f"護欄中止: {exc}", file=sys.stderr)
+        return 2
+
+    verified_base_url: Optional[str] = None
+    verified_state_dir: Optional[Path] = None
+    auth_config: Optional[Dict[str, Any]] = None
+
+    if not args.dry_run:
+        try:
+            verified_base_url = validate_target_url(Settings.TMS_GEOVISIO_URL)
+            validate_confirm_target(verified_base_url, args.confirm_target)
+            verified_state_dir = validate_state_dir(Settings.PANO_STATE_DIR)
+        except PanoGuardError as exc:
+            print(f"護欄中止: {exc}", file=sys.stderr)
+            return 2
+
+        if Settings.ENABLE_AUTH:
+            auth_config = Settings.get_auth_config()
+            if not auth_config:
+                print("護欄中止: ENABLE_AUTH=true 但未設定 GEOVISIO_API_TOKEN，禁止執行非 dry-run 上傳", file=sys.stderr)
+                return 2
+
+    # ================================================================
+    # 步驟 2：讀取標準 JSONL（使用既有 StandardSchemaAdapter）
+    # ================================================================
+    if not input_path.is_file():
+        print(f"錯誤: 找不到輸入 JSONL 檔案: {input_path}", file=sys.stderr)
+        return 1
+    if not images_dir.is_dir():
+        print(f"錯誤: 找不到影像資料夾: {images_dir}", file=sys.stderr)
+        return 1
+
+    try:
+        batches = _load_batches_with_images_dir(input_path, images_dir)
+    except Exception as exc:
+        print(f"錯誤: 載入 JSONL 失敗: {exc}", file=sys.stderr)
+        return 1
+
+    total_pictures = sum(len(b.records) for b in batches)
+
+    # ================================================================
+    # 步驟 3：張數上限檢查與依 --limit 截取
+    # ================================================================
+    if args.dry_run:
+        guard_checks = _evaluate_guards_for_dry_run(
+            raw_url=Settings.TMS_GEOVISIO_URL,
+            confirm_target=args.confirm_target,
+            title_prefix=title_prefix,
+            total_pictures=total_pictures,
+            limit=args.limit,
+            concurrency=concurrency,
+            state_dir=Settings.PANO_STATE_DIR,
+        )
+        eff_count = min(total_pictures, args.limit) if args.limit is not None else min(total_pictures, Settings.PANO_MAX_PICTURES_PER_RUN)
+        sliced_batches = _slice_batches(batches, eff_count)
+        print(
+            _render_dry_run_summary(
+                raw_url=Settings.TMS_GEOVISIO_URL,
+                title_prefix=title_prefix,
+                concurrency=concurrency,
+                send_gpano_overrides=send_gpano,
+                is_blurred=is_blurred,
+                total_pictures=total_pictures,
+                sliced_batches=sliced_batches,
+                images_dir=images_dir,
+                guard_checks=guard_checks,
+            )
+        )
+        return 0
+
+    try:
+        eff_count = validate_picture_count(total_pictures, limit=args.limit)
+    except PanoGuardError as exc:
+        print(f"護欄中止: {exc}", file=sys.stderr)
+        return 2
+
+    sliced_batches = _slice_batches(batches, eff_count)
+
+    # ================================================================
+    # 步驟 4：非 dry-run 上傳（建立 ClientSession 並注入）
+    # ================================================================
+    assert verified_base_url is not None and verified_state_dir is not None
+    summary = asyncio.run(
+        _run_live_upload(
+            verified_base_url=verified_base_url,
+            verified_state_dir=verified_state_dir,
+            sliced_batches=sliced_batches,
+            images_dir=images_dir,
+            title_prefix=title_prefix,
+            concurrency=concurrency,
+            send_gpano_overrides=send_gpano,
+            is_blurred=is_blurred,
+            auth_config=auth_config,
+        )
+    )
+    print(
+        f"上傳完成: 成功={summary.uploaded}, 狀態檔跳過={summary.skipped_state}, "
+        f"HTTP 409 跳過={summary.skipped_409}, 失敗={summary.failed}"
+    )
+    if summary.attributes_unwritten_keynames:
+        print(f"屬性未寫入 ({len(summary.attributes_unwritten_keynames)} 張): {summary.attributes_unwritten_keynames}")
+    if summary.failed_sequences:
+        print(f"失敗序列: {summary.failed_sequences}", file=sys.stderr)
+    return 0 if (summary.failed == 0 and not summary.failed_sequences) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

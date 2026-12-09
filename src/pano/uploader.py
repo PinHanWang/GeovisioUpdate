@@ -230,13 +230,15 @@ class PanoImageUploader:
         api_client: GeoVisioAPIClient,
         session: aiohttp.ClientSession,
         *,
-        verified_base_url: Optional[str] = None,
+        verified_base_url: str,
         send_gpano_overrides: Optional[bool] = None,
         is_blurred: Optional[bool] = None,
     ):
+        if not isinstance(verified_base_url, str) or not verified_base_url.strip():
+            raise ValueError("verified_base_url 為必填參數且不可為空（須由 guards.validate_target_url 回傳）")
         self.api_client = api_client
         self.session = session
-        self.base_url: str = (verified_base_url or api_client.base_url).strip().rstrip("/")
+        self.base_url: str = verified_base_url.strip().rstrip("/")
         self.send_gpano_overrides: bool = (
             Settings.PANO_SEND_GPANO_OVERRIDES if send_gpano_overrides is None else send_gpano_overrides
         )
