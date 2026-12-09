@@ -16,8 +16,8 @@
 |---|---|
 | 伺服器 | 正式機 GeoVisio 2.16.0；`https://www.maas.tw/api/...` **經公開網址不需登入即可讀取**，預設可見度 `anyone`，照片**未模糊** |
 | 隱藏序列 | `PATCH /api/collections/{id}`，body `{"visible": "false"}`。**必須是字串 `"false"`，布林 `false` 回 400。** 隱藏後公開網址的序列、`sd`、`hd`、`thumb`、`tiled` 皆 404，帶 token 仍可讀取。`{"visible": "true"}` 可還原 |
-| 方位角 | 單張序列：伺服器採用檔內 EXIF。**相鄰約 1 秒的多張序列：伺服器的 `view:azimuth` 與檔內方向最大差約 35°**（推測依軌跡自行計算，未驗證）。上傳後對照片送 `PATCH /api/collections/{cid}/items/{iid}`，body `{"heading": <0~360 整數>}` 可精確設定（已實測 90 與還原 106，HTTP 200） |
-| 方位角的設計原則 | **Peter 的要求：方位角必須在上傳流程中就正確，不接受「整段上傳完再另外跑一輪修正」。** 因此第五批把方位角設定**內嵌在每張照片 ready 之後的同一次執行中**（Task 3b）；`--mode heading` 只保留作為修復工具。另外 Claude 會先實測是否有一種表單覆寫格式可讓伺服器在上傳當下就採用我們的方向（P6c），若有，之後會改為送該格式 |
+| 方位角（P6c 實測，已定案） | 表單 `override_Exif.GPSInfo.GPSImgDirection` 的值**必須是分數字串**（例如 `1424/10`）並搭配 `override_Exif.GPSInfo.GPSImgDirectionRef=T`；整數、小數、缺少 Ref 都會讓伺服器把方向存成空字串、`view:azimuth` 變 0。用分數格式時，伺服器的方位角等於我們的值（取整），8 張相鄰影格（含轉彎）一致，後續上傳相鄰照片與逐張 `PATCH` 都不會改動既有照片。**上傳時就正確，不需要上傳後再設定。** 沒有覆寫時，相鄰多張序列的方位角由伺服器自行依軌跡計算，與我們最大差約 35° |
+| 方位角的設計原則 | **Peter 的要求：方位角必須在上傳流程中就正確，不接受「整段上傳完再另外跑一輪修正」。** P6c 已找到做法：上傳表單改送分數格式覆寫（Task 3b）；`--mode heading` 只保留作為修復工具 |
 | 辨識框 | 伺服器接受 GeoJSON Polygon（外環 5 點閉合）與整數像素座標；照片的 `GET /api/collections/{cid}/items/{iid}` 回應 `properties.annotations` 為辨識框清單，每筆含 `id`、`shape`、`semantics` |
 | 刪除 | `DELETE /api/collections/{id}` 可用（Peter 手動執行） |
 | 原始影格 | 沒有 EXIF／XMP 的原始影格加表單覆寫，會讓連線被中斷（本批不處理，上傳前檢查已擋） |
@@ -69,7 +69,7 @@
 1. **分支：** 在 `feature/360-pano-upload` 工作。**絕不 push、絕不 merge 到 `main`、不建 PR。**
 2. **不得有任何真實上傳或寫入伺服器**，不得連線任何 GeoVisio 伺服器、不得碰資料庫、不得印出 `.env` 內容與 token、**不得執行 `python -m src.main`**（只能 `--help`）。`python -m src.pano` 只能加 `--dry-run`。任何指令若會發出網路請求，立刻停止並回報。
 3. **不得修改：** `src/main.py`、`src/upload_pipeline.py`、`src/api/*`、`src/adapters/*`（`README.md` 除外）、`src/models/schema.py`、`src/preprocessing/*`、`src/optimization/*`。**不得修改 `GeoVisioAPIClient`**；需要它沒有的呼叫（例如讀取照片、序列 PATCH）時，在 `src/pano` 內用注入的 `ClientSession` 自己組請求。不得匯入或呼叫 `ImageUploader`。
-4. **允許修改的既有檔案：** `src/pano/uploader.py`、`src/pano/__main__.py`、`src/pano/guards.py`、`src/pano/README.md`、`src/video/select_frames.py`（僅新增功能）、`src/video/extract.py`（僅新增 `--seq-start` 參數）、`src/video/embed_metadata.py`（僅新增 `--sequence-title` 參數）、`src/config/settings.py` 與 `config.toml`（**只能新增行**；唯一例外是「單次上限決定」一節列出的 `PANO_MAX_PICTURES_PER_RUN` 與 `max_pictures_per_run` 兩行預設值）、`.env.example`、`src/video/README.md`。**允許新增：** `src/pano/` 下新檔案與對應測試檔。其餘不動。
+4. **允許修改的既有檔案：** `src/pano/uploader.py`、`src/pano/__main__.py`、`src/pano/guards.py`、`src/pano/README.md`、`src/video/select_frames.py`（僅新增功能）、`src/video/extract.py`（僅新增 `--seq-start` 參數）、`src/video/embed_metadata.py`（僅新增 `--sequence-title` 參數）、`src/config/settings.py` 與 `config.toml`（**只能新增行**；唯一例外是兩組預設值：「單次上限決定」一節列出的 `PANO_MAX_PICTURES_PER_RUN`／`max_pictures_per_run`，以及 Task 3b 的 `PANO_SEND_HEADING_OVERRIDE`／`send_heading_override`）、`.env.example`、`src/video/README.md`。**允許新增：** `src/pano/` 下新檔案與對應測試檔。其餘不動。
 5. 設定走 `Settings`：其他模組用 `Settings.ATTR`，**不得呼叫 `os.getenv()`**；浮點數用 `_env_float`。**不得新增第三方套件。**
 6. 型別標注、繁體中文注釋與 commit 說明，commit 首行 ≤ 50 字元，一個 commit 一件事，讀 `~/.gitmessage`。**每個 Task 一個 commit。文件與程式檔一律用 LF 行尾；不得在檔案路徑字串中使用未跳脫的反斜線（請用原始字串或 `pathlib`）。**
 7. 改既有 symbol 前先跑 GitNexus `impact`；commit 前跑 `detect_changes`。索引可能過期，同時用 grep 列出呼叫端。
@@ -136,27 +136,18 @@
 
 **停止條件：** 需要修改 `src/api/*`。
 
-## Task 3b：上傳流程內嵌設定方位角
+## Task 3b：方位角覆寫改用分數格式（P6c 實測結論）
 
-**Peter 的要求：方位角必須在上傳流程中就正確，不接受「整段上傳完再另跑一輪修正」。** 本 Task 的所有動作都在同一次上傳執行內完成。
+**背景：** 見「背景」表的方位角列與 `docs/reports/360單張上傳實測報告.md` 第十一節。重點：整數與小數格式會讓伺服器把方向存成空字串；**分數字串**（`<整數>/10`）加 `GPSImgDirectionRef=T` 可讓伺服器直接採用我們的方向。因此本 Task **取代**先前的「上傳後逐張 PATCH 並驗證」設計。
 
-**風險（未驗證，P6c 由 Claude 實測）：** 伺服器可能對相鄰照片依軌跡重算 `view:azimuth`，且重算可能發生在後面的照片上傳之後；手動 `PATCH heading` 之後是否被重算覆蓋也未驗證。因此本 Task 採「每張一律設定＋序列結束時流程內驗證」，不採「相同就跳過」。
+1. **`build_form_fields`**：`send_heading_override` 為 True 且記錄有 `heading` 時，`override_Exif.GPSInfo.GPSImgDirection` 的值改為分數字串 `f"{round(h * 10) % 3600}/10"`（`h` 為 `record.heading` 的浮點數，單位度；例如 141.3 → `1413/10`、359.96 → `0/10`、0 → `0/10`），`override_Exif.GPSInfo.GPSImgDirectionRef` 固定為 `T`。**不得再送整數或小數格式。** 沒有 `heading` 時不送這兩個欄位。
+2. **預設改為送出（允許修改兩行既有預設與相關既有測試）：** `src/config/settings.py` 的 `PANO_SEND_HEADING_OVERRIDE` 預設 `false` → `true`；`config.toml` 的 `send_heading_override` `false` → `true`（P6a 時因整數格式造成方位角為 0 而關閉，現已改用分數格式）。這是除「單次上限」之外**唯一允許改動的既有預設值**。同步更新依賴舊預設與舊格式的既有測試斷言（`tests/test_pano_*`），**逐一列出每個被修改的斷言與原因**。
+3. 上傳前中繼資料檢查不變（記錄有 `heading` 時，檔內 `GPSImgDirection` 必須存在）。
+4. **序列結束唯讀驗證：** `config.toml` 的 `[pano]` 新增 `verify_heading_at_end = true`（`Settings`：`PANO_VERIFY_HEADING_AT_END`）與 `heading_tolerance_deg = 1.0`（`PANO_HEADING_TOLERANCE_DEG`，浮點，用 `_env_float`）。每個序列在「沒有未完成記錄」的最後一批結束時，對該序列在狀態檔內的**全部照片**用 Task 1 的 `fetch_item_state` 讀 `view:azimuth`，以**圓周差**（`d = abs(a - b) % 360; d = min(d, 360 - d)`）與 JSONL 的 `record.normalized_heading` 比對，`d > heading_tolerance_deg` 視為不一致；**只讀、只報告，不得 PATCH**，輸出不一致的張數與清單（`keyname`、伺服器值、我們的值），不影響結束碼。這是防止伺服器行為日後改變的安全網，需要修正時用 `--mode heading`。
+5. `--mode heading`（Task 2）與本 Task 共用同一個圓周差比對函式。
+6. `verify_heading_at_end = false` 時不查詢。
 
-1. `config.toml` 的 `[pano]` 新增 `patch_heading_after_ready = true`，`Settings` 新增 `PANO_PATCH_HEADING_AFTER_READY`（預設 `true`）與 `heading_tolerance_deg = 1.0`（`PANO_HEADING_TOLERANCE_DEG`，浮點，用 `_env_float`）、`heading_verify_tail_k = 3`（`PANO_HEADING_VERIFY_TAIL_K`，整數）。
-2. **逐張設定（a）：** 照片 `ready` 且語意、辨識框處理完之後（順序固定為 ready → 語意 → 辨識框 → heading），若記錄有 `heading`：**一律**送 `PATCH /api/collections/{cid}/items/{iid}`，body `{"heading": <record.normalized_heading，整數>}`，**不做「與伺服器相同就跳過」**。使用 `GeoVisioAPIClient.update_item_metadata(collection_id, item_id, heading=...)`；**它回傳 bool、失敗只記 log 不丟例外，必須以回傳值判斷成功與否**。使用的 client 必須是第三批 `create_pano_api_client`（明確 `dry_run=False`）建立的，不得被 `Settings.BACKFILL_DRY_RUN` 靜默攔截。
-3. **執行結束驗證（b），分批時的範圍：** 整段是**同一個序列、會分成很多次執行**（每次最多單次上限張），所以「這一次執行結束」不等於「序列結束」。若伺服器在後續照片上傳後才重算前面照片的 `view:azimuth`，前一次執行驗證通過的照片仍可能被下一次執行新增的相鄰照片改掉。因此兩層驗證都要做（仍在同一次上傳執行內完成，不算另跑一輪修正）：
-   1. **每次執行結束：** 驗證範圍＝本次處理的照片＋**同序列在狀態檔裡最近完成的 `heading_verify_tail_k` 張**（預設 3，涵蓋重算可能影響的相鄰照片）。用 Task 1 的 `fetch_item_state` 重新讀 `view:azimuth`，與 `record.normalized_heading` 比對。
-   2. **最後一批（該序列已沒有未完成記錄時）：** 額外對**整個序列全部照片**讀回一次（只讀；不一致才補 PATCH），並在摘要中標明「整序列驗證」。
-   3. 比對用**圓周差**（`d = abs(a - b) % 360; d = min(d, 360 - d)`），`d > heading_tolerance_deg` 視為不一致；不一致的再送一次 `PATCH` 並讀回確認一次；仍不一致的記為「方位角未設定」。
-   4. 驗證範圍內若有照片沒有對應的 JSONL 記錄（例如記錄不在本次輸入內），略過並記錄，不得中止。
-4. **狀態檔：** 新增欄位 `heading_done`：只有在 PATCH 回傳成功**且**序列結束驗證讀回一致時才寫 `True`；記錄沒有 `heading` 時視為 `True`。續傳時 `heading_done=False` 的照片要補做（同樣走 2、3）。
-5. **失敗處理：** 查詢失敗、PATCH 失敗**不得中止整張或整批，也不影響已寫入的語意與辨識框**；記為「方位角未設定」並彙總回報（含 `keyname`、伺服器讀到的值、我們的值）。
-6. `--mode heading`（Task 2，修復工具）與本 Task **共用同一個**「圓周差比對、PATCH、讀回確認」函式。
-7. `patch_heading_after_ready = false` 時行為與目前完全相同（不查詢、不 PATCH）。
-8. 輸出摘要新增：方位角已設定、序列結束時修正、失敗的張數，並列出序列結束驗證時發現不一致的張數（這個數字對 Peter 判斷伺服器是否重算很重要，請清楚輸出）。
-9. 請求量：每張多 1 次 PATCH、序列結束時每張多 1 次 GET，另有辨識框查詢；Task 4 的進度與預估剩餘時間要把這些請求算進去（以實測的平均每張耗時為準，不要用估計值）。
-
-**完成條件：** 單元測試（全部 mock）涵蓋：順序為 ready → 語意 → 辨識框 → heading；每張有 heading 的照片一律送 PATCH（body 為整數）；沒有 heading 的記錄不處理；PATCH 回傳 False 不中止且 `heading_done=False`；每次執行結束驗證涵蓋「本次處理＋最近 K 張」（含前一次執行已完成的照片被改掉的情境）；最後一批做整序列驗證且摘要標明；圓周差比對（359 與 0、容差邊界 1.0）；不一致時再 PATCH 並讀回；讀回仍不一致記為未設定；續傳會補做；開關關閉時不查詢也不 PATCH；使用的 client 是 `dry_run=False`（即使 `Settings.BACKFILL_DRY_RUN` 為真也會真的送出）。
+**完成條件：** 單元測試（全部 mock）涵蓋：分數格式（141.3 → `1413/10`、142.4 → `1424/10`、359.96 → `0/10`、0 → `0/10`、359.9 → `3599/10`）；`GPSImgDirectionRef` 固定為 `T`；`send_heading_override=False` 不送；預設值為 `True`；沒有 `heading` 不送；序列結束驗證用圓周差（359 與 0 視為一致、容差邊界 1.0）、只讀（不呼叫任何 PATCH）、不一致時只警示不影響結束碼、關閉開關時不查詢。
 
 **停止條件：** 需要修改 `src/api/*`。
 
@@ -166,7 +157,7 @@
 2. **新設定**（`config.toml` 的 `[pano]` 新增、`Settings` 新增）：`inter_picture_delay_sec`（預設 0.0）、`pause_every_n`（預設 0，代表關閉）、`pause_sec`（預設 0.0）、`max_consecutive_failures`（預設 5）。
 3. **逐張間隔與定期暫停：** 每張上傳完成後等待 `inter_picture_delay_sec`；每完成 `pause_every_n` 張暫停 `pause_sec`。
 4. **連續失敗中止：** 連續 `max_consecutive_failures` 張上傳失敗（`failed`，不含 409 與狀態檔跳過）時，**立即停止整個執行**，不再處理後續照片，並在輸出中列出已停止的原因與尚未處理的張數；已完成的狀態已持久化，下次可續傳。回傳非零結束碼。
-5. **進度：** 每 10 張輸出一行（已完成／總數、已用時間、平均每張秒數、預估剩餘時間）。 預估剩餘時間必須把 Task 3b 的 PATCH、序列結束時的 GET 與辨識框查詢等額外請求算進去，以實測平均每張耗時為準。
+5. **進度：** 每 10 張輸出一行（已完成／總數、已用時間、平均每張秒數、預估剩餘時間）。 預估剩餘時間必須把辨識框查詢（Task 1）與序列結束驗證的 GET（Task 3b）等額外請求算進去，以實測平均每張耗時為準。
 6. **中斷：** 收到 `KeyboardInterrupt`（Ctrl-C）時，等當前這張完成並寫入狀態後優雅結束，輸出摘要（含「因中斷而停止」）。
 7. 並發仍受硬上限 2 約束；循序處理（並發 1）時間隔與連續失敗計數必須正確。
 
