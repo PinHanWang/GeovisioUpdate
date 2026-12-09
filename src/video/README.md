@@ -42,4 +42,22 @@ $env:VIDEO_PREP_OUTPUT_DIR = "F:\pano_prep"
 
 ### Task 3（P2）：從全景 `.mp4` 抽幀
 
-> 註：將於 Task 3（`extract.py`）完成後補齊使用範例。
+需先完成 Task 2 產出 `start_time.json`，抽幀前會強制檢查解析度、影格率（`30000/1001`）、總長度與起始 timecode，任一不符即中止報錯：
+
+```powershell
+$env:VIDEO_PREP_OUTPUT_DIR = "F:\pano_prep"
+.\.venv\Scripts\python.exe -m src.video.extract `
+  --mp4 "H:\DCIM\Camera01\20250527_105015_005_006(1).mp4" `
+  --start-json "F:\pano_prep\start_time.json" `
+  --out "F:\pano_prep\frames" `
+  --count 60
+```
+
+參數說明：
+- `--mp4`：Studio 匯出的全景 `.mp4` 檔案路徑。
+- `--start-json`：Task 2 產出的 `start_time.json`（使用其 `creation_time`，不做起點校正）。
+- `--out`：輸出資料夾（省略時預設 `Settings.VIDEO_PREP_OUTPUT_DIR/frames`，不得位於 repo 內或 D 槽）。
+- `--count`：抽取張數（預設 `60`）。
+- `--interval`：抽幀間隔秒數（預設採用 `Settings.VIDEO_PREP_EXTRACT_INTERVAL_SEC`）。
+- `--expected-duration` / `--expected-timecode` / `--no-timecode-check`：選用覆蓋前置檢查條件，覆蓋紀錄會寫入 `manifest.csv`。
+- `--per-frame-timeout`：單張 `ffmpeg` 抽取逾時上限（預設 `60` 秒）。
