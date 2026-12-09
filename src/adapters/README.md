@@ -115,6 +115,33 @@ python -m src.main --mode backfill --adapter standard --dry-run   # 預覽，不
 > - 只有寫入時兩邊都取不到寬高，才會套用 `config.toml` 的 `default_image_width`／`default_image_height`（預設 1920×1080）。
 > - `shape_px`（像素外框或多邊形）本來就不需要寬高。
 
+---
+
+## 360 全景輸入
+
+標準 JSONL 是平面與 360 全景共用的公定格式，**360 不新增任何欄位**，完全沿用第三節的欄位定義。
+
+### 與平面的差異
+
+| 項目 | 平面 | 360 全景 |
+|---|---|---|
+| **照片規格** | 一般比例照片 | 2:1 等距長方全景照片（例如 `7680×3840`） |
+| **`heading` 意義** | 車頭方位角（0～360°） | 同為車頭方位角（0～360°）；全景畫面中央對應車頭方向 |
+| **XMP `GPano`** | 不使用 | 檔內含 `XMP-GPano:ProjectionType=equirectangular`、`FullPanoWidthPixels`、`FullPanoHeightPixels` |
+| **上傳程式** | `python -m src.main` | `python -m src.pano` |
+
+### `keyname` 命名規則（360）
+
+- 格式：`YYYYMMDDHHMMSSMMM_NNNNNNNNN`（例如 `20260101000000000_000000001`）。
+- 前 17 碼為該張影格的 **UTC 擷取時間（精確到毫秒）**，後段為 9 位補零影格序號。
+- 實際拍攝時間一律以 `capture_time`（帶時區 ISO 8601）為準。
+
+### 360 範本檔
+
+請參考 [docs/examples/standard_records_360.jsonl](../../docs/examples/standard_records_360.jsonl)。
+
+---
+
 ## 四、預期處理規模與記憶體特性
 
 > [!NOTE]
