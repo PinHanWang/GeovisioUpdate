@@ -37,7 +37,7 @@
 | 360 影像第一批（P0～P2） | 📄 **交接文件已備（2026-12-09）**：骨架與設定、insv 內嵌 GPS 讀取、從 Studio 匯出的 mp4 抽前 60 張；本批不上傳。依據 `docs/plans/360影像上傳與影片前處理規劃.md`。文件：`2026-12-09-360-pano-batch1-p0-p2.md` | **Gemini**：依文件實作（分支 `feature/360-pano-upload`）；完成後由 Claude 審查，通過才開第二批 |
 | 360 影像第二批（P3～P4） | ✅ **完成並審查通過（2026-12-09，最後 commit `02bbe54`）**：做 GPS 內插與方位角、方向驗證素材、寫入 EXIF 與 XMP GPano、輸出標準 JSONL 與 360 範本；本批仍不上傳。文件：`2026-12-09-360-pano-batch2-p3-p4.md` | —（方向驗證 Claude 已看一組，Peter 可再看 `F:\pano_prep\geo\direction_check\`） |
 | 360 影像第三批（P5） | ✅ **完成並審查通過（2026-12-09，最後 commit `cc4274e`）**：`src/pano/` 獨立 360 上傳程式與防呆護欄（禁用埠、標題前綴、張數上限、確認目標、dry-run 不連線）；**只寫程式與 mock 測試，不做真實上傳**。文件：`2026-12-09-360-pano-batch3-p5.md` | — |
-| 360 影像第四批 | 📄 **交接文件已備（2026-12-09）**：`extract.py` 指定影格模式、跳過靜止影格、辨識結果（detections.jsonl）轉標準 JSONL 的 annotations、產生 57 格測試資料集、`src/pano` 寫入辨識框；**仍不做真實上傳**。文件：`2026-12-09-360-pano-batch4-annotations.md` | **Gemini**：待派（審查交接檔發現的不符處，等 road-inspection-app 修正後派出）；真實上傳與辨識框寫入驗證（P6）由 **Peter 與 Claude** 執行 |
+| 360 影像第四批 | ✅ **Task 0～6 完成並審查通過（2026-12-09，最後 commit `da9c65b`）**：`extract.py` 指定影格模式、跳過靜止影格、辨識結果（detections.jsonl）轉標準 JSONL 的 annotations、產生 57 格測試資料集、`src/pano` 寫入辨識框；**仍不做真實上傳**。文件：`2026-12-09-360-pano-batch4-annotations.md` | —（P6b 辨識框寫入驗證由 **Peter 與 Claude** 執行，需 Peter 先同意） |
 
 ## 執行順序（一條線）
 
@@ -56,7 +56,7 @@
 | `D:\MyProject\GeovisioUpdate` | `upgrade/geovisio-2.15` | 主目錄：文件、P1b、P2、P3 |
 | `D:\MyProject\GeovisioUpdate-b1` | `upgrade/geovisio-2.15-b1-backfill` | B1，刻意沒有 `.env` |
 | `D:\MyProject\GeovisioUpdate-b2` | `upgrade/geovisio-2.15-b2-adapter` | B2，刻意沒有 `.env` |
-| `D:\MyProject\GeovisioUpdate` | `feature/360-pano-upload`（從 `main` 開出） | 360 影像前處理與上傳，第一至三批已完成，第四批待派 |
+| `D:\MyProject\GeovisioUpdate` | `feature/360-pano-upload`（從 `main` 開出） | 360 影像前處理與上傳，第一至三批已完成，第四批已完成，待 P6b |
 
 啟動 Gemini 前先 `cd` 到對應資料夾。
 
