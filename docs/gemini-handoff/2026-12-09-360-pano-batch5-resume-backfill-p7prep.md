@@ -125,6 +125,20 @@
 
 **停止條件：** 需要修改 `src/api/*`；dry-run 發出網路請求；需要放寬任何護欄。
 
+## Task 2b：受保護序列與序列註冊表（fail-closed）
+
+**背景：** 兩個已永久公開的序列（Peter 決定，不得被任何模式修改）：`a581d3fe-7656-4dd9-a6e7-7ce04d7d2b2d`（20 張序列，標題 `20250527_全景影像巡檢測試`）與 `f5b47c7f-93c8-47cc-b156-be79e661e10c`（P6b 辨識框序列，標題 `20250527_全景影像巡檢測試_辨識框`）。整段上傳（P7）的預期完整標題也是 `20250527_全景影像巡檢測試`，與 20 張序列**完全相同**，所以「比對標題」無法區分它們。這兩個序列都是由 `src.pano` 上傳的，因此它們的序列 ID 也**出現在狀態檔內**，「只接受狀態檔內出現過的序列」同樣擋不住。`keyname` 的碰撞風險較小（20 張序列的 `keyname` 為 `…025051003_000000037` 起，P6b 為 `…030056774_000000002` 等；整段資料跳過靜止影格後 `seq` 重新編號，同一時間的 `keyname` 序號不同），**不要把 `keyname` 當成防線**。
+
+1. **受保護清單：** `config.toml` 的 `[pano]` 新增 `protected_collection_ids`（清單，預設含上述兩個序列 ID），`Settings` 新增 `PANO_PROTECTED_COLLECTION_IDS`；`_cfg_get` 讀不到時（`None`）**退回上述預設清單**，不得變成「不保護」。**任何模式**（`upload` 沿用狀態檔的序列、`annotate`、`heading`、`visibility`、序列結束驗證）只要要處理的序列 ID 在清單內，就**立即中止並報錯**，不得提供任何覆蓋旗標。`upload` 模式若 JSONL 的 `sequence_id` 在狀態檔對應到受保護序列，同樣中止，並提示改用新的 `sequence_id`。
+2. **序列註冊表：** 在 `state_dir` 新增 `pano_collections.jsonl`。`upload` 模式 `create_collection` 成功後、上傳任何照片**之前**，立即追加一行 `{collection_id, sequence_id, title, created_at}`。`--collection-id` 備援路徑只接受「註冊表內出現過、且不在受保護清單」的序列 ID，否則中止。狀態檔內已找到的序列照常，但仍要通過受保護清單檢查。
+3. **標題之外再比對序列 ID：** 後補模式除了比對完整預期標題，還要求「JSONL 的 `sequence_id` → 註冊表或狀態檔記錄的 `collection_id`」與實際要處理的序列 ID 一致，不一致就中止。
+4. 護欄輸出要列出：受保護清單（只顯示前 8 碼）、本次處理的序列 ID、註冊表是否命中。
+5. **不得放寬任何既有護欄。**
+
+**完成條件：** 單元測試（全部 mock）涵蓋：每個模式遇到受保護序列都中止；`upload` 的 `sequence_id` 對應到受保護序列時中止；`_cfg_get` 為 `None` 時仍保護；`--collection-id` 指向註冊表以外的序列中止；指向受保護序列中止（即使標題與 `keyname` 都相符）；註冊表在上傳照片之前寫入（以呼叫順序斷言）；一般序列（不在清單、在註冊表內、標題與序列 ID 相符）可正常處理。
+
+**停止條件：** 需要修改 `src/api/*`。
+
 ## Task 3：新序列預設隱藏
 
 1. `config.toml` 的 `[pano]` 新增 `hide_new_sequences = true`，`Settings` 新增 `PANO_HIDE_NEW_SEQUENCES`（預設 `true`）。
