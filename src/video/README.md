@@ -64,6 +64,7 @@ $env:VIDEO_PREP_OUTPUT_DIR = "F:\pano_prep"
 - `--interval`：抽幀間隔秒數（預設採用 `Settings.VIDEO_PREP_EXTRACT_INTERVAL_SEC`）。
 - `--expected-duration` / `--expected-timecode` / `--no-timecode-check`：選用覆蓋前置檢查條件，覆蓋紀錄會寫入 `manifest.csv`。
 - `--per-frame-timeout`：單張 `ffmpeg` 抽取逾時上限（預設 `60` 秒）。
+- `--seq-start`：選填起始序號（預設 `1`），供分段抽幀讓檔名 `pano_{seq:06d}.jpg` 與 `manifest.csv` 的 `seq` 連續不覆蓋。
 
 ### P3：位置內插、前進方位角與方向驗證素材（`geo_align.py`）
 
@@ -97,11 +98,12 @@ $env:VIDEO_PREP_OUTPUT_DIR = "F:\pano_prep"
 - `--frames`：唯讀原始抽幀資料夾（絕不修改原檔）。
 - `--out`：輸出資料夾（重跑時清除舊輸出不累積，不得位於 repo 內或 D 槽）。
 - `--sequence-id`：選用覆蓋預設 `sequence_id`（預設 `pano_{起始日期}_{insv 檔名時間}`）。
-- 輸出檔：`{keyname}.jpg` 與 `records.jsonl`（欄位嚴格為 `keyname, capture_time, lon, lat, [heading], sequence_id, semantics`）。
+- `--sequence-title`：選用為每筆 JSONL 加上標準格式選填欄位 `sequence_title`（`StandardSchemaAdapter` 會優先採用；不給時省略）。
+- 輸出檔：`{keyname}.jpg` 與 `records.jsonl`（欄位嚴格為 `keyname, capture_time, lon, lat, [heading], sequence_id, [sequence_title], semantics`）。
 
 ### 靜止影格過濾（`select_frames.py`）
 
-用途：依 `track.csv` 與 `start_time.json` 計算候選影格位置（引用 `geo_align.py` 公開內插函式，嚴禁外插），以大圓距離跳過距離上一張保留影格不足 `Settings.VIDEO_PREP_MIN_MOVE_M`（預設 `2.0` 公尺）的靜止影格，輸出可直接餵給 `extract.py --frame-numbers-file` 的影格編號檔與 `select_report.md`。
+用途：依 `track.csv` 與 `start_time.json` 計算候選影格位置（引用 `geo_align.py` 公開內插函式，嚴禁外插），以大圓距離跳過距離上一張保留影格不足 `Settings.VIDEO_PREP_MIN_MOVE_M`（預設 `2.0` 公尺）的靜止影格，並可選用 `--mandatory-frames-file` 指定必留影格（一律保留，靠近 `Settings.VIDEO_PREP_MANDATORY_EXCLUSION_SEC` 預設 `0.5` 秒內的一般候選影格予以丟棄），輸出依影格編號遞增且不重複的影格編號檔與 `select_report.md`。
 
 ```powershell
 .\.venv\Scripts\python.exe -m src.video.select_frames `

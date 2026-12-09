@@ -193,12 +193,18 @@ def derive_default_sequence_id(
     return dt.strftime("pano_%Y%m%d_%H%M%S")
 
 
-def build_jsonl_record(row: GeoInputRow, keyname: str, sequence_id: str) -> Dict[str, Any]:
+def build_jsonl_record(
+    row: GeoInputRow,
+    keyname: str,
+    sequence_id: str,
+    sequence_title: Optional[str] = None,
+) -> Dict[str, Any]:
     """
     建立單行標準 JSONL 字典。
 
-    嚴格限定欄位與順序：`keyname, capture_time, lon, lat, [heading], sequence_id, semantics`。
+    嚴格限定欄位與順序：`keyname, capture_time, lon, lat, [heading], sequence_id, [sequence_title], semantics`。
     - `heading` 取小數 1 位；空值時**省略該欄位**，不寫 `null`。
+    - `sequence_title` 僅於給定時加入；不給時省略該欄位，輸出與舊版逐字相同。
     - `semantics` 含 `speed`（取整數字串 km/h）。
     - 不得有其他欄位。
     """
@@ -215,6 +221,11 @@ def build_jsonl_record(row: GeoInputRow, keyname: str, sequence_id: str) -> Dict
             hdg = 0.0  # 避免 -0.0
         rec["heading"] = hdg
     rec["sequence_id"] = sequence_id
+    if sequence_title is not None:
+        cleaned_title = sequence_title.strip()
+        if not cleaned_title:
+            raise ValueError("--sequence-title 不可為空白字串")
+        rec["sequence_title"] = cleaned_title
     semantics: List[Dict[str, str]] = []
     if row.speed_kmh is not None:
         semantics.append({"key": "speed", "value": str(int(round(row.speed_kmh)))})
@@ -471,6 +482,7 @@ def run_embed_metadata_pipeline(
     sequence_id: Optional[str] = None,
     start_json_path: Optional[Path] = None,
     exiftool_path: Optional[str] = None,
+    sequence_title: Optional[str] = None,
 ) -> Dict[str, Any]:
     """執行完整複製、批次寫入 EXIF/XMP、讀回驗證與輸出 records.jsonl 流程。"""
     safe_out = validate_output_dir(out_dir)
@@ -528,7 +540,7 @@ def run_embed_metadata_pipeline(
     jsonl_path = safe_out / "records.jsonl"
     with jsonl_path.open("w", encoding="utf-8", newline="\n") as f:
         for t in targets:
-            rec = build_jsonl_record(t.row, t.keyname, seq_id)
+            rec = build_jsonl_record(t.row, t.keyname, seq_id, sequence_title=sequence_title)
             f.write(json.dumps(rec, ensure_ascii=False) + "\n")
 
     total_elapsed = time.perf_counter() - t0
@@ -563,6 +575,11 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         help="覆蓋預設 sequence_id（預設 pano_{起始日期}_{insv 檔名時間}）",
     )
     parser.add_argument(
+        "--sequence-title",
+        default=None,
+        help="選填：為每筆 JSONL 記錄加上標準格式選填欄位 sequence_title（StandardSchemaAdapter 優先採用）",
+    )
+    parser.add_argument(
         "--start-json",
         default=None,
         help="選用：指定 start_time.json 路徑以推算預設 sequence_id",
@@ -587,6 +604,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             out_dir=out_dir,
             sequence_id=args.sequence_id,
             start_json_path=Path(args.start_json) if args.start_json else None,
+            sequence_title=args.sequence_title,
         )
     except MetadataVerificationError as exc:
         print(f"錯誤: {exc}", file=sys.stderr)

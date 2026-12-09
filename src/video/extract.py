@@ -317,16 +317,19 @@ def build_frame_plan_from_numbers(
     frame_rate_num: Optional[int] = None,
     frame_rate_den: Optional[int] = None,
     validation_overrides: str = "",
+    seq_start: int = 1,
 ) -> List[FrameSpec]:
-    """依指定的影格編號清單建立抽幀計畫（`seq` 依輸入順序從 1 連續編號）。"""
+    """依指定的影格編號清單建立抽幀計畫（`seq` 依輸入順序從 `seq_start` 連續編號，預設 1）。"""
     if not frame_numbers:
         raise ValueError("影格編號清單不可為空")
+    if seq_start < 1:
+        raise ValueError(f"--seq-start 必須為正整數 (>= 1)，目前為: {seq_start}")
 
     fps_num = frame_rate_num if frame_rate_num is not None else Settings.VIDEO_PREP_FRAME_RATE_NUM
     fps_den = frame_rate_den if frame_rate_den is not None else Settings.VIDEO_PREP_FRAME_RATE_DEN
 
     specs: List[FrameSpec] = []
-    for seq, frame_index in enumerate(frame_numbers, start=1):
+    for seq, frame_index in enumerate(frame_numbers, start=seq_start):
         if frame_index < 0:
             raise ValueError(f"影格編號不可為負數: {frame_index}")
         frame_dt, offset_sec = compute_frame_utc(
@@ -357,10 +360,13 @@ def build_frame_plan(
     frame_rate_num: Optional[int] = None,
     frame_rate_den: Optional[int] = None,
     validation_overrides: str = "",
+    seq_start: int = 1,
 ) -> List[FrameSpec]:
-    """建立前 count 張的抽幀清單規格（seq 1..count 對應 k=0..count-1）。"""
+    """建立前 count 張的抽幀清單規格（seq 從 seq_start 起算，預設 1..count 對應 k=0..count-1）。"""
     if count <= 0:
         raise ValueError(f"--count 必須為正整數，目前為: {count}")
+    if seq_start < 1:
+        raise ValueError(f"--seq-start 必須為正整數 (>= 1)，目前為: {seq_start}")
 
     iv = interval_sec if interval_sec is not None else Settings.VIDEO_PREP_EXTRACT_INTERVAL_SEC
     fps_num = frame_rate_num if frame_rate_num is not None else Settings.VIDEO_PREP_FRAME_RATE_NUM
@@ -368,7 +374,7 @@ def build_frame_plan(
 
     specs: List[FrameSpec] = []
     for k in range(count):
-        seq = k + 1
+        seq = seq_start + k
         n = compute_frame_index(k, interval_sec=iv, frame_rate_num=fps_num, frame_rate_den=fps_den)
         frame_dt, offset_sec = compute_frame_utc(start_dt, n, frame_rate_num=fps_num, frame_rate_den=fps_den)
         specs.append(
@@ -487,6 +493,7 @@ def run_extract_pipeline(
     duration_overridden: bool = False,
     timecode_overridden: bool = False,
     frame_numbers_file: Optional[Path] = None,
+    seq_start: int = 1,
 ) -> Dict[str, Any]:
     """執行完整抽幀流程：檢查路徑安全 → 驗證 mp4 → 計算影格計畫 → 逐張抽幀 → 寫出 manifest.csv。"""
     safe_out = validate_output_dir(out_dir)
@@ -518,6 +525,7 @@ def run_extract_pipeline(
             start_iso=start_iso,
             start_source=start_source,
             validation_overrides=overrides_str,
+            seq_start=seq_start,
         )
         # 檢查所有指定影格編號皆位於影片總影格數與總長度範圍內
         range_errors: List[str] = []
@@ -546,6 +554,7 @@ def run_extract_pipeline(
             start_source=start_source,
             interval_sec=interval_sec,
             validation_overrides=overrides_str,
+            seq_start=seq_start,
         )
 
         # 檢查最後一張不得超過影片總長度
@@ -654,6 +663,12 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         default=DEFAULT_PER_FRAME_TIMEOUT_SEC,
         help=f"單張 ffmpeg 抽幀逾時秒數（預設 {DEFAULT_PER_FRAME_TIMEOUT_SEC:.0f} 秒）",
     )
+    parser.add_argument(
+        "--seq-start",
+        type=int,
+        default=1,
+        help="輸出檔名 pano_{seq:06d}.jpg 與 manifest.csv 的 seq 起始序號（預設 1，分段抽幀用）",
+    )
     args = parser.parse_args(argv)
     if args.frame_numbers_file is None and args.count is None:
         args.count = 60
@@ -694,6 +709,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             duration_overridden=duration_overridden,
             timecode_overridden=timecode_overridden,
             frame_numbers_file=frame_numbers_file,
+            seq_start=args.seq_start,
         )
     except Mp4ValidationError as exc:
         print(f"錯誤: {exc}", file=sys.stderr)

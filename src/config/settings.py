@@ -282,6 +282,7 @@ class Settings:
     VIDEO_PREP_EXPECTED_HEIGHT: int           = _env_int("VIDEO_PREP_EXPECTED_HEIGHT",           "video_prep.expected_height",         3840)
     VIDEO_PREP_EXPECTED_TIMECODE_CHECK: bool  = _env_bool("VIDEO_PREP_EXPECTED_TIMECODE_CHECK",  "video_prep.expected_timecode_check", True)
     VIDEO_PREP_MIN_MOVE_M: float              = _env_float("VIDEO_PREP_MIN_MOVE_M",              "video_prep.min_move_m",              2.0)
+    VIDEO_PREP_MANDATORY_EXCLUSION_SEC: float = _env_float("VIDEO_PREP_MANDATORY_EXCLUSION_SEC", "video_prep.mandatory_exclusion_sec", 0.5)
 
     # ========================================
     # 360 全景上傳 (src/pano/) 設定
