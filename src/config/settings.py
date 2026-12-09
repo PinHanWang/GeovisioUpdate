@@ -292,7 +292,7 @@ class Settings:
     # 可調校與護欄參數（config.toml [pano]；埠白名單／黑名單 fail-closed，缺漏時退回安全預設）
     PANO_TITLE_PREFIX: str              = _env_str("PANO_TITLE_PREFIX",         "pano.title_prefix",         "__test_360_")
     PANO_MAX_CONCURRENT: int            = _env_int("PANO_MAX_CONCURRENT",       "pano.max_concurrent",       1)
-    PANO_MAX_PICTURES_PER_RUN: int      = _env_int("PANO_MAX_PICTURES_PER_RUN", "pano.max_pictures_per_run", 20)
+    PANO_MAX_PICTURES_PER_RUN: int      = _env_int("PANO_MAX_PICTURES_PER_RUN", "pano.max_pictures_per_run", 100)
     PANO_ALLOWED_PORTS: tuple[int, ...] = tuple(int(p) for p in (_cfg_get("pano.allowed_ports") if _cfg_get("pano.allowed_ports") is not None else (13000,)))
     PANO_BLOCKED_PORTS: tuple[int, ...] = tuple(int(p) for p in (_cfg_get("pano.blocked_ports") if _cfg_get("pano.blocked_ports") is not None else (3000, 5000, 5001, 5446)))
     PANO_SEND_GPANO_OVERRIDES: bool     = _env_bool("PANO_SEND_GPANO_OVERRIDES", "pano.send_gpano_overrides", False)
@@ -302,6 +302,10 @@ class Settings:
     PANO_MAX_ANNOTATIONS_PER_PICTURE: int = _env_int("PANO_MAX_ANNOTATIONS_PER_PICTURE", "pano.max_annotations_per_picture", 100)
     PANO_HIDE_NEW_SEQUENCES: bool       = _env_bool("PANO_HIDE_NEW_SEQUENCES",       "pano.hide_new_sequences",       True)
     PANO_PROTECTED_COLLECTION_IDS: tuple[str, ...] = tuple(str(cid).strip().lower() for cid in (_cfg_get("pano.protected_collection_ids") if _cfg_get("pano.protected_collection_ids") is not None else ("a581d3fe-7656-4dd9-a6e7-7ce04d7d2b2d", "f5b47c7f-93c8-47cc-b156-be79e661e10c")) if str(cid).strip())
+    PANO_INTER_PICTURE_DELAY_SEC: float = _env_float("PANO_INTER_PICTURE_DELAY_SEC", "pano.inter_picture_delay_sec", 0.0)
+    PANO_PAUSE_EVERY_N: int             = _env_int("PANO_PAUSE_EVERY_N",             "pano.pause_every_n",           0)
+    PANO_PAUSE_SEC: float               = _env_float("PANO_PAUSE_SEC",               "pano.pause_sec",               0.0)
+    PANO_MAX_CONSECUTIVE_FAILURES: int  = _env_int("PANO_MAX_CONSECUTIVE_FAILURES",  "pano.max_consecutive_failures", 5)
 
     # ============================================================
 

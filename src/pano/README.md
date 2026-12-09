@@ -55,7 +55,7 @@ $env:PANO_STATE_DIR = "F:\pano_prep\upload_state"
 - `--visible {true,false}` 與 `--confirm-publish`：`--mode visibility` 專用；公開序列（`--visible true`）未帶 `--confirm-publish` 一律中止。
 - `--dry-run`：預覽目標 URL、前綴後完整標題、護欄狀態、前 3 張完整表單欄位、實際尺寸 2:1 檢查、上傳前中繼資料（EXIF／XMP `GPano`）檢查結果、辨識框或後補動作預覽，不建立 `ClientSession` 亦不發出任何網路請求。
 - **非 `upload` 模式序列與照片保護（fail-closed）**：寫入任何資料前，自組 `GET /api/collections/{cid}` 驗證伺服器標題必須與「完整預期標題（`--title-prefix`＋`sequence_title` 或預設 `batch.title`）」完全相等（不接受僅前綴相符），否則整批中止；寫入單張照片前亦驗證照片 `keyname` 語意與 JSONL 一致，不符即略過。
-- `--limit N`：限制本次最多處理張數（不可超過上限 20）。
+- `--limit N`：限制本次最多處理（尚未完成）張數（不可超過單次上限 100；重複執行會自動跳過已完成記錄往後推進）。
 - `--confirm-target <URL>`：非 dry-run 必填，必須與 `Settings.TMS_GEOVISIO_URL`（去掉尾端 `/`）完全相符。
 - `--title-prefix <字串>`：覆蓋序列標題前綴（非 dry-run 不可為空字串）。
 - `--concurrency N`：覆蓋上傳並發數（僅允許 `1` 或 `2`）。
@@ -68,7 +68,7 @@ $env:PANO_STATE_DIR = "F:\pano_prep\upload_state"
 2. **禁用埠黑名單（第二層）**：`[pano] blocked_ports = [3000, 5000, 5001, 5446]`。即使誤列入白名單仍一律中止。
 3. **目標確認**：非 dry-run 必須傳 `--confirm-target <URL>` 且與已驗證 `base_url` 完全相同。
 4. **標題前綴**：非 dry-run 時前綴不可為空字串（預設 `__test_360_`）。
-5. **張數上限**：預設且硬上限為 `20` 張，超過必須以 `--limit N`（`1 <= N <= 20`）限制。
+5. **張數上限**：預設且硬上限為 `100` 張（以待處理張數計），超過必須以 `--limit N`（`1 <= N <= 100`）限制。
 6. **並發上限**：預設 `1`，硬上限 `2`。
 7. **狀態檔路徑安全**：`PANO_STATE_DIR` 不可為空，且不得位於 D 槽或專案 repo 內。
 8. **受保護永久公開序列清單（fail-closed，無覆蓋旗標）**：`[pano] protected_collection_ids` 預設保護已永久公開的序列（`a581d3fe…`、`f5b47c7f…`）；任何模式（`upload`、`annotate`、`heading`、`visibility`）遇到受保護序列皆立即中止。
@@ -108,7 +108,7 @@ $env:PANO_STATE_DIR = "F:\pano_prep\upload_state"
 | `PANO_STATE_DIR` | `.env`（環境特定值） | `""` | 續傳狀態檔資料夾（範例 `F:\pano_prep\upload_state`） |
 | `PANO_TITLE_PREFIX` | `pano.title_prefix` | `"__test_360_"` | 序列標題前綴 |
 | `PANO_MAX_CONCURRENT` | `pano.max_concurrent` | `1` | 上傳並發數（硬上限 `2`） |
-| `PANO_MAX_PICTURES_PER_RUN` | `pano.max_pictures_per_run` | `20` | 單次張數上限（硬上限 `20`） |
+| `PANO_MAX_PICTURES_PER_RUN` | `pano.max_pictures_per_run` | `100` | 單次張數上限（硬上限 `100`，以待處理張數計） |
 | `PANO_ALLOWED_PORTS` | `pano.allowed_ports` | `(13000,)` | 允許目標埠白名單（無 env 覆蓋） |
 | `PANO_BLOCKED_PORTS` | `pano.blocked_ports` | `(3000, 5000, 5001, 5446)` | 禁用目標埠黑名單（無 env 覆蓋） |
 | `PANO_SEND_GPANO_OVERRIDES` | `pano.send_gpano_overrides` | `False` | 表單是否附送 `override_Xmp.GPano.*`（實測檔內 XMP 即足夠，預設關閉） |
@@ -117,4 +117,8 @@ $env:PANO_STATE_DIR = "F:\pano_prep\upload_state"
 | `PANO_WRITE_ANNOTATIONS` | `pano.write_annotations` | `True` | 照片 `ready` 後是否寫入辨識框 (`annotations`) |
 | `PANO_MAX_ANNOTATIONS_PER_PICTURE` | `pano.max_annotations_per_picture` | `100` | 單張照片最多寫入的辨識框數量上限（超過只寫前 N 個並記警告） |
 | `PANO_HIDE_NEW_SEQUENCES` | `pano.hide_new_sequences` | `True` | 新建立序列於上傳任何照片前先以 `PATCH {"visible": "false"}` 設為隱藏並 `GET` 確認（失敗則中止該序列並回報序列 ID；續傳既有序列不重送） |
-| `PANO_PROTECTED_COLLECTION_IDS` | `pano.protected_collection_ids` | 兩個永久公開序列 ID | 受保護序列 ID 清單（無覆蓋旗標、`_cfg_get` 為 `None` 時退回預設清單；任何模式命中立即中止） |
+| `PANO_PROTECTED_COLLECTION_IDS` | `pano.protected_collection_ids` | 兩個永久公開序列 ID | 受保護序列 ID 清單（與內建預設取聯集，無覆蓋旗標；任何模式命中立即中止） |
+| `PANO_INTER_PICTURE_DELAY_SEC` | `pano.inter_picture_delay_sec` | `0.0` | 每張上傳完成後等待秒數（`0.0` 不等待） |
+| `PANO_PAUSE_EVERY_N` | `pano.pause_every_n` | `0` | 每處理 N 張定期暫停一次（`0` 關閉） |
+| `PANO_PAUSE_SEC` | `pano.pause_sec` | `0.0` | 定期暫停秒數 |
+| `PANO_MAX_CONSECUTIVE_FAILURES` | `pano.max_consecutive_failures` | `5` | 連續上傳失敗（不含 409 與狀態檔跳過）達此次數立即中止執行 |

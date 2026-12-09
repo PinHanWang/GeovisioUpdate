@@ -6,7 +6,7 @@
 2. 埠白名單 fail-closed：僅 13000 通過；3000/5000/5001/5446/15446/80/443 全被擋
 3. 無埠號（http://host、https://host）、埠號解析失敗（http://host:abc）、空字串與缺主機均被擋
 4. blocked_ports 即使被放進 allowed_ports 亦被擋；尾端 `/` 處理與回傳已驗證 base_url 不含尾端 `/`
-5. 前綴為空被擋、張數 21（含 --limit 21）被擋、--confirm-target 不符被擋、並發 3 被擋、state_dir 保護
+5. 前綴為空被擋、張數 101（含 --limit 101）被擋、--confirm-target 不符被擋、並發 3 被擋、state_dir 保護
 """
 
 import importlib.util
@@ -90,7 +90,7 @@ class TestPanoSettingsAndGuards(unittest.TestCase):
         self.assertFalse(isolated.PANO_STATE_DIR.upper().startswith("D:"))
         self.assertEqual(isolated.PANO_TITLE_PREFIX, "__test_360_")
         self.assertEqual(isolated.PANO_MAX_CONCURRENT, 1)
-        self.assertEqual(isolated.PANO_MAX_PICTURES_PER_RUN, 20)
+        self.assertEqual(isolated.PANO_MAX_PICTURES_PER_RUN, 100)
         self.assertEqual(isolated.PANO_ALLOWED_PORTS, (13000,))
         self.assertEqual(isolated.PANO_BLOCKED_PORTS, (3000, 5000, 5001, 5446))
         self.assertIs(isolated.PANO_SEND_GPANO_OVERRIDES, False)
@@ -120,7 +120,7 @@ class TestPanoSettingsAndGuards(unittest.TestCase):
         self.assertEqual(Settings.PANO_BLOCKED_PORTS, (3000, 5000, 5001, 5446))
         self.assertEqual(Settings.PANO_TITLE_PREFIX, "__test_360_")
         self.assertEqual(Settings.PANO_MAX_CONCURRENT, 1)
-        self.assertEqual(Settings.PANO_MAX_PICTURES_PER_RUN, 20)
+        self.assertEqual(Settings.PANO_MAX_PICTURES_PER_RUN, 100)
         self.assertIs(Settings.PANO_SEND_GPANO_OVERRIDES, False)
         self.assertIs(Settings.PANO_SEND_HEADING_OVERRIDE, False)
         self.assertIs(Settings.PANO_IS_BLURRED, True)
@@ -202,15 +202,31 @@ class TestPanoSettingsAndGuards(unittest.TestCase):
             validate_title_prefix("   ", dry_run=False)
 
     def test_picture_limit_guard(self):
-        self.assertEqual(validate_picture_count(20), 20)
-        self.assertEqual(validate_picture_count(60, limit=20), 20)
+        self.assertEqual(validate_picture_count(100), 100)
+        self.assertEqual(validate_picture_count(1255, limit=100), 100)
         self.assertEqual(validate_picture_count(60, limit=3), 3)
         with self.assertRaises(PictureLimitGuardError):
-            validate_picture_count(21)
+            validate_picture_count(101)
         with self.assertRaises(PictureLimitGuardError):
-            validate_picture_count(60, limit=21)
+            validate_picture_count(1255)
+        with self.assertRaises(PictureLimitGuardError):
+            validate_picture_count(1255, limit=101)
         with self.assertRaises(PictureLimitGuardError):
             validate_picture_count(60, limit=0)
+        with self.assertRaises(PictureLimitGuardError):
+            validate_picture_count(60, limit=-5)
+        # 設定值 500 仍被硬上限截為 100
+        self.assertEqual(validate_picture_count(100, max_pictures_per_run=500), 100)
+        with self.assertRaises(PictureLimitGuardError):
+            validate_picture_count(101, max_pictures_per_run=500)
+        with self.assertRaises(PictureLimitGuardError):
+            validate_picture_count(500, limit=101, max_pictures_per_run=500)
+        # 設定值 50 時以 50 為準
+        self.assertEqual(validate_picture_count(50, max_pictures_per_run=50), 50)
+        with self.assertRaises(PictureLimitGuardError):
+            validate_picture_count(51, max_pictures_per_run=50)
+        with self.assertRaises(PictureLimitGuardError):
+            validate_picture_count(100, limit=51, max_pictures_per_run=50)
 
     def test_concurrency_guard(self):
         self.assertEqual(validate_concurrency(1), 1)

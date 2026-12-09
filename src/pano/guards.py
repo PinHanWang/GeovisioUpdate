@@ -8,7 +8,7 @@ Nginx 80 / 443 轉發）：
 2. 禁用埠黑名單（第二層，預設 3000 / 5000 / 5001 / 5446）：即使被誤加入白名單亦一律中止。
 3. 同一個值原則：`validate_target_url` 通過後回傳去掉尾端 `/` 的已驗證 `base_url`，後續所有
    請求一律使用此回傳值。
-4. `--confirm-target` 精確比對、非空標題前綴、單次張數上限（≤ 20）、並發上限（≤ 2）與
+4. `--confirm-target` 精確比對、非空標題前綴、單次張數上限（≤ 100）、並發上限（≤ 2）與
    狀態檔資料夾路徑安全檢查（禁止空值、D 槽與 repo 內）。
 """
 
@@ -30,7 +30,7 @@ DEFAULT_PROTECTED_COLLECTION_IDS: tuple[str, ...] = (
     "f5b47c7f-93c8-47cc-b156-be79e661e10c",
 )
 HARD_MAX_CONCURRENT: int = 2
-HARD_MAX_PICTURES_PER_RUN: int = 20
+HARD_MAX_PICTURES_PER_RUN: int = 100
 
 
 class PanoGuardError(ValueError):
@@ -172,6 +172,14 @@ def validate_title_prefix(title_prefix: Optional[str], *, dry_run: bool = False)
     return prefix
 
 
+def get_effective_picture_limit(max_pictures_per_run: Optional[int] = None) -> int:
+    """回傳目前有效的單次張數上限（取設定值與硬上限 `HARD_MAX_PICTURES_PER_RUN` 之較小者）。"""
+    cfg_max = Settings.PANO_MAX_PICTURES_PER_RUN if max_pictures_per_run is None else max_pictures_per_run
+    if cfg_max <= 0:
+        raise PictureLimitGuardError(f"單次張數上限設定無效: {cfg_max}")
+    return min(HARD_MAX_PICTURES_PER_RUN, int(cfg_max))
+
+
 def validate_picture_count(
     total_pictures: int,
     *,
@@ -179,15 +187,12 @@ def validate_picture_count(
     max_pictures_per_run: Optional[int] = None,
 ) -> int:
     """
-    檢查本次預計處理的張數不得超過上限（預設與硬上限均為 20），回傳本次實際執行張數。
+    檢查本次預計處理（待處理）的張數不得超過上限（預設與硬上限均為 100），回傳本次實際執行張數。
 
     - 若給 `--limit N`：必須滿足 `1 <= N <= cap`
-    - 若未給 `--limit`：`total_pictures` 不可超過 `cap`
+    - 若未給 `--limit`：`total_pictures`（待處理張數）不可超過 `cap`
     """
-    cfg_max = Settings.PANO_MAX_PICTURES_PER_RUN if max_pictures_per_run is None else max_pictures_per_run
-    if cfg_max <= 0:
-        raise PictureLimitGuardError(f"單次張數上限設定無效: {cfg_max}")
-    cap = min(HARD_MAX_PICTURES_PER_RUN, int(cfg_max))
+    cap = get_effective_picture_limit(max_pictures_per_run)
 
     if limit is not None:
         if limit <= 0:
@@ -247,13 +252,19 @@ def get_protected_collection_ids(
     """
     取得受保護的永久公開序列 ID 清單（一律正規化為小寫去空白）。
 
-    fail-closed：若 `Settings.PANO_PROTECTED_COLLECTION_IDS` 讀不到或為 `None`，
-    退回內建預設清單 `DEFAULT_PROTECTED_COLLECTION_IDS`，絕不變成不保護。
+    fail-closed：永遠將內建預設清單 `DEFAULT_PROTECTED_COLLECTION_IDS` 與設定／傳入清單
+    取聯集，確保預設兩個永久公開序列 ID 即使在設定缺項、為 `None` 或空清單 `[]` 時仍永遠受保護。
     """
+    merged: list[str] = list(DEFAULT_PROTECTED_COLLECTION_IDS)
+    seen: set[str] = set(merged)
     raw = protected_ids if protected_ids is not None else getattr(Settings, "PANO_PROTECTED_COLLECTION_IDS", None)
-    if raw is None:
-        return DEFAULT_PROTECTED_COLLECTION_IDS
-    return tuple(str(cid).strip().lower() for cid in raw if str(cid).strip())
+    if raw is not None:
+        for cid in raw:
+            norm = str(cid).strip().lower()
+            if norm and norm not in seen:
+                seen.add(norm)
+                merged.append(norm)
+    return tuple(merged)
 
 
 def format_protected_collection_ids(

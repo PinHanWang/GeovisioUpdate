@@ -21,7 +21,8 @@ import logging
 import math
 from pathlib import Path
 import subprocess
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+import time
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 import aiohttp
 from aiohttp import ClientTimeout
@@ -124,6 +125,10 @@ class PanoUploadSummary:
     failed_sequences: List[str] = field(default_factory=list)
     failed_sequence_collection_ids: Dict[str, str] = field(default_factory=dict)
     sequence_visibility: List[SequenceVisibilityRecord] = field(default_factory=list)
+    stopped_reason: Optional[str] = None
+    interrupted: bool = False
+    remaining_unprocessed: int = 0
+    progress_lines: List[str] = field(default_factory=list)
     results: List[UploadResult] = field(default_factory=list)
 
 
@@ -1316,6 +1321,12 @@ class PanoUploadRunner:
         max_concurrent: int = 1,
         hide_new_sequences: Optional[bool] = None,
         collection_registry: Optional[PanoCollectionRegistry] = None,
+        inter_picture_delay_sec: Optional[float] = None,
+        pause_every_n: Optional[int] = None,
+        pause_sec: Optional[float] = None,
+        max_consecutive_failures: Optional[int] = None,
+        progress_interval: int = 10,
+        progress_callback: Optional[Callable[[str], None]] = None,
     ):
         self.api_client = api_client
         self.uploader = uploader
@@ -1330,6 +1341,20 @@ class PanoUploadRunner:
             if collection_registry is not None
             else PanoCollectionRegistry(self.state_store.state_dir)
         )
+        self.inter_picture_delay_sec: float = float(
+            Settings.PANO_INTER_PICTURE_DELAY_SEC if inter_picture_delay_sec is None else inter_picture_delay_sec
+        )
+        self.pause_every_n: int = int(
+            Settings.PANO_PAUSE_EVERY_N if pause_every_n is None else pause_every_n
+        )
+        self.pause_sec: float = float(
+            Settings.PANO_PAUSE_SEC if pause_sec is None else pause_sec
+        )
+        self.max_consecutive_failures: int = int(
+            Settings.PANO_MAX_CONSECUTIVE_FAILURES if max_consecutive_failures is None else max_consecutive_failures
+        )
+        self.progress_interval: int = max(1, int(progress_interval))
+        self.progress_callback = progress_callback
 
     async def run(
         self,
@@ -1339,6 +1364,57 @@ class PanoUploadRunner:
         """依序處理每個 SequenceBatch，並以 Semaphore 控制單序列內並發數。"""
         summary = PanoUploadSummary()
         sem = asyncio.Semaphore(self.max_concurrent)
+        total_planned = sum(len(b.records) for b in batches)
+        run_start = time.monotonic()
+        processed_count = 0
+        attempted_uploads = 0
+        consecutive_failures = 0
+        stop_all = False
+
+        def _emit_progress_if_due() -> None:
+            if processed_count > 0 and processed_count % self.progress_interval == 0:
+                elapsed = max(0.0, time.monotonic() - run_start)
+                avg_sec = elapsed / processed_count
+                remaining = max(0, total_planned - processed_count)
+                eta_sec = avg_sec * remaining
+                line = (
+                    f"進度: {processed_count}/{total_planned} 張 | "
+                    f"已用 {elapsed:.1f}s | 平均 {avg_sec:.2f}s/張 | 預估剩餘 {eta_sec:.1f}s"
+                )
+                summary.progress_lines.append(line)
+                logger.info("360 上傳 - %s", line)
+                if self.progress_callback is not None:
+                    self.progress_callback(line)
+
+        def _record_upload_result(res: UploadResult) -> None:
+            nonlocal processed_count, attempted_uploads, consecutive_failures, stop_all
+            summary.results.append(res)
+            processed_count += 1
+            attempted_uploads += 1
+            if res.status == "uploaded":
+                summary.uploaded += 1
+                summary.annotations_written += res.annotations_written
+                summary.annotations_skipped_existing += res.annotations_skipped_existing
+                consecutive_failures = 0
+                if not res.attributes_written:
+                    summary.attributes_unwritten_keynames.append(res.keyname)
+                if res.annotations_failed_indices:
+                    summary.annotations_unwritten.append((res.keyname, res.annotations_failed_indices))
+            elif res.status == "skipped_409":
+                summary.skipped_409 += 1
+                # 409 不計入連續失敗
+            else:
+                summary.failed += 1
+                consecutive_failures += 1
+                if self.max_consecutive_failures > 0 and consecutive_failures >= self.max_consecutive_failures:
+                    stop_all = True
+                    if summary.stopped_reason is None:
+                        summary.stopped_reason = (
+                            f"連續上傳失敗達上限 ({consecutive_failures}/{self.max_consecutive_failures} 次)，"
+                            "已立即停止執行"
+                        )
+                        logger.error("360 上傳 - %s", summary.stopped_reason)
+            _emit_progress_if_due()
 
         # 受保護序列檢查（fail-closed）：在任何預檢、補寫辨識框、建序列或上傳之前，
         # 先確認所有待處理序列與記錄均未對應到受保護序列清單，命中立即中止並提示改用新 sequence_id
@@ -1357,11 +1433,15 @@ class PanoUploadRunner:
                         sequence_id=seq_key,
                     )
 
-        for batch in batches:
+        for batch_idx, batch in enumerate(batches):
+            if stop_all:
+                break
             seq_key = batch.sequence_id
             pending_records: List[StandardImageRecord] = []
 
             for rec in batch.records:
+                if stop_all:
+                    break
                 if self.state_store.has_uploaded(rec.keyname):
                     # 狀態檔已上傳：若無需寫辨識框或已標記 annotations_done=True，直接跳過（不重傳亦不重寫辨識框）
                     need_backfill_anns = bool(
@@ -1398,6 +1478,8 @@ class PanoUploadRunner:
                             if failed_idxs:
                                 summary.annotations_unwritten.append((rec.keyname, failed_idxs))
                             summary.results.append(res)
+                            processed_count += 1
+                            _emit_progress_if_due()
                             continue
 
                         ready = await self.api_client.wait_item_ready(
@@ -1445,6 +1527,8 @@ class PanoUploadRunner:
                         if failed_idxs:
                             summary.annotations_unwritten.append((rec.keyname, failed_idxs))
                         summary.results.append(res)
+                        processed_count += 1
+                        _emit_progress_if_due()
                     else:
                         res = UploadResult(
                             keyname=rec.keyname,
@@ -1455,10 +1539,12 @@ class PanoUploadRunner:
                         )
                         summary.skipped_state += 1
                         summary.results.append(res)
+                        processed_count += 1
+                        _emit_progress_if_due()
                 else:
                     pending_records.append(rec)
 
-            if not pending_records:
+            if not pending_records or stop_all:
                 continue
 
             # 上傳前檢查必須在 create_collection 之前完成，避免全部失敗時留下空序列
@@ -1479,6 +1565,8 @@ class PanoUploadRunner:
                             error=reason,
                         )
                     )
+                    processed_count += 1
+                    _emit_progress_if_due()
 
             if not passed_records:
                 logger.error(
@@ -1518,6 +1606,8 @@ class PanoUploadRunner:
                                 error=f"序列建立失敗 (create_collection 回傳 None): {seq_key}",
                             )
                         )
+                        processed_count += 1
+                        _emit_progress_if_due()
                     continue
 
                 validate_not_protected_collection(collection_id, mode="upload", sequence_id=seq_key)
@@ -1564,6 +1654,8 @@ class PanoUploadRunner:
                                     error=f"新序列隱藏失敗 (collection_id={collection_id}): {hide_detail}",
                                 )
                             )
+                            processed_count += 1
+                            _emit_progress_if_due()
                         continue
 
                     logger.info(
@@ -1608,20 +1700,70 @@ class PanoUploadRunner:
                         )
                     return res
 
-            task_results = await asyncio.gather(*(_upload_task(r) for r in passed_records))
-            for res in task_results:
-                summary.results.append(res)
-                if res.status == "uploaded":
-                    summary.uploaded += 1
-                    summary.annotations_written += res.annotations_written
-                    summary.annotations_skipped_existing += res.annotations_skipped_existing
-                    if not res.attributes_written:
-                        summary.attributes_unwritten_keynames.append(res.keyname)
-                    if res.annotations_failed_indices:
-                        summary.annotations_unwritten.append((res.keyname, res.annotations_failed_indices))
-                elif res.status == "skipped_409":
-                    summary.skipped_409 += 1
-                else:
-                    summary.failed += 1
+            has_more_batches = batch_idx < len(batches) - 1
+            rec_idx = 0
+            in_flight: set[asyncio.Task[UploadResult]] = set()
 
+            while rec_idx < len(passed_records) or in_flight:
+                while not stop_all and rec_idx < len(passed_records) and len(in_flight) < self.max_concurrent:
+                    target_rec = passed_records[rec_idx]
+                    rec_idx += 1
+                    in_flight.add(asyncio.create_task(_upload_task(target_rec)))
+
+                if not in_flight:
+                    break
+
+                try:
+                    done, in_flight = await asyncio.wait(in_flight, return_when=asyncio.FIRST_COMPLETED)
+                except KeyboardInterrupt:
+                    stop_all = True
+                    summary.interrupted = True
+                    summary.stopped_reason = "因中斷而停止 (KeyboardInterrupt)"
+                    logger.warning("360 上傳 - 收到 KeyboardInterrupt，等待當前進行中照片完成並寫入狀態後優雅結束")
+                    if in_flight:
+                        settled = await asyncio.gather(*in_flight)
+                        in_flight = set()
+                        for res in settled:
+                            _record_upload_result(res)
+                    break
+
+                for task in done:
+                    res = task.result()
+                    _record_upload_result(res)
+
+                    has_more_work = (rec_idx < len(passed_records)) or bool(in_flight) or has_more_batches
+                    if not stop_all and has_more_work:
+                        try:
+                            if self.inter_picture_delay_sec > 0:
+                                await asyncio.sleep(self.inter_picture_delay_sec)
+                            if (
+                                self.pause_every_n > 0
+                                and self.pause_sec > 0
+                                and attempted_uploads % self.pause_every_n == 0
+                            ):
+                                logger.info(
+                                    "360 上傳 - 已處理 %d 張，定期暫停 %.1f 秒",
+                                    attempted_uploads,
+                                    self.pause_sec,
+                                )
+                                await asyncio.sleep(self.pause_sec)
+                        except KeyboardInterrupt:
+                            stop_all = True
+                            summary.interrupted = True
+                            summary.stopped_reason = "因中斷而停止 (KeyboardInterrupt)"
+                            logger.warning("360 上傳 - 暫停等待期間收到 KeyboardInterrupt，優雅結束")
+                            if in_flight:
+                                settled = await asyncio.gather(*in_flight)
+                                in_flight = set()
+                                for inflight_res in settled:
+                                    _record_upload_result(inflight_res)
+                            break
+
+                if stop_all and in_flight:
+                    settled = await asyncio.gather(*in_flight)
+                    in_flight = set()
+                    for inflight_res in settled:
+                        _record_upload_result(inflight_res)
+
+        summary.remaining_unprocessed = max(0, total_planned - len(summary.results))
         return summary

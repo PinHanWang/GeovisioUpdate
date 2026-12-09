@@ -157,10 +157,10 @@ class TestPanoBackfillModes(unittest.IsolatedAsyncioTestCase):
                     self.assertIn("--confirm-target", err.getvalue())
                     mock_sess.assert_not_called()
 
-            # 3. 超過單次上限（--limit 21）於所有模式均被擋
+            # 3. 超過單次上限（--limit 101）於所有模式均被擋
             for extra_args in (
-                ["--mode", "annotate", "--limit", "21"],
-                ["--mode", "heading", "--limit", "21"],
+                ["--mode", "annotate", "--limit", "101"],
+                ["--mode", "heading", "--limit", "101"],
             ):
                 with self.subTest(guard="limit_exceeded", args=extra_args):
                     err = io.StringIO()

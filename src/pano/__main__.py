@@ -40,8 +40,10 @@ from src.pano.backfill import (
     verify_backfill_collection_protection,
 )
 from src.pano.guards import (
+    HARD_MAX_PICTURES_PER_RUN,
     PanoGuardError,
     format_protected_collection_ids,
+    get_effective_picture_limit,
     validate_concurrency,
     validate_confirm_target,
     validate_not_protected_collection,
@@ -102,6 +104,25 @@ def _filter_batches(batches: Sequence[SequenceBatch], predicate) -> List[Sequenc
             )
         )
     return filtered
+
+
+def _is_upload_record_completed(
+    rec: StandardImageRecord,
+    state_store: Optional[PanoUploadStateStore],
+    *,
+    write_annotations: bool,
+) -> bool:
+    """
+    判斷一筆記錄於 upload 模式是否已完全完成（已上傳且辨識框亦已完成）。
+
+    用於 Task 4 `--limit` 與 `max_pictures_per_run` 的新語意：
+    先排除已完成記錄，僅以「尚未完成的待處理記錄」比對上限並往後推進。
+    """
+    if state_store is None or not state_store.has_uploaded(rec.keyname):
+        return False
+    if write_annotations and rec.annotations and not state_store.is_annotations_done(rec.keyname):
+        return False
+    return True
 
 
 def _slice_batches(batches: Sequence[SequenceBatch], max_count: int) -> List[SequenceBatch]:
@@ -198,8 +219,14 @@ def _evaluate_guards_for_dry_run(
         checks.append(("序列標題前綴", False, str(exc)))
 
     try:
-        eff = validate_picture_count(total_pictures, limit=limit)
-        checks.append(("單次張數上限", True, f"通過（本次 {eff} 張 / 輸入共 {total_pictures} 張，上限 {Settings.PANO_MAX_PICTURES_PER_RUN}）"))
+        cap = get_effective_picture_limit()
+        if total_pictures == 0:
+            if limit is not None:
+                validate_picture_count(limit, limit=limit)
+            checks.append(("單次張數上限", True, f"通過（待處理 0 張，均已完成，上限 {cap}）"))
+        else:
+            eff = validate_picture_count(total_pictures, limit=limit)
+            checks.append(("單次張數上限", True, f"通過（本次 {eff} 張 / 待處理共 {total_pictures} 張，上限 {cap}）"))
     except PanoGuardError as exc:
         checks.append(("單次張數上限", False, str(exc)))
 
@@ -294,6 +321,8 @@ def _render_dry_run_summary(
     max_annotations_per_picture: int = 100,
     hide_new_sequences: bool = True,
     total_pictures: int,
+    completed_pictures: int = 0,
+    pending_pictures: Optional[int] = None,
     sliced_batches: Sequence[SequenceBatch],
     images_dir: Path,
     guard_checks: Sequence[Tuple[str, bool, str]],
@@ -315,9 +344,10 @@ def _render_dry_run_summary(
     lines.append("=" * 80)
     lines.append("360 全景上傳 DRY-RUN 預覽（絕不連線、不建立 ClientSession 與 GeoVisioAPIClient）")
     lines.append("=" * 80)
+    pending_display = total_pictures - completed_pictures if pending_pictures is None else pending_pictures
     lines.append(f"目標 URL                    : {target_display}")
     lines.append(f"API Token 狀態              : {token_status}")
-    lines.append(f"輸入總張數 / 本次張數        : {total_pictures} / {selected_count}")
+    lines.append(f"輸入總張數 / 已完成 / 待處理 / 本次張數 : {total_pictures} / {completed_pictures} / {pending_display} / {selected_count}")
     lines.append(f"本次辨識框總數              : {total_selected_anns}")
     lines.append(f"並發數                      : {concurrency}")
     lines.append(f"send_gpano_overrides        : {send_gpano_overrides}")
@@ -626,6 +656,10 @@ async def _run_live_upload(
     write_annotations: bool,
     max_annotations_per_picture: int,
     hide_new_sequences: bool = True,
+    inter_picture_delay_sec: Optional[float] = None,
+    pause_every_n: Optional[int] = None,
+    pause_sec: Optional[float] = None,
+    max_consecutive_failures: Optional[int] = None,
     auth_config: Optional[Dict[str, Any]],
 ) -> PanoUploadSummary:
     """
@@ -660,6 +694,11 @@ async def _run_live_upload(
             max_concurrent=concurrency,
             hide_new_sequences=hide_new_sequences,
             collection_registry=collection_registry,
+            inter_picture_delay_sec=inter_picture_delay_sec,
+            pause_every_n=pause_every_n,
+            pause_sec=pause_sec,
+            max_consecutive_failures=max_consecutive_failures,
+            progress_callback=print,
         )
         return await runner.run(sliced_batches, images_dir)
 
@@ -698,11 +737,15 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         action="store_true",
         help="預覽模式：絕不連線、不建立 ClientSession／GeoVisioAPIClient、不需要目標網址與 token",
     )
+    try:
+        effective_limit_hint = get_effective_picture_limit()
+    except PanoGuardError:
+        effective_limit_hint = HARD_MAX_PICTURES_PER_RUN
     parser.add_argument(
         "--limit",
         type=int,
         default=None,
-        help="限制本次最多處理的張數（不可超過單次上限 20）",
+        help=f"限制本次最多處理（尚未完成）的張數（不可超過單次上限 {effective_limit_hint}）",
     )
     parser.add_argument(
         "--confirm-target",
@@ -760,7 +803,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         concurrency = validate_concurrency(concurrency_raw)
         title_prefix = validate_title_prefix(title_prefix, dry_run=args.dry_run)
         if args.limit is not None:
-            # 預先驗證 --limit 合法性（1 <= limit <= 20），即使超過上限立刻中止
+            # 預先驗證 --limit 合法性（1 <= limit <= cap），超過上限或 <= 0 立刻中止
             validate_picture_count(args.limit, limit=args.limit)
     except PanoGuardError as exc:
         print(f"護欄中止: {exc}", file=sys.stderr)
@@ -830,10 +873,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     dry_registry = None
 
             if mode in ("annotate", "heading"):
+                cap = get_effective_picture_limit()
                 eff_count = (
                     min(work_count, args.limit)
                     if args.limit is not None
-                    else min(work_count, Settings.PANO_MAX_PICTURES_PER_RUN)
+                    else min(work_count, cap)
                 )
                 target_batches = _slice_batches(filtered_batches, eff_count) if eff_count > 0 else []
             else:
@@ -843,7 +887,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 raw_url=Settings.TMS_GEOVISIO_URL,
                 confirm_target=args.confirm_target,
                 title_prefix=title_prefix,
-                total_pictures=max(work_count, 1) if work_count > 0 else 0,
+                total_pictures=work_count,
                 limit=args.limit,
                 concurrency=concurrency,
                 state_dir=Settings.PANO_STATE_DIR,
@@ -975,23 +1019,39 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 dry_state_store = None
                 dry_registry = None
 
-        eff_count = min(total_pictures, args.limit) if args.limit is not None else min(total_pictures, Settings.PANO_MAX_PICTURES_PER_RUN)
-        sliced_batches = _slice_batches(batches, eff_count)
+        pending_batches = _filter_batches(
+            batches,
+            lambda r: not _is_upload_record_completed(
+                r,
+                dry_state_store,
+                write_annotations=write_annotations,
+            ),
+        )
+        pending_count = sum(len(b.records) for b in pending_batches)
+        completed_count = total_pictures - pending_count
+        try:
+            cap = get_effective_picture_limit()
+        except PanoGuardError:
+            cap = HARD_MAX_PICTURES_PER_RUN
+        eff_preview_count = (
+            min(pending_count, args.limit) if args.limit is not None else min(pending_count, cap)
+        )
+        sliced_batches = _slice_batches(pending_batches, eff_preview_count) if eff_preview_count > 0 else []
         guard_checks = _evaluate_guards_for_dry_run(
             raw_url=Settings.TMS_GEOVISIO_URL,
             confirm_target=args.confirm_target,
             title_prefix=title_prefix,
-            total_pictures=total_pictures,
+            total_pictures=pending_count,
             limit=args.limit,
             concurrency=concurrency,
             state_dir=Settings.PANO_STATE_DIR,
             mode="upload",
-            batches=sliced_batches,
+            batches=batches,
             state_store=dry_state_store,
             collection_registry=dry_registry,
         )
         selected_records = [rec for b in sliced_batches for rec in b.records]
-        preflight_results = asyncio.run(preflight_check_images(selected_records, images_dir))
+        preflight_results = asyncio.run(preflight_check_images(selected_records, images_dir)) if selected_records else {}
         print(
             _render_dry_run_summary(
                 raw_url=Settings.TMS_GEOVISIO_URL,
@@ -1004,6 +1064,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 max_annotations_per_picture=max_annotations_per_picture,
                 hide_new_sequences=hide_new_sequences,
                 total_pictures=total_pictures,
+                completed_pictures=completed_count,
+                pending_pictures=pending_count,
                 sliced_batches=sliced_batches,
                 images_dir=images_dir,
                 guard_checks=guard_checks,
@@ -1014,25 +1076,39 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         )
         return 0
 
-    try:
-        eff_count = validate_picture_count(total_pictures, limit=args.limit)
-    except PanoGuardError as exc:
-        print(f"護欄中止: {exc}", file=sys.stderr)
-        return 2
-
-    sliced_batches = _slice_batches(batches, eff_count)
-
     # ================================================================
-    # 步驟 4：非 dry-run 上傳（建立 ClientSession 前先驗證受保護序列）
+    # 步驟 4：非 dry-run 上傳（先驗受保護序列，再依待處理張數檢核上限與截取）
     # ================================================================
     assert verified_base_url is not None and verified_state_dir is not None and images_dir is not None
     try:
         pre_state_store = PanoUploadStateStore(verified_state_dir)
         pre_registry = PanoCollectionRegistry(verified_state_dir)
-        _verify_upload_protected_collections(sliced_batches, pre_state_store, pre_registry)
+        _verify_upload_protected_collections(batches, pre_state_store, pre_registry)
     except PanoGuardError as exc:
         print(f"護欄中止: {exc}", file=sys.stderr)
         return 2
+
+    pending_batches = _filter_batches(
+        batches,
+        lambda r: not _is_upload_record_completed(
+            r,
+            pre_state_store,
+            write_annotations=write_annotations,
+        ),
+    )
+    pending_count = sum(len(b.records) for b in pending_batches)
+    completed_count = total_pictures - pending_count
+    if pending_count == 0:
+        print(f"所有照片均已完成（總數={total_pictures}, 狀態檔已完成={completed_count}），無待處理記錄。")
+        return 0
+
+    try:
+        eff_count = validate_picture_count(pending_count, limit=args.limit)
+    except PanoGuardError as exc:
+        print(f"護欄中止: {exc}", file=sys.stderr)
+        return 2
+
+    sliced_batches = _slice_batches(pending_batches, eff_count)
 
     try:
         summary = asyncio.run(
@@ -1056,10 +1132,15 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print(f"護欄中止: {exc}", file=sys.stderr)
         return 2
     print(
-        f"上傳完成: 成功={summary.uploaded}, 狀態檔跳過={summary.skipped_state}, "
+        f"上傳完成: 成功={summary.uploaded}, 狀態檔跳過={summary.skipped_state + completed_count}, "
         f"HTTP 409 跳過={summary.skipped_409}, 失敗={summary.failed}, "
         f"辨識框已寫入={summary.annotations_written}, 辨識框已存在略過={summary.annotations_skipped_existing}"
     )
+    if summary.stopped_reason:
+        print(
+            f"提前停止: {summary.stopped_reason} | 尚未處理張數={summary.remaining_unprocessed}",
+            file=sys.stderr,
+        )
     if summary.sequence_visibility:
         print("序列隱藏狀態:")
         for sv in summary.sequence_visibility:
@@ -1078,7 +1159,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             print(f"失敗序列: {summary.failed_sequences} (殘留序列 ID，請手動清理: {ids_str})", file=sys.stderr)
         else:
             print(f"失敗序列: {summary.failed_sequences}", file=sys.stderr)
-    return 0 if (summary.failed == 0 and not summary.failed_sequences) else 1
+    if summary.interrupted:
+        return 130
+    return 0 if (summary.failed == 0 and not summary.failed_sequences and not summary.stopped_reason) else 1
 
 
 if __name__ == "__main__":

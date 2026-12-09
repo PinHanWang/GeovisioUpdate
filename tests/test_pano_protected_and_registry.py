@@ -155,6 +155,30 @@ class TestPanoProtectedCollectionsAndRegistry(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ProtectedCollectionGuardError):
                 validate_not_protected_collection(PROTECTED_P6B.upper(), mode="visibility")
 
+        # Settings.PANO_PROTECTED_COLLECTION_IDS 被設成空清單 [] 時，內建兩個預設 ID 仍永遠受保護
+        for empty_val in ([], ()):
+            with patch.object(Settings, "PANO_PROTECTED_COLLECTION_IDS", empty_val):
+                resolved_empty = get_protected_collection_ids()
+                self.assertEqual(resolved_empty, DEFAULT_PROTECTED_COLLECTION_IDS)
+                with self.assertRaises(ProtectedCollectionGuardError):
+                    validate_not_protected_collection(PROTECTED_20, mode="upload")
+                with self.assertRaises(ProtectedCollectionGuardError):
+                    validate_not_protected_collection(PROTECTED_P6B, mode="annotate")
+
+        # 傳入空清單給 get_protected_collection_ids([]) 亦取聯集，預設兩個 ID 仍受保護
+        self.assertEqual(get_protected_collection_ids([]), DEFAULT_PROTECTED_COLLECTION_IDS)
+
+        # 設定額外 ID 時與內建預設取聯集（預設兩個與額外 ID 皆受保護）
+        extra_cid = "99999999-aaaa-bbbb-cccc-dddddddddddd"
+        with patch.object(Settings, "PANO_PROTECTED_COLLECTION_IDS", (extra_cid.upper(),)):
+            merged = get_protected_collection_ids()
+            self.assertIn(PROTECTED_20, merged)
+            self.assertIn(PROTECTED_P6B, merged)
+            self.assertIn(extra_cid, merged)
+            for cid in (PROTECTED_20, PROTECTED_P6B, extra_cid):
+                with self.assertRaises(ProtectedCollectionGuardError):
+                    validate_not_protected_collection(cid, mode="visibility")
+
         # 驗證 _cfg_get 回傳 None 時 Settings 評估邏輯同樣退回兩個預設 ID
         with patch("src.config.settings._cfg_get", return_value=None):
             from src.config import settings as settings_mod
