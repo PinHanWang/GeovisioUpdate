@@ -138,6 +138,20 @@ Peter 要把「已在其他地方跑完的辨識結果」寫入 360 照片。現
 
 **停止條件：** 需要修改 `src/api/*`；dry-run 發出網路請求。
 
+## Task 6：`src/pano` 表單修正與上傳前檢查（依 P6a 實測，Task 5 完成後才做）
+
+**背景：** 2026-12-09 對正式機的單張上傳實測（見 `docs/reports/360單張上傳實測報告.md`，請先讀）發現：表單的 `override_Exif.GPSInfo.GPSImgDirection` 會讓伺服器把方向存成空字串、`view:azimuth` 變 0；不送時，伺服器直接採用檔內 EXIF 方向，結果正確。只靠檔內 XMP `GPano` 就會被標示為 360；沒有任何 EXIF 與 XMP 的原始影格加表單覆寫會讓連線被中斷。
+
+1. 新增設定 `[pano] send_heading_override`（預設 **`false`**）。`false` 時，`build_form_fields` **不得**加入 `override_Exif.GPSInfo.GPSImgDirection` 與 `...Ref`；`true` 時行為與現在相同。
+2. `[pano] send_gpano_overrides` 預設改為 **`false`**（開關保留）。
+3. **上傳前檢查：** 對每張待上傳的 JPG，用 `exiftool`（`Settings.EXIFTOOL_PATH`）讀取並檢查：GPS 緯度與經度、`DateTimeOriginal`、XMP `GPano:ProjectionType` 等於 `equirectangular`、`FullPanoWidthPixels` 與 `FullPanoHeightPixels` 與實際圖檔尺寸一致；若記錄有 `heading`，還要有 `GPSImgDirection`。**任何一項缺少就拒絕上傳該張並記錄原因**（計入失敗，不中止整批）。dry-run 也要顯示每張的檢查結果。檢查可批次呼叫 `exiftool` 以免逐張啟動，但**不得修改任何檔案**。
+4. 不得改變 Task 5 的辨識框寫入行為，不得改變護欄。
+5. 更新 `src/pano/README.md`：把上述實測結論與兩個設定的意義寫清楚。
+
+**完成條件：** 單元測試（mock `exiftool` 與網路）涵蓋：`send_heading_override` 開與關的表單欄位、`send_gpano_overrides` 預設為 false、缺少任一必要標籤時拒絕上傳、標籤齊全時放行、尺寸不一致時拒絕。對 `F:\pano_prep\pano_out` 的 60 張實跑 `--dry-run --limit 3`，貼出完整輸出，並對**沒有中繼資料的原始影格**（`F:\pano_preprames\pano_000004.jpg` 複製成 `keyname.jpg` 放在 `F:\pano_prepnn_testaw_check\`）實跑 dry-run，證明會被拒絕。
+
+**停止條件：** 需要修改 `src/api/*`；dry-run 發出網路請求。
+
 ## 範圍外（不要做）
 
 1. 真實上傳（含對任何 GeoVisio 環境）、刪除任何伺服器資料。
