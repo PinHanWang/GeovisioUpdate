@@ -21,4 +21,25 @@
 
 ## 使用範例
 
-> 註：命令列使用範例將於 Task 2（`telemetry.py`）與 Task 3（`extract.py`）完成後補齊。
+### Task 2（P1）：從 `.insv` 讀取內嵌 GPS 與遙測品質報告
+
+執行前請以臨時環境變數設定 `VIDEO_PREP_OUTPUT_DIR` 指向 F 槽資料夾（不要修改 `.env`，輸出不得寫進 repo 或 D 槽）：
+
+```powershell
+$env:VIDEO_PREP_OUTPUT_DIR = "F:\pano_prep"
+.\.venv\Scripts\python.exe -m src.video.telemetry `
+  --insv "H:\DCIM\Camera01\VID_20250527_105015_00_005.insv" `
+  --insv "H:\DCIM\Camera01\VID_20250527_105015_00_006.insv" `
+  --gpx "H:\DCIM\Camera01\20250527_105015_005_006.gpx" `
+  --out $env:VIDEO_PREP_OUTPUT_DIR
+```
+
+參數說明：
+- `--insv`：一或多個 `.insv` 檔案路徑（依時間順序提供，支援重複 `--insv`）。
+- `--gpx`：選用的外部 `.gpx` 檔案，僅供與內嵌 GPS 比對，不參與計算。
+- `--out`：輸出資料夾（省略時採用 `Settings.VIDEO_PREP_OUTPUT_DIR`）。
+- `--timeout`：單檔 `exiftool` 執行逾時秒數（預設 `900` 秒 = 15 分鐘）。
+
+### Task 3（P2）：從全景 `.mp4` 抽幀
+
+> 註：將於 Task 3（`extract.py`）完成後補齊使用範例。
