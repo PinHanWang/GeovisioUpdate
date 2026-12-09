@@ -140,17 +140,21 @@ Peter 要把「已在其他地方跑完的辨識結果」寫入 360 照片。現
 
 ## Task 6：`src/pano` 表單修正與上傳前檢查（依 P6a 實測，Task 5 完成後才做）
 
-**背景：** 2026-12-09 對正式機的單張上傳實測（見 `docs/reports/360單張上傳實測報告.md`，請先讀）發現：表單的 `override_Exif.GPSInfo.GPSImgDirection` 會讓伺服器把方向存成空字串、`view:azimuth` 變 0；不送時，伺服器直接採用檔內 EXIF 方向，結果正確。只靠檔內 XMP `GPano` 就會被標示為 360；沒有任何 EXIF 與 XMP 的原始影格加表單覆寫會讓連線被中斷。
+**背景：** 2026-12-09 對正式機的單張上傳實測（見 `docs/reports/360單張上傳實測報告.md`，請先讀）發現：表單的 `override_Exif.GPSInfo.GPSImgDirection` 會讓伺服器把方向存成空字串、`view:azimuth` 變 0；不送時，伺服器直接採用檔內 EXIF 方向，結果正確。只靠檔內 XMP `GPano` 就會被標示為 360；沒有任何 EXIF 與 XMP 的原始影格加表單覆寫會讓連線被中斷，且程式目前是先建立序列再上傳，失敗會留下空序列。
 
-1. 新增設定 `[pano] send_heading_override`（預設 **`false`**）。`false` 時，`build_form_fields` **不得**加入 `override_Exif.GPSInfo.GPSImgDirection` 與 `...Ref`；`true` 時行為與現在相同。
-2. `[pano] send_gpano_overrides` 預設改為 **`false`**（開關保留）。
-3. **上傳前檢查：** 對每張待上傳的 JPG，用 `exiftool`（`Settings.EXIFTOOL_PATH`）讀取並檢查：GPS 緯度與經度、`DateTimeOriginal`、XMP `GPano:ProjectionType` 等於 `equirectangular`、`FullPanoWidthPixels` 與 `FullPanoHeightPixels` 與實際圖檔尺寸一致；若記錄有 `heading`，還要有 `GPSImgDirection`。**任何一項缺少就拒絕上傳該張並記錄原因**（計入失敗，不中止整批）。dry-run 也要顯示每張的檢查結果。檢查可批次呼叫 `exiftool` 以免逐張啟動，但**不得修改任何檔案**。
-4. 不得改變 Task 5 的辨識框寫入行為，不得改變護欄。
-5. 更新 `src/pano/README.md`：把上述實測結論與兩個設定的意義寫清楚。
+1. **新增方位角覆寫開關：** `config.toml` 的 `[pano]` 新增一行 `send_heading_override`，`Settings` 新增 `PANO_SEND_HEADING_OVERRIDE`，預設 **`false`**。`build_form_fields`（`src/pano/uploader.py` 第 83 行附近，目前簽名為 `(record, image_path, width, height, *, send_gpano_overrides, is_blurred)`）新增 keyword-only 參數 `send_heading_override`，**函式層預設 `True`**（維持舊行為，舊測試不必改）；為 `False` 時**不得**加入 `override_Exif.GPSInfo.GPSImgDirection` 與 `override_Exif.GPSInfo.GPSImgDirectionRef`。runner 呼叫時要**明確傳入** `Settings.PANO_SEND_HEADING_OVERRIDE`。
+2. **GPano 覆寫預設改為 `false`：** 這是本批**唯一允許改動既有行**的例外：`settings.py` 的 `PANO_SEND_GPANO_OVERRIDES` 預設值與 `config.toml` 的 `send_gpano_overrides`，由 `true` 改為 `false`（開關保留）。並同步更新依賴舊預設的測試（`tests/test_pano_uploader.py` 與其他 `tests/test_pano_*`），貼出被修改的測試清單與原因。
+3. **上傳前檢查：** 對每張待上傳的 JPG，用 `exiftool`（路徑取 `Settings.EXIFTOOL_PATH`，用 `-json -n` 一次讀多個標籤）讀取並檢查：GPS 緯度與經度、`DateTimeOriginal`、XMP `GPano:ProjectionType` 等於 `equirectangular`、`FullPanoWidthPixels` 與 `FullPanoHeightPixels` 與實際圖檔尺寸一致；若記錄有 `heading`，還要有 `GPSImgDirection`。**任何一項缺少就拒絕上傳該張**，以現有的 `UploadResult(status="failed", error=...)`（`uploader.py` 第 41～49 行）表示，**不新增狀態**，計入失敗但不中止整批。**因為 `PanoImageUploader` 是 async，不得在 async 路徑直接 `subprocess.run` 阻塞事件迴圈**，請用 `asyncio.to_thread(subprocess.run, ...)` 或 `asyncio.create_subprocess_exec`。檢查**不得修改任何檔案**。dry-run 也要做這個檢查並顯示每張的結果（它是本機子行程，不是網路請求）。
+4. **檢查必須在建立序列之前完成：** runner 對一個序列的所有記錄先做上傳前檢查，只有通過的才會上傳；**若該序列沒有任何一張通過，不得呼叫 `create_collection`**，並把該序列標記失敗，避免留下空序列。
+5. 不得改變 Task 5 的辨識框寫入行為，不得改變任何護欄，不得修改 `src/api/*`。
+6. 更新 `src/pano/README.md`：把上述實測結論與兩個開關的意義寫清楚。
 
-**完成條件：** 單元測試（mock `exiftool` 與網路）涵蓋：`send_heading_override` 開與關的表單欄位、`send_gpano_overrides` 預設為 false、缺少任一必要標籤時拒絕上傳、標籤齊全時放行、尺寸不一致時拒絕。對 `F:\pano_prep\pano_out` 的 60 張實跑 `--dry-run --limit 3`，貼出完整輸出，並對**沒有中繼資料的原始影格**（`F:\pano_preprames\pano_000004.jpg` 複製成 `keyname.jpg` 放在 `F:\pano_prepnn_testaw_check\`）實跑 dry-run，證明會被拒絕。
+**完成條件：** 單元測試（mock `exiftool` 與網路）涵蓋：`send_heading_override` 為 `True`／`False` 的表單欄位、函式層預設仍為 `True`、`send_gpano_overrides` 預設為 `false`、缺少任一必要標籤時拒絕上傳、標籤齊全時放行、尺寸不一致時拒絕、**序列內全部檢查失敗時不呼叫 `create_collection`**、部分失敗時只上傳通過的、`exiftool` 呼叫不阻塞事件迴圈（以 `to_thread` 或 `create_subprocess_exec` 的 mock 斷言）。實跑 dry-run：
 
-**停止條件：** 需要修改 `src/api/*`；dry-run 發出網路請求。
+1. 對 `F:\pano_prep\pano_out` 的前 3 張：貼出完整輸出（檢查應全部通過）。
+2. 對沒有中繼資料的原始影格：把 `F:\pano_prep\frames\pano_000004.jpg` 複製成對應 `keyname` 的 `.jpg`，放在 `F:\pano_prep\ann_test\raw_check\`，另建只含該筆記錄的 JSONL，實跑 dry-run，證明會被拒絕，並證明這種情況下不會呼叫 `create_collection`。
+
+**停止條件：** 需要修改 `src/api/*` 或護欄；dry-run 發出網路請求。
 
 ## 範圍外（不要做）
 
