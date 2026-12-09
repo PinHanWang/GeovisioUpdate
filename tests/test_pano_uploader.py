@@ -136,7 +136,7 @@ class TestPanoFormAndUploader(unittest.IsolatedAsyncioTestCase):
             send_gpano_overrides=True,
             is_blurred=True,
         )
-        # heading 必須用 record.normalized_heading（整數字串 "136"），寬高取實際參數而非 1920x1080
+        # heading 必須為分數字串 "1359/10"（P6c 定案），寬高取實際參數而非 1920x1080
         self.assertEqual(
             fields,
             [
@@ -145,7 +145,7 @@ class TestPanoFormAndUploader(unittest.IsolatedAsyncioTestCase):
                 ("override_capture_time", "2025-05-27T02:50:15.000Z"),
                 ("override_latitude", "25.03345978"),
                 ("override_longitude", "121.50517596"),
-                ("override_Exif.GPSInfo.GPSImgDirection", "136"),
+                ("override_Exif.GPSInfo.GPSImgDirection", "1359/10"),
                 ("override_Exif.GPSInfo.GPSImgDirectionRef", "T"),
                 ("override_Xmp.GPano.ProjectionType", "equirectangular"),
                 ("override_Xmp.GPano.FullPanoWidthPixels", "7680"),

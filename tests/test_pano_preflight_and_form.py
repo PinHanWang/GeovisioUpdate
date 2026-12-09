@@ -3,7 +3,7 @@
 
 涵蓋完成條件全部要求：
 1. send_heading_override 為 keyword-only、函式層預設 True、True/False 表單欄位行為
-2. PANO_SEND_GPANO_OVERRIDES 與 PANO_SEND_HEADING_OVERRIDE 預設皆為 False
+2. PANO_SEND_GPANO_OVERRIDES 預設 False，PANO_SEND_HEADING_OVERRIDE 預設 True（分數格式）
 3. 缺少任一必要標籤（GPSLatitude/GPSLongitude/DateTimeOriginal/ProjectionType/FullPanoWidthPixels/FullPanoHeightPixels/有 heading 時 GPSImgDirection）時拒絕上傳
 4. 標籤齊全時放行（含正北 GPSImgDirection=0.0 與無 heading 記錄）
 5. FullPanoWidthPixels / FullPanoHeightPixels 與實際圖檔尺寸不一致時拒絕
@@ -98,22 +98,22 @@ class TestPanoPreflightAndForm(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(param.kind, inspect.Parameter.KEYWORD_ONLY)
         self.assertIs(param.default, True)
 
-        # Settings 預設皆為 False
-        self.assertIs(Settings.PANO_SEND_HEADING_OVERRIDE, False)
+        # Settings 預設：PANO_SEND_HEADING_OVERRIDE=True（P6c 分數格式定案）、PANO_SEND_GPANO_OVERRIDES=False
+        self.assertIs(Settings.PANO_SEND_HEADING_OVERRIDE, True)
         self.assertIs(Settings.PANO_SEND_GPANO_OVERRIDES, False)
 
         rec = _make_record(heading=138.6)
 
-        # 函式層未傳 send_heading_override 時維持舊行為（包含 heading 覆寫）
+        # 函式層未傳 send_heading_override 時預設 True（送分數格式 1386/10 + Ref=T）
         fields_default = build_form_fields(rec, Path("a.jpg"), 7680, 3840, send_gpano_overrides=False, is_blurred=True)
-        self.assertIn(("override_Exif.GPSInfo.GPSImgDirection", "139"), fields_default)
+        self.assertIn(("override_Exif.GPSInfo.GPSImgDirection", "1386/10"), fields_default)
         self.assertIn(("override_Exif.GPSInfo.GPSImgDirectionRef", "T"), fields_default)
 
-        # send_heading_override=True 時包含方向覆寫
+        # send_heading_override=True 時包含分數格式方向覆寫
         fields_true = build_form_fields(
             rec, Path("a.jpg"), 7680, 3840, send_gpano_overrides=False, is_blurred=True, send_heading_override=True
         )
-        self.assertIn(("override_Exif.GPSInfo.GPSImgDirection", "139"), fields_true)
+        self.assertIn(("override_Exif.GPSInfo.GPSImgDirection", "1386/10"), fields_true)
         self.assertIn(("override_Exif.GPSInfo.GPSImgDirectionRef", "T"), fields_true)
 
         # send_heading_override=False 時絕不包含方向覆寫欄位

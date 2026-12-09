@@ -320,6 +320,8 @@ def _render_dry_run_summary(
     write_annotations: bool = True,
     max_annotations_per_picture: int = 100,
     hide_new_sequences: bool = True,
+    verify_heading_at_end: bool = True,
+    heading_tolerance_deg: float = DEFAULT_HEADING_TOLERANCE_DEG,
     total_pictures: int,
     completed_pictures: int = 0,
     pending_pictures: Optional[int] = None,
@@ -356,6 +358,7 @@ def _render_dry_run_summary(
     lines.append(f"write_annotations           : {write_annotations}")
     lines.append(f"max_annotations_per_picture : {max_annotations_per_picture}")
     lines.append(f"hide_new_sequences          : {hide_new_sequences}")
+    lines.append(f"verify_heading_at_end       : {verify_heading_at_end} (容差={heading_tolerance_deg}°)")
     lines.append(f"受保護序列清單 (前8碼)      : {format_protected_collection_ids()}")
     lines.append(f"上傳前中繼資料檢查          : 通過 {pf_passed} 張 / 拒絕 {pf_failed} 張")
     lines.append(f"標題前綴                    : {title_prefix!r}")
@@ -557,9 +560,10 @@ def _render_backfill_dry_run_summary(
                     f"state.annotations_done={ann_done_flag}"
                 )
             elif mode == "heading":
+                tol = Settings.PANO_HEADING_TOLERANCE_DEG
                 lines.append(
                     f"  [{idx}] keyname={r.keyname} | {loc_str} | 目標 heading={r.normalized_heading} "
-                    f"(原始={r.heading}, 容差={DEFAULT_HEADING_TOLERANCE_DEG}°)"
+                    f"(原始={r.heading}, 容差={tol}°)"
                 )
         if len(records) > 10:
             lines.append(f"  ... 其餘 {len(records) - 10} 張略")
@@ -624,7 +628,7 @@ async def _run_live_backfill(
                 title_prefix=title_prefix,
                 fallback_collection_id=fallback_collection_id,
                 collection_registry=collection_registry,
-                tolerance_deg=DEFAULT_HEADING_TOLERANCE_DEG,
+                tolerance_deg=Settings.PANO_HEADING_TOLERANCE_DEG,
                 max_concurrent=concurrency,
             )
         if mode == "visibility":
@@ -647,6 +651,7 @@ async def _run_live_upload(
     verified_base_url: str,
     verified_state_dir: Path,
     sliced_batches: Sequence[SequenceBatch],
+    full_batches: Optional[Sequence[SequenceBatch]] = None,
     images_dir: Path,
     title_prefix: str,
     concurrency: int,
@@ -656,6 +661,8 @@ async def _run_live_upload(
     write_annotations: bool,
     max_annotations_per_picture: int,
     hide_new_sequences: bool = True,
+    verify_heading_at_end: Optional[bool] = None,
+    heading_tolerance_deg: Optional[float] = None,
     inter_picture_delay_sec: Optional[float] = None,
     pause_every_n: Optional[int] = None,
     pause_sec: Optional[float] = None,
@@ -698,9 +705,11 @@ async def _run_live_upload(
             pause_every_n=pause_every_n,
             pause_sec=pause_sec,
             max_consecutive_failures=max_consecutive_failures,
+            verify_heading_at_end=verify_heading_at_end,
+            heading_tolerance_deg=heading_tolerance_deg,
             progress_callback=print,
         )
-        return await runner.run(sliced_batches, images_dir)
+        return await runner.run(sliced_batches, images_dir, full_batches=full_batches)
 
 
 def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
@@ -780,6 +789,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     write_annotations = Settings.PANO_WRITE_ANNOTATIONS
     max_annotations_per_picture = Settings.PANO_MAX_ANNOTATIONS_PER_PICTURE
     hide_new_sequences = Settings.PANO_HIDE_NEW_SEQUENCES
+    verify_heading_at_end = Settings.PANO_VERIFY_HEADING_AT_END
+    heading_tolerance_deg = Settings.PANO_HEADING_TOLERANCE_DEG
 
     # ================================================================
     # 步驟 1：防呆護欄檢查（所有模式走同一組護欄，在讀檔與建立任何連線物件之前）
@@ -1063,6 +1074,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 write_annotations=write_annotations,
                 max_annotations_per_picture=max_annotations_per_picture,
                 hide_new_sequences=hide_new_sequences,
+                verify_heading_at_end=verify_heading_at_end,
+                heading_tolerance_deg=heading_tolerance_deg,
                 total_pictures=total_pictures,
                 completed_pictures=completed_count,
                 pending_pictures=pending_count,
@@ -1116,6 +1129,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 verified_base_url=verified_base_url,
                 verified_state_dir=verified_state_dir,
                 sliced_batches=sliced_batches,
+                full_batches=batches,
                 images_dir=images_dir,
                 title_prefix=title_prefix,
                 concurrency=concurrency,
@@ -1125,6 +1139,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 write_annotations=write_annotations,
                 max_annotations_per_picture=max_annotations_per_picture,
                 hide_new_sequences=hide_new_sequences,
+                verify_heading_at_end=verify_heading_at_end,
+                heading_tolerance_deg=heading_tolerance_deg,
                 auth_config=auth_config,
             )
         )
@@ -1146,6 +1162,20 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         for sv in summary.sequence_visibility:
             cid_part = f"collection_id={sv.collection_id}" if sv.collection_id else "collection_id=None"
             print(f"  - [{sv.status}] sequence_id={sv.sequence_id} | {cid_part} | {sv.detail}")
+    if summary.heading_verifications:
+        print("序列結束方位角唯讀驗證（只報告不 PATCH，不影響結束碼）:")
+        for ver in summary.heading_verifications:
+            print(
+                f"  - sequence_id={ver.sequence_id} | collection_id={ver.collection_id} | "
+                f"檢查={ver.total_checked}, 一致={ver.matched}, 不一致={len(ver.mismatched)}, 查詢失敗={len(ver.fetch_failed)}"
+            )
+            for mm in ver.mismatched:
+                print(
+                    f"      * [警示] keyname={mm.keyname} | 伺服器={mm.server_azimuth} | "
+                    f"我們的值={mm.expected_heading} | {mm.detail}"
+                )
+            for fkn in ver.fetch_failed:
+                print(f"      * [警示] keyname={fkn} | 查詢 view:azimuth 失敗")
     if summary.attributes_unwritten_keynames:
         print(f"屬性未寫入 ({len(summary.attributes_unwritten_keynames)} 張): {summary.attributes_unwritten_keynames}")
     if summary.annotations_unwritten:

@@ -119,12 +119,13 @@ class TestPanoCliAndTightenedUploader(unittest.TestCase):
             self.assertIn("7680x3840", out)
             self.assertIn("2:1 檢查: 通過", out)
             self.assertIn("上傳前中繼資料檢查: 通過", out)
-            # Task 6 後預設 send_gpano_overrides=False 與 send_heading_override=False，表單不再附送這兩組覆寫欄位
+            # Task 3b 後預設 send_gpano_overrides=False、send_heading_override=True（送分數字串 <整數>/10 + Ref=T）
             self.assertIn("send_gpano_overrides        : False", out)
-            self.assertIn("send_heading_override       : False", out)
+            self.assertIn("send_heading_override       : True", out)
             self.assertNotIn("override_Xmp.GPano.ProjectionType", out)
             self.assertNotIn("override_Xmp.GPano.FullPanoWidthPixels", out)
-            self.assertNotIn("override_Exif.GPSInfo.GPSImgDirection", out)
+            self.assertIn("override_Exif.GPSInfo.GPSImgDirection = 904/10", out)
+            self.assertIn("override_Exif.GPSInfo.GPSImgDirectionRef = T", out)
 
     def test_non_dry_run_blocked_without_confirm_target_makes_zero_network_calls(self):
         with tempfile.TemporaryDirectory() as tmp:

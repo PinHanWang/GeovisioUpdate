@@ -110,6 +110,29 @@ class SequenceVisibilityRecord:
     detail: str = ""
 
 
+@dataclass(frozen=True)
+class HeadingMismatchItem:
+    """序列結束方位角唯讀驗證之單筆不一致記錄"""
+
+    keyname: str
+    server_azimuth: Optional[float]
+    expected_heading: int
+    diff_deg: Optional[float]
+    detail: str = ""
+
+
+@dataclass
+class SequenceHeadingVerification:
+    """單一序列結束時之方位角唯讀驗證彙總（只讀、只報告、絕不 PATCH、不影響結束碼）"""
+
+    sequence_id: str
+    collection_id: str
+    total_checked: int = 0
+    matched: int = 0
+    mismatched: List[HeadingMismatchItem] = field(default_factory=list)
+    fetch_failed: List[str] = field(default_factory=list)
+
+
 @dataclass
 class PanoUploadSummary:
     """整批 360 上傳彙總統計"""
@@ -125,6 +148,7 @@ class PanoUploadSummary:
     failed_sequences: List[str] = field(default_factory=list)
     failed_sequence_collection_ids: Dict[str, str] = field(default_factory=dict)
     sequence_visibility: List[SequenceVisibilityRecord] = field(default_factory=list)
+    heading_verifications: List[SequenceHeadingVerification] = field(default_factory=list)
     stopped_reason: Optional[str] = None
     interrupted: bool = False
     remaining_unprocessed: int = 0
@@ -698,6 +722,15 @@ async def preflight_check_images(
     return results
 
 
+def format_heading_rational(heading_deg: float) -> str:
+    """
+    將方位角（度，浮點數）轉為 GeoVisio 接受之 EXIF Rational 分數字串 `<整數>/10`（P6c 定案）。
+
+    範例：141.3 -> '1413/10'、142.4 -> '1424/10'、359.96 -> '0/10'、0 -> '0/10'、359.9 -> '3599/10'。
+    """
+    return f"{round(float(heading_deg) * 10) % 3600}/10"
+
+
 def build_form_fields(
     record: StandardImageRecord,
     image_path: Path,
@@ -712,11 +745,13 @@ def build_form_fields(
     組裝 360 照片上傳的 multipart 文字欄位（不含 `picture` 檔案），欄位順序固定供測試斷言。
 
     規則：
-    - `send_heading_override=False`（P6a 實測後 360 預設）或 `heading` 為 None 時，
-      不加 `override_Exif.GPSInfo.GPSImgDirection` 與 `GPSImgDirectionRef`
-    - `send_heading_override=True` 且有 `heading` 時使用 `record.normalized_heading`（整數 0~359）
-    - `send_gpano_overrides=False`（預設）時不加三個 `override_Xmp.GPano.*`
-    - 寬高一律使用傳入的實際圖檔 `width`、`height`，絕不使用預設 1920x1080
+    - `send_heading_override=True`（P6c 實測後預設）且記錄具 `heading` 時，
+      `override_Exif.GPSInfo.GPSImgDirection` 送出分數字串 `f"{round(h * 10) % 3600}/10"`
+      （`h` 為 `record.heading` 浮點數），`override_Exif.GPSInfo.GPSImgDirectionRef` 固定 `"T"`；
+      不得送整數或小數格式。
+    - `send_heading_override=False` 或 `heading` 為 None 時，不送這兩個欄位。
+    - `send_gpano_overrides=False`（預設）時不加三個 `override_Xmp.GPano.*`。
+    - 寬高一律使用傳入的實際圖檔 `width`、`height`，絕不使用預設 1920x1080。
     """
     _ = image_path  # 保留簽名一致性，檔案由呼叫端以欄位名 picture 串流附加
     fields: List[Tuple[str, str]] = [
@@ -727,9 +762,8 @@ def build_form_fields(
         ("override_longitude", str(record.gps_x)),
     ]
 
-    norm_heading = record.normalized_heading
-    if send_heading_override and norm_heading is not None:
-        fields.append(("override_Exif.GPSInfo.GPSImgDirection", str(norm_heading)))
+    if send_heading_override and _is_finite_number(record.heading):
+        fields.append(("override_Exif.GPSInfo.GPSImgDirection", format_heading_rational(float(record.heading))))
         fields.append(("override_Exif.GPSInfo.GPSImgDirectionRef", "T"))
 
     if send_gpano_overrides:
@@ -1325,6 +1359,8 @@ class PanoUploadRunner:
         pause_every_n: Optional[int] = None,
         pause_sec: Optional[float] = None,
         max_consecutive_failures: Optional[int] = None,
+        verify_heading_at_end: Optional[bool] = None,
+        heading_tolerance_deg: Optional[float] = None,
         progress_interval: int = 10,
         progress_callback: Optional[Callable[[str], None]] = None,
     ):
@@ -1353,13 +1389,135 @@ class PanoUploadRunner:
         self.max_consecutive_failures: int = int(
             Settings.PANO_MAX_CONSECUTIVE_FAILURES if max_consecutive_failures is None else max_consecutive_failures
         )
+        self.verify_heading_at_end: bool = (
+            Settings.PANO_VERIFY_HEADING_AT_END if verify_heading_at_end is None else bool(verify_heading_at_end)
+        )
+        self.heading_tolerance_deg: float = float(
+            Settings.PANO_HEADING_TOLERANCE_DEG if heading_tolerance_deg is None else heading_tolerance_deg
+        )
         self.progress_interval: int = max(1, int(progress_interval))
         self.progress_callback = progress_callback
+
+    def _is_record_fully_done(self, rec: StandardImageRecord) -> bool:
+        if not self.state_store.has_uploaded(rec.keyname):
+            return False
+        if self.uploader.write_annotations and rec.annotations and not self.state_store.is_annotations_done(rec.keyname):
+            return False
+        return True
+
+    async def _verify_sequence_headings_readonly(
+        self,
+        sequence_id: str,
+        collection_id: str,
+        seq_records: Sequence[StandardImageRecord],
+    ) -> SequenceHeadingVerification:
+        """
+        序列結束唯讀方位角驗證（Task 3b，只讀不 PATCH，不影響結束碼）。
+
+        共用 `src.pano.backfill.circular_heading_diff_deg`（不重寫圓周差公式）。
+        """
+        from src.pano.backfill import circular_heading_diff_deg
+
+        validate_not_protected_collection(collection_id, mode="verify_heading", sequence_id=sequence_id)
+        ver = SequenceHeadingVerification(sequence_id=sequence_id, collection_id=collection_id)
+
+        for rec in seq_records:
+            expected = rec.normalized_heading
+            if expected is None:
+                continue
+            entry = self.state_store.get_entry(rec.keyname) or {}
+            cid = str(entry.get("collection_id") or collection_id or "").strip()
+            pid = str(entry.get("picture_id") or "").strip()
+            if not cid or not pid:
+                continue
+
+            ver.total_checked += 1
+            try:
+                item_state = await self.uploader.fetch_item_state(cid, pid)
+            except ItemNotReadyError:
+                ready = await self.api_client.wait_item_ready(cid, pid, timeout=self.uploader.item_ready_timeout)
+                if not ready:
+                    ver.fetch_failed.append(rec.keyname)
+                    logger.warning(
+                        "360 序列結束驗證 - 照片逾時仍未就緒，略過方位角檢查: keyname=%s, pic_id=%s",
+                        rec.keyname,
+                        pid,
+                    )
+                    continue
+                try:
+                    item_state = await self.uploader.fetch_item_state(cid, pid)
+                except Exception as exc:
+                    ver.fetch_failed.append(rec.keyname)
+                    logger.warning(
+                        "360 序列結束驗證 - 查詢方位角失敗，略過: keyname=%s, pic_id=%s, 錯誤=%s",
+                        rec.keyname,
+                        pid,
+                        type(exc).__name__,
+                    )
+                    continue
+            except Exception as exc:
+                ver.fetch_failed.append(rec.keyname)
+                logger.warning(
+                    "360 序列結束驗證 - 查詢方位角失敗，略過: keyname=%s, pic_id=%s, 錯誤=%s",
+                    rec.keyname,
+                    pid,
+                    type(exc).__name__,
+                )
+                continue
+
+            if item_state.view_azimuth is None:
+                ver.mismatched.append(
+                    HeadingMismatchItem(
+                        keyname=rec.keyname,
+                        server_azimuth=None,
+                        expected_heading=expected,
+                        diff_deg=None,
+                        detail="伺服器未回傳 view:azimuth",
+                    )
+                )
+                continue
+
+            diff = circular_heading_diff_deg(item_state.view_azimuth, float(expected))
+            if diff <= self.heading_tolerance_deg:
+                ver.matched += 1
+            else:
+                ver.mismatched.append(
+                    HeadingMismatchItem(
+                        keyname=rec.keyname,
+                        server_azimuth=item_state.view_azimuth,
+                        expected_heading=expected,
+                        diff_deg=diff,
+                        detail=f"圓周差 {diff:.2f}° > 容差 {self.heading_tolerance_deg:.2f}°",
+                    )
+                )
+
+        if ver.mismatched or ver.fetch_failed:
+            logger.warning(
+                "360 序列結束方位角驗證警示（只讀不 PATCH）: sequence_id=%s, collection_id=%s, "
+                "檢查=%d, 一致=%d, 不一致=%d, 查詢失敗=%d",
+                sequence_id,
+                collection_id,
+                ver.total_checked,
+                ver.matched,
+                len(ver.mismatched),
+                len(ver.fetch_failed),
+            )
+        else:
+            logger.info(
+                "360 序列結束方位角驗證通過: sequence_id=%s, collection_id=%s, 檢查=%d, 一致=%d",
+                sequence_id,
+                collection_id,
+                ver.total_checked,
+                ver.matched,
+            )
+        return ver
 
     async def run(
         self,
         batches: Sequence[SequenceBatch],
         images_dir: Path,
+        *,
+        full_batches: Optional[Sequence[SequenceBatch]] = None,
     ) -> PanoUploadSummary:
         """依序處理每個 SequenceBatch，並以 Semaphore 控制單序列內並發數。"""
         summary = PanoUploadSummary()
@@ -1766,4 +1924,30 @@ class PanoUploadRunner:
                         _record_upload_result(inflight_res)
 
         summary.remaining_unprocessed = max(0, total_planned - len(summary.results))
+
+        # 序列結束唯讀方位角驗證（Task 3b）：僅於「沒有未完成記錄」的最後一批結束時執行，
+        # 只讀、只報告、絕不 PATCH、不影響結束碼
+        if self.verify_heading_at_end and not stop_all:
+            source_batches = full_batches if full_batches is not None else batches
+            all_records_by_seq: Dict[str, List[StandardImageRecord]] = {}
+            for fb in source_batches:
+                all_records_by_seq.setdefault(fb.sequence_id, []).extend(fb.records)
+
+            verified_seqs: set[str] = set()
+            for batch in batches:
+                seq_key = batch.sequence_id
+                if seq_key in verified_seqs or seq_key in summary.failed_sequences:
+                    continue
+                seq_all_records = all_records_by_seq.get(seq_key, list(batch.records))
+                if not seq_all_records:
+                    continue
+                if not all(self._is_record_fully_done(r) for r in seq_all_records):
+                    continue
+                seq_cid = self.state_store.get_collection_id(seq_key)
+                if not seq_cid:
+                    continue
+                verified_seqs.add(seq_key)
+                ver = await self._verify_sequence_headings_readonly(seq_key, seq_cid, seq_all_records)
+                summary.heading_verifications.append(ver)
+
         return summary

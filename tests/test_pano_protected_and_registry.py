@@ -436,6 +436,9 @@ class TestPanoProtectedCollectionsAndRegistry(unittest.IsolatedAsyncioTestCase):
                 return _mock_http_response(200, {"id": "col-fresh-2026", "geovisio:status": "hidden"})
 
             def _fake_get(url, headers=None, timeout=None):
+                if "/items/" in str(url):
+                    events.append("get_heading_verify")
+                    return _mock_http_response(200, {"properties": {"geovisio:status": "ready", "view:azimuth": 106}})
                 events.append("get_verify_hide")
                 return _mock_http_response(200, {"id": "col-fresh-2026", "geovisio:status": "hidden"})
 
@@ -479,7 +482,7 @@ class TestPanoProtectedCollectionsAndRegistry(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(summary.uploaded, 1)
             self.assertEqual(
                 events,
-                ["create_collection", "register_collection", "patch_hide", "get_verify_hide", "post_photo"],
+                ["create_collection", "register_collection", "patch_hide", "get_verify_hide", "post_photo", "get_heading_verify"],
             )
             reg_file = state_dir / COLLECTIONS_REGISTRY_FILENAME
             self.assertTrue(reg_file.is_file())

@@ -296,7 +296,7 @@ class Settings:
     PANO_ALLOWED_PORTS: tuple[int, ...] = tuple(int(p) for p in (_cfg_get("pano.allowed_ports") if _cfg_get("pano.allowed_ports") is not None else (13000,)))
     PANO_BLOCKED_PORTS: tuple[int, ...] = tuple(int(p) for p in (_cfg_get("pano.blocked_ports") if _cfg_get("pano.blocked_ports") is not None else (3000, 5000, 5001, 5446)))
     PANO_SEND_GPANO_OVERRIDES: bool     = _env_bool("PANO_SEND_GPANO_OVERRIDES", "pano.send_gpano_overrides", False)
-    PANO_SEND_HEADING_OVERRIDE: bool    = _env_bool("PANO_SEND_HEADING_OVERRIDE", "pano.send_heading_override", False)
+    PANO_SEND_HEADING_OVERRIDE: bool    = _env_bool("PANO_SEND_HEADING_OVERRIDE", "pano.send_heading_override", True)
     PANO_IS_BLURRED: bool               = _env_bool("PANO_IS_BLURRED",           "pano.is_blurred",           True)
     PANO_WRITE_ANNOTATIONS: bool        = _env_bool("PANO_WRITE_ANNOTATIONS",        "pano.write_annotations",        True)
     PANO_MAX_ANNOTATIONS_PER_PICTURE: int = _env_int("PANO_MAX_ANNOTATIONS_PER_PICTURE", "pano.max_annotations_per_picture", 100)
@@ -306,6 +306,8 @@ class Settings:
     PANO_PAUSE_EVERY_N: int             = _env_int("PANO_PAUSE_EVERY_N",             "pano.pause_every_n",           0)
     PANO_PAUSE_SEC: float               = _env_float("PANO_PAUSE_SEC",               "pano.pause_sec",               0.0)
     PANO_MAX_CONSECUTIVE_FAILURES: int  = _env_int("PANO_MAX_CONSECUTIVE_FAILURES",  "pano.max_consecutive_failures", 5)
+    PANO_VERIFY_HEADING_AT_END: bool    = _env_bool("PANO_VERIFY_HEADING_AT_END",    "pano.verify_heading_at_end",   True)
+    PANO_HEADING_TOLERANCE_DEG: float   = _env_float("PANO_HEADING_TOLERANCE_DEG",   "pano.heading_tolerance_deg",   1.0)
 
     # ============================================================
 

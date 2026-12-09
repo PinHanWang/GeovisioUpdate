@@ -148,6 +148,9 @@ class TestPanoHideNewSequences(unittest.IsolatedAsyncioTestCase):
                 return _mock_http_response(200, {"id": "col-new-1", "geovisio:status": "hidden"})
 
             def _fake_get(url, headers=None, timeout=None):
+                if "/items/" in str(url):
+                    events.append("get_heading_verify")
+                    return _mock_http_response(200, {"properties": {"geovisio:status": "ready", "view:azimuth": 106}})
                 events.append("get_verify")
                 return _mock_http_response(200, {"id": "col-new-1", "geovisio:status": "hidden"})
 
@@ -176,7 +179,7 @@ class TestPanoHideNewSequences(unittest.IsolatedAsyncioTestCase):
             with self.assertLogs("src.pano.uploader", level=logging.DEBUG) as log_cap:
                 summary = await runner.run([batch], images_dir)
 
-            # 嚴格斷言呼叫順序：先建序列 -> PATCH 隱藏 -> GET 確認 -> 才開始 POST 照片
+            # 嚴格斷言呼叫順序：先建序列 -> PATCH 隱藏 -> GET 確認 -> 才開始 POST 照片 -> 結束唯讀方位角驗證
             self.assertEqual(
                 events,
                 [
@@ -185,6 +188,8 @@ class TestPanoHideNewSequences(unittest.IsolatedAsyncioTestCase):
                     "get_verify",
                     "post_photo_1",
                     "post_photo_2",
+                    "get_heading_verify",
+                    "get_heading_verify",
                 ],
             )
             self.assertEqual(len(patch_calls), 1)
@@ -303,6 +308,7 @@ class TestPanoHideNewSequences(unittest.IsolatedAsyncioTestCase):
                 title_prefix="__test_360_",
                 max_concurrent=1,
                 hide_new_sequences=False,
+                verify_heading_at_end=False,
             )
 
             summary = await runner.run([batch], images_dir)
@@ -360,6 +366,7 @@ class TestPanoHideNewSequences(unittest.IsolatedAsyncioTestCase):
                 title_prefix="__test_360_",
                 max_concurrent=1,
                 hide_new_sequences=True,
+                verify_heading_at_end=False,
             )
 
             summary = await runner.run([batch], images_dir)

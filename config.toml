@@ -196,7 +196,7 @@ max_pictures_per_run = 100                # 單次執行張數上限（硬上限
 allowed_ports = [13000]                   # 允許上傳的目標埠白名單（fail-closed，無覆蓋旗標）
 blocked_ports = [3000, 5000, 5001, 5446]  # 禁止上傳的目標埠黑名單（第二層防護，無覆蓋旗標）
 send_gpano_overrides = false              # 是否於上傳表單送出 override_Xmp.GPano.*（P6a 實測檔內 XMP 即足夠，預設關閉）
-send_heading_override = false             # 是否於上傳表單送出 override_Exif.GPSInfo.GPSImgDirection（P6a 實測 360 必須關閉）
+send_heading_override = true              # 是否於上傳表單送出 override_Exif.GPSInfo.GPSImgDirection 分數格式（P6c 實測採用 <整數>/10 + Ref=T，預設開啟）
 is_blurred = true                         # 上傳表單 isBlurred（暫定 true）
 write_annotations = true                  # 上傳且 ready 後是否寫入辨識框 (annotations)
 max_annotations_per_picture = 100         # 單張照片最多寫入的辨識框數量上限
@@ -206,3 +206,5 @@ inter_picture_delay_sec = 0.0             # 每張上傳完成後等待秒數（
 pause_every_n = 0                         # 每完成 N 張暫停一次（0 代表關閉）
 pause_sec = 0.0                           # 定期暫停秒數
 max_consecutive_failures = 5              # 連續上傳失敗達此次數立即停止整批執行
+verify_heading_at_end = true              # 序列最後一批結束時是否只讀查詢驗證全部照片方位角（只報告不 PATCH）
+heading_tolerance_deg = 1.0               # 方位角圓周差容差（度），用於序列結束驗證與 --mode heading
