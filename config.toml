@@ -184,6 +184,7 @@ frame_rate_den = 1001                # 預期影格率分母
 expected_width = 7680                # 預期全景影像寬度（像素）
 expected_height = 3840               # 預期全景影像高度（像素）
 expected_timecode_check = true       # 抽幀前是否檢查起始 timecode
+min_move_m = 2.0                     # 跳過靜止影格最小移動距離（公尺），低於此值跳過
 
 # ============================================================
 # 360 全景上傳 (src/pano/) 設定
