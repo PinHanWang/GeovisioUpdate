@@ -34,13 +34,27 @@
   --images "F:\pano_prep\ann_test\pano_out" `
   --dry-run `
   --limit 3
+
+# 後補模式預覽（annotate / heading / visibility，絕不連線、不需 --images）
+$env:PANO_STATE_DIR = "F:\pano_prep\upload_state"
+.\.venv\Scripts\python.exe -m src.pano --mode annotate --input "F:\pano_prep\p6b\records.jsonl" --dry-run
+.\.venv\Scripts\python.exe -m src.pano --mode heading --input "F:\pano_prep\p6b\records.jsonl" --dry-run
+.\.venv\Scripts\python.exe -m src.pano --mode visibility --visible false --input "F:\pano_prep\p6b\records.jsonl" --dry-run
 ```
 
 參數說明：
+- `--mode {upload,annotate,heading,visibility}`：執行模式，預設 `upload`。
+  - `upload`：標準 360 上傳流程（必填 `--images`）。
+  - `annotate`：照片已在伺服器上，事後以冪等方式補寫辨識框（不重傳照片；遇 `ItemNotReadyError` 先以 `wait_item_ready` 輪詢）。
+  - `heading`：修復工具，讀回伺服器 `view:azimuth` 並以圓周差（預設容差 `1.0°`）比對，超差才送 `PATCH heading`（不重傳照片）。
+  - `visibility`：設定序列可見度（必填 `--visible true|false`，body 一律以字串送出並 `GET` 確認；`--visible true` 公開序列必須同時帶 `--confirm-publish`）。
 - `--input`（必填）：標準格式 `records.jsonl`（或含辨識框的 `records_annotated.jsonl`）路徑。
-- `--images`（必填）：360 全景 `.jpg` 所在資料夾。
+- `--images`（`upload` 必填、後補模式選填）：360 全景 `.jpg` 所在資料夾。
   - **註**：呼叫 `StandardSchemaAdapter().load_batches(Path)` 前，`src.pano` 會在程式執行期暫時將 `Settings.IMAGE_BASE_PATH` 設為 `--images`（執行完畢還原），不需修改 `.env`。
-- `--dry-run`：預覽目標 URL、前綴後標題、護欄狀態、前 3 張完整表單欄位、實際尺寸 2:1 檢查、上傳前中繼資料（EXIF／XMP `GPano`）檢查結果、每張照片的辨識框數量及前 2 個辨識框的完整 `shape` 與 `semantics`，不發出任何網路請求。
+- `--collection-id <UUID>`（選填）：後補模式於狀態檔找不到照片或序列時使用之備援序列 ID（仍須通過完整預期標題比對）。
+- `--visible {true,false}` 與 `--confirm-publish`：`--mode visibility` 專用；公開序列（`--visible true`）未帶 `--confirm-publish` 一律中止。
+- `--dry-run`：預覽目標 URL、前綴後完整標題、護欄狀態、前 3 張完整表單欄位、實際尺寸 2:1 檢查、上傳前中繼資料（EXIF／XMP `GPano`）檢查結果、辨識框或後補動作預覽，不建立 `ClientSession` 亦不發出任何網路請求。
+- **非 `upload` 模式序列與照片保護（fail-closed）**：寫入任何資料前，自組 `GET /api/collections/{cid}` 驗證伺服器標題必須與「完整預期標題（`--title-prefix`＋`sequence_title` 或預設 `batch.title`）」完全相等（不接受僅前綴相符），否則整批中止；寫入單張照片前亦驗證照片 `keyname` 語意與 JSONL 一致，不符即略過。
 - `--limit N`：限制本次最多處理張數（不可超過上限 20）。
 - `--confirm-target <URL>`：非 dry-run 必填，必須與 `Settings.TMS_GEOVISIO_URL`（去掉尾端 `/`）完全相符。
 - `--title-prefix <字串>`：覆蓋序列標題前綴（非 dry-run 不可為空字串）。

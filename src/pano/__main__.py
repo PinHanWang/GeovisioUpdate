@@ -27,6 +27,17 @@ import aiohttp
 from src.adapters.standard_adapter import StandardSchemaAdapter
 from src.config.settings import Settings
 from src.models.schema import SequenceBatch, StandardImageRecord
+from src.pano.backfill import (
+    BackfillAnnotateSummary,
+    BackfillHeadingSummary,
+    BackfillVisibilitySummary,
+    CollectionOperationError,
+    DEFAULT_HEADING_TOLERANCE_DEG,
+    SequenceTitleMismatchError,
+    run_backfill_annotate,
+    run_backfill_heading,
+    run_backfill_visibility,
+)
 from src.pano.guards import (
     PanoGuardError,
     validate_concurrency,
@@ -51,20 +62,42 @@ from src.pano.uploader import (
 logger = logging.getLogger(__name__)
 
 
-def _load_batches_with_images_dir(input_path: Path, images_dir: Path) -> List[SequenceBatch]:
+def _load_batches_with_images_dir(input_path: Path, images_dir: Optional[Path]) -> List[SequenceBatch]:
     """
     呼叫既有 `StandardSchemaAdapter().load_batches(Path)` 載入 JSONL。
 
-    呼叫前暫時將 `Settings.IMAGE_BASE_PATH` 設為 `--images`（此為 `src.pano` 程式內的執行期設定），
+    呼叫前暫時將 `Settings.IMAGE_BASE_PATH` 設為 `--images`（未提供時為 None），
     結束後於 finally 還原。
     """
     prev_base = Settings.IMAGE_BASE_PATH
     try:
-        Settings.IMAGE_BASE_PATH = str(images_dir)
+        Settings.IMAGE_BASE_PATH = str(images_dir) if images_dir is not None else None
         date_batches = StandardSchemaAdapter().load_batches(input_path)
     finally:
         Settings.IMAGE_BASE_PATH = prev_base
     return [batch for _, batches in date_batches for batch in batches]
+
+
+def _filter_batches(batches: Sequence[SequenceBatch], predicate) -> List[SequenceBatch]:
+    """依條件篩選各 SequenceBatch 內的記錄，保留非空序列及其既有中繼資料。"""
+    filtered: List[SequenceBatch] = []
+    for b in batches:
+        kept = [r for r in b.records if predicate(r)]
+        if not kept:
+            continue
+        filtered.append(
+            SequenceBatch(
+                sequence_id=b.sequence_id,
+                collection_date=b.collection_date,
+                title=b.title,
+                project_name=b.project_name,
+                subproject_name=b.subproject_name,
+                vehicle_type=b.vehicle_type,
+                records=kept,
+                extra_semantics=list(b.extra_semantics),
+            )
+        )
+    return filtered
 
 
 def _slice_batches(batches: Sequence[SequenceBatch], max_count: int) -> List[SequenceBatch]:
@@ -282,6 +315,173 @@ def _render_dry_run_summary(
     return "\n".join(lines)
 
 
+def _render_backfill_dry_run_summary(
+    *,
+    mode: str,
+    raw_url: str,
+    title_prefix: str,
+    concurrency: int,
+    total_input_records: int,
+    target_batches: Sequence[SequenceBatch],
+    state_store: Optional[PanoUploadStateStore],
+    guard_checks: Sequence[Tuple[str, bool, str]],
+    fallback_collection_id: Optional[str] = None,
+    visible_value: Optional[str] = None,
+    confirm_publish: bool = False,
+) -> str:
+    """產出後補模式（annotate / heading / visibility）之 dry-run 預覽（零網路請求、不建 ClientSession）。"""
+    target_display = raw_url.strip().rstrip("/") if (raw_url and raw_url.strip()) else "(未設定 TMS_GEOVISIO_URL，dry-run 占位)"
+    token_status = "已設定（已隱藏，dry-run 不使用）" if Settings.GEOVISIO_API_TOKEN else "(未設定，dry-run 不需 token)"
+    state_status = str(state_store.state_file) if state_store is not None else "(未載入 PANO_STATE_DIR)"
+
+    lines: List[str] = []
+    lines.append("=" * 80)
+    lines.append(f"360 全景後補模式 DRY-RUN 預覽 [--mode {mode}]（絕不連線、不建立 ClientSession 與 GeoVisioAPIClient）")
+    lines.append("=" * 80)
+    lines.append(f"執行模式                    : {mode}")
+    lines.append(f"目標 URL                    : {target_display}")
+    lines.append(f"API Token 狀態              : {token_status}")
+    lines.append(f"狀態檔                      : {state_status}")
+    lines.append(f"輸入 JSONL 總張數           : {total_input_records}")
+    lines.append(f"並發數                      : {concurrency}")
+    lines.append(f"標題前綴                    : {title_prefix!r}")
+    if fallback_collection_id:
+        lines.append(f"備援 --collection-id        : {fallback_collection_id}")
+    if mode == "visibility":
+        lines.append(f"目標可見度 (--visible)      : {visible_value!r}（字串）")
+        lines.append(f"--confirm-publish           : {confirm_publish}")
+
+    lines.append("-" * 80)
+    lines.append("防呆護欄狀態（若切為非 dry-run 之檢查結果）：")
+    for name, ok, detail in guard_checks:
+        tag = "[PASS]" if ok else "[BLOCK]"
+        lines.append(f"  {tag:<7} {name}: {detail}")
+
+    lines.append("-" * 80)
+    lines.append("序列清單與寫入前完整標題保護目標（非 dry-run 須與伺服器標題完全相符）：")
+    seen_seqs: set[str] = set()
+    seq_idx = 0
+    for b in target_batches:
+        if b.sequence_id in seen_seqs:
+            continue
+        seen_seqs.add(b.sequence_id)
+        seq_idx += 1
+        expected_title = f"{title_prefix}{b.title}"
+        cid = state_store.get_collection_id(b.sequence_id) if state_store is not None else None
+        cid_display = cid or (f"(狀態檔未命中，備援 {fallback_collection_id})" if fallback_collection_id else "(狀態檔找不到)")
+        lines.append(f"  {seq_idx}. sequence_id={b.sequence_id} | 預期完整標題={expected_title!r} | collection_id={cid_display}")
+
+    lines.append("-" * 80)
+    if mode == "visibility":
+        lines.append(f"預定執行動作：對上述 {seq_idx} 個序列送 PATCH /api/collections/{{cid}} body={{'visible': {visible_value!r}}} 並 GET 確認")
+    else:
+        records = [r for b in target_batches for r in b.records]
+        located_state = 0
+        unlocated = 0
+        for r in records:
+            entry = state_store.get_entry(r.keyname) if state_store is not None else None
+            if entry and entry.get("collection_id") and entry.get("picture_id"):
+                located_state += 1
+            else:
+                unlocated += 1
+        lines.append(
+            f"本次待處理照片: {len(records)} 張 | 狀態檔已定位: {located_state} 張 | "
+            f"狀態檔未命中: {unlocated} 張"
+            + (f"（非 dry-run 將以 --collection-id={fallback_collection_id} 查詢 keyname 語意對照）" if unlocated and fallback_collection_id else "")
+        )
+        for idx, r in enumerate(records[:10], start=1):
+            entry = state_store.get_entry(r.keyname) if state_store is not None else None
+            cid = str(entry.get("collection_id") or "") if entry else ""
+            pid = str(entry.get("picture_id") or "") if entry else ""
+            loc_str = f"cid={cid}, pid={pid}" if (cid and pid) else "未於狀態檔定位"
+            if mode == "annotate":
+                ann_done_flag = state_store.is_annotations_done(r.keyname) if state_store is not None else False
+                lines.append(
+                    f"  [{idx}] keyname={r.keyname} | {loc_str} | 辨識框={len(r.annotations)} 個 | "
+                    f"state.annotations_done={ann_done_flag}"
+                )
+            elif mode == "heading":
+                lines.append(
+                    f"  [{idx}] keyname={r.keyname} | {loc_str} | 目標 heading={r.normalized_heading} "
+                    f"(原始={r.heading}, 容差={DEFAULT_HEADING_TOLERANCE_DEG}°)"
+                )
+        if len(records) > 10:
+            lines.append(f"  ... 其餘 {len(records) - 10} 張略")
+
+    lines.append("=" * 80)
+    return "\n".join(lines)
+
+
+async def _run_live_backfill(
+    *,
+    mode: str,
+    verified_base_url: str,
+    verified_state_dir: Path,
+    target_batches: Sequence[SequenceBatch],
+    images_dir: Optional[Path],
+    title_prefix: str,
+    concurrency: int,
+    write_annotations: bool,
+    max_annotations_per_picture: int,
+    fallback_collection_id: Optional[str],
+    visible_value: Optional[str],
+    auth_config: Optional[Dict[str, Any]],
+) -> Any:
+    """非 dry-run 後補模式入口（使用唯一 ClientSession 與驗證過的 verified_base_url）。"""
+    connector = aiohttp.TCPConnector(limit=Settings.MAX_POOL_SIZE)
+    async with aiohttp.ClientSession(connector=connector) as session:
+        api_client = create_pano_api_client(
+            verified_base_url=verified_base_url,
+            session=session,
+            auth_config=auth_config,
+        )
+        state_store = PanoUploadStateStore(verified_state_dir)
+        if mode == "annotate":
+            uploader = PanoImageUploader(
+                api_client=api_client,
+                session=session,
+                verified_base_url=verified_base_url,
+                write_annotations=write_annotations,
+                max_annotations_per_picture=max_annotations_per_picture,
+            )
+            return await run_backfill_annotate(
+                batches=target_batches,
+                state_store=state_store,
+                uploader=uploader,
+                api_client=api_client,
+                session=session,
+                verified_base_url=verified_base_url,
+                title_prefix=title_prefix,
+                images_dir=images_dir,
+                fallback_collection_id=fallback_collection_id,
+                max_concurrent=concurrency,
+            )
+        if mode == "heading":
+            return await run_backfill_heading(
+                batches=target_batches,
+                state_store=state_store,
+                api_client=api_client,
+                session=session,
+                verified_base_url=verified_base_url,
+                title_prefix=title_prefix,
+                fallback_collection_id=fallback_collection_id,
+                tolerance_deg=DEFAULT_HEADING_TOLERANCE_DEG,
+                max_concurrent=concurrency,
+            )
+        if mode == "visibility":
+            return await run_backfill_visibility(
+                batches=target_batches,
+                state_store=state_store,
+                api_client=api_client,
+                session=session,
+                verified_base_url=verified_base_url,
+                title_prefix=title_prefix,
+                visible=(visible_value == "true"),
+                fallback_collection_id=fallback_collection_id,
+            )
+        raise ValueError(f"不支援的後補模式: {mode}")
+
+
 async def _run_live_upload(
     *,
     verified_base_url: str,
@@ -333,10 +533,32 @@ async def _run_live_upload(
 def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="python -m src.pano",
-        description="360 全景照片獨立上傳程式（P6 前僅允許 --dry-run；非 dry-run 受嚴格防呆護欄保護）",
+        description="360 全景照片獨立上傳與後補程式（非 dry-run 受嚴格防呆護欄保護）",
+    )
+    parser.add_argument(
+        "--mode",
+        choices=("upload", "annotate", "heading", "visibility"),
+        default="upload",
+        help="執行模式：upload（預設上傳）、annotate（補寫辨識框）、heading（修正方位角）、visibility（設定序列可見度）",
     )
     parser.add_argument("--input", required=True, help="標準格式 JSONL 檔案路徑（例如 F:\\pano_prep\\pano_out\\records.jsonl）")
-    parser.add_argument("--images", required=True, help="360 全景 JPG 所在資料夾路徑")
+    parser.add_argument("--images", default=None, help="360 全景 JPG 所在資料夾路徑（upload 模式必填；後補模式選填）")
+    parser.add_argument(
+        "--collection-id",
+        default=None,
+        help="選填：後補模式於狀態檔找不到照片或序列時使用之備援序列 UUID（仍須通過完整預期標題保護）",
+    )
+    parser.add_argument(
+        "--visible",
+        choices=("true", "false"),
+        default=None,
+        help="--mode visibility 必填：目標可見度字串 'true'（公開，須同時帶 --confirm-publish）或 'false'（隱藏）",
+    )
+    parser.add_argument(
+        "--confirm-publish",
+        action="store_true",
+        help="--mode visibility --visible true 必填：明確確認公開序列",
+    )
     parser.add_argument(
         "--dry-run",
         action="store_true",
@@ -370,8 +592,9 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
 def main(argv: Optional[Sequence[str]] = None) -> int:
     args = parse_args(argv)
 
+    mode = args.mode
     input_path = Path(args.input)
-    images_dir = Path(args.images)
+    images_dir = Path(args.images) if args.images else None
     title_prefix = Settings.PANO_TITLE_PREFIX if args.title_prefix is None else args.title_prefix
     concurrency_raw = Settings.PANO_MAX_CONCURRENT if args.concurrency is None else args.concurrency
     send_gpano = Settings.PANO_SEND_GPANO_OVERRIDES
@@ -381,8 +604,23 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     max_annotations_per_picture = Settings.PANO_MAX_ANNOTATIONS_PER_PICTURE
 
     # ================================================================
-    # 步驟 1：防呆護欄檢查（在讀檔與建立任何連線物件之前）
+    # 步驟 1：防呆護欄檢查（所有模式走同一組護欄，在讀檔與建立任何連線物件之前）
     # ================================================================
+    if mode == "upload" and images_dir is None:
+        print("護欄中止: --mode upload 必須指定 --images <影像資料夾>", file=sys.stderr)
+        return 2
+
+    if mode == "visibility":
+        if args.visible not in ("true", "false"):
+            print("護欄中止: --mode visibility 必須指定 --visible true 或 --visible false", file=sys.stderr)
+            return 2
+        if args.visible == "true" and not args.confirm_publish:
+            print(
+                "護欄中止: --mode visibility --visible true（公開序列）必須同時指定 --confirm-publish，已拒絕執行",
+                file=sys.stderr,
+            )
+            return 2
+
     try:
         concurrency = validate_concurrency(concurrency_raw)
         title_prefix = validate_title_prefix(title_prefix, dry_run=args.dry_run)
@@ -418,7 +656,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if not input_path.is_file():
         print(f"錯誤: 找不到輸入 JSONL 檔案: {input_path}", file=sys.stderr)
         return 1
-    if not images_dir.is_dir():
+    if images_dir is not None and not images_dir.is_dir():
         print(f"錯誤: 找不到影像資料夾: {images_dir}", file=sys.stderr)
         return 1
 
@@ -431,9 +669,134 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     total_pictures = sum(len(b.records) for b in batches)
 
     # ================================================================
-    # 步驟 3：張數上限檢查與依 --limit 截取
+    # 步驟 3：依模式計算待處理對象、張數上限檢查與 dry-run 預覽
     # ================================================================
+    if mode != "upload":
+        if mode == "annotate":
+            filtered_batches = _filter_batches(batches, lambda r: bool(r.annotations))
+            work_count = sum(len(b.records) for b in filtered_batches)
+        elif mode == "heading":
+            filtered_batches = _filter_batches(batches, lambda r: r.normalized_heading is not None)
+            work_count = sum(len(b.records) for b in filtered_batches)
+        else:  # visibility
+            filtered_batches = list(batches)
+            work_count = len({b.sequence_id for b in filtered_batches})
+
+        if args.dry_run:
+            guard_checks = _evaluate_guards_for_dry_run(
+                raw_url=Settings.TMS_GEOVISIO_URL,
+                confirm_target=args.confirm_target,
+                title_prefix=title_prefix,
+                total_pictures=max(work_count, 1) if work_count > 0 else 0,
+                limit=args.limit,
+                concurrency=concurrency,
+                state_dir=Settings.PANO_STATE_DIR,
+            )
+            dry_state_store: Optional[PanoUploadStateStore] = None
+            if Settings.PANO_STATE_DIR:
+                try:
+                    sd = validate_state_dir(Settings.PANO_STATE_DIR)
+                    dry_state_store = PanoUploadStateStore(sd)
+                except Exception:
+                    dry_state_store = None
+
+            if mode in ("annotate", "heading"):
+                eff_count = (
+                    min(work_count, args.limit)
+                    if args.limit is not None
+                    else min(work_count, Settings.PANO_MAX_PICTURES_PER_RUN)
+                )
+                target_batches = _slice_batches(filtered_batches, eff_count) if eff_count > 0 else []
+            else:
+                target_batches = filtered_batches
+
+            print(
+                _render_backfill_dry_run_summary(
+                    mode=mode,
+                    raw_url=Settings.TMS_GEOVISIO_URL,
+                    title_prefix=title_prefix,
+                    concurrency=concurrency,
+                    total_input_records=total_pictures,
+                    target_batches=target_batches,
+                    state_store=dry_state_store,
+                    guard_checks=guard_checks,
+                    fallback_collection_id=args.collection_id,
+                    visible_value=args.visible,
+                    confirm_publish=bool(args.confirm_publish),
+                )
+            )
+            return 0
+
+        if work_count == 0:
+            print(f"模式 {mode}: 輸入 JSONL 無符合條件之待處理項目，結束。")
+            return 0
+
+        try:
+            eff_count = validate_picture_count(work_count, limit=args.limit)
+        except PanoGuardError as exc:
+            print(f"護欄中止: {exc}", file=sys.stderr)
+            return 2
+
+        target_batches = _slice_batches(filtered_batches, eff_count) if mode in ("annotate", "heading") else filtered_batches
+        assert verified_base_url is not None and verified_state_dir is not None
+        try:
+            res_summary = asyncio.run(
+                _run_live_backfill(
+                    mode=mode,
+                    verified_base_url=verified_base_url,
+                    verified_state_dir=verified_state_dir,
+                    target_batches=target_batches,
+                    images_dir=images_dir,
+                    title_prefix=title_prefix,
+                    concurrency=concurrency,
+                    write_annotations=write_annotations,
+                    max_annotations_per_picture=max_annotations_per_picture,
+                    fallback_collection_id=args.collection_id,
+                    visible_value=args.visible,
+                    auth_config=auth_config,
+                )
+            )
+        except (SequenceTitleMismatchError, CollectionOperationError) as exc:
+            print(f"護欄中止: {exc}", file=sys.stderr)
+            return 2
+
+        if isinstance(res_summary, BackfillAnnotateSummary):
+            print(
+                f"補寫辨識框完成: 待處理={res_summary.total_targets}, 新寫入={res_summary.annotations_written}, "
+                f"已存在略過={res_summary.annotations_skipped_existing}, 失敗={res_summary.failed_pictures}, "
+                f"找不到={res_summary.not_found}, keyname不符略過={res_summary.keyname_mismatch}"
+            )
+            if res_summary.annotations_unwritten:
+                items_str = ", ".join(
+                    f"{kn}#{','.join(str(i) for i in idxs)}" for kn, idxs in res_summary.annotations_unwritten
+                )
+                print(f"辨識框未寫入 ({len(res_summary.annotations_unwritten)} 張): [{items_str}]")
+            return 0 if res_summary.failed_pictures == 0 else 1
+
+        if isinstance(res_summary, BackfillHeadingSummary):
+            print(
+                f"後補方位角完成: 待處理={res_summary.total_targets}, 已修正={res_summary.patched}, "
+                f"本來就相同={res_summary.unchanged}, 失敗={res_summary.failed}, "
+                f"無heading={res_summary.no_heading}, 找不到={res_summary.not_found}, "
+                f"keyname不符略過={res_summary.keyname_mismatch}"
+            )
+            return 0 if res_summary.failed == 0 else 1
+
+        if isinstance(res_summary, BackfillVisibilitySummary):
+            vis_str = "true" if res_summary.target_visible else "false"
+            print(
+                f"序列可見度設定完成 (visible={vis_str}): 成功={res_summary.succeeded}, "
+                f"失敗={res_summary.failed}, 找不到={res_summary.not_found}"
+            )
+            for item in res_summary.items:
+                tag = "[OK]" if item.ok else "[FAIL]"
+                print(f"  {tag} seq={item.sequence_id} cid={item.collection_id} title={item.expected_title!r}: {item.detail}")
+            return 0 if (res_summary.failed == 0 and res_summary.not_found == 0) else 1
+
+        return 0
+
     if args.dry_run:
+        assert images_dir is not None
         guard_checks = _evaluate_guards_for_dry_run(
             raw_url=Settings.TMS_GEOVISIO_URL,
             confirm_target=args.confirm_target,
@@ -477,7 +840,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     # ================================================================
     # 步驟 4：非 dry-run 上傳（建立 ClientSession 並注入）
     # ================================================================
-    assert verified_base_url is not None and verified_state_dir is not None
+    assert verified_base_url is not None and verified_state_dir is not None and images_dir is not None
     summary = asyncio.run(
         _run_live_upload(
             verified_base_url=verified_base_url,
