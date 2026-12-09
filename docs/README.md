@@ -55,6 +55,7 @@
 | [上傳管線升級計畫.md](plans/上傳管線升級計畫.md) | 標準化資料契約與可插拔轉接器的原始設計（v2） | 已實作（Adapter 已完成） |
 | [交工邏輯耦合稽核報告.md](plans/交工邏輯耦合稽核報告.md) | 軌 B2 Task 1：統一上傳與交工邏輯耦合稽核（2026-10-22） | 已完成 |
 | [GeoVisio升級計畫.md](plans/GeoVisio升級計畫.md) | 2.9.0 升級計畫，Part B 為上傳引擎規劃 | 目標版本原寫 2.15.1，已改為 2.16.0；UploadSet 部分被 [gemini-handoff 限縮版](gemini-handoff/2026-10-30-geovisio-p3-uploadset-implementation.md) 取代 |
+| [360影像上傳與影片前處理規劃.md](plans/360影像上傳與影片前處理規劃.md) | Insta360 全景影片前處理與 360 照片上傳的規劃 v2（2026-12-09），平面、前處理、360 上傳三段拆分 | 進行中（規劃已確認，尚未實作） |
 
 ---
 
