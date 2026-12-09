@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import logging
 from pathlib import Path
 import sys
@@ -153,6 +154,8 @@ def _render_dry_run_summary(
     concurrency: int,
     send_gpano_overrides: bool,
     is_blurred: bool,
+    write_annotations: bool = True,
+    max_annotations_per_picture: int = 100,
     total_pictures: int,
     sliced_batches: Sequence[SequenceBatch],
     images_dir: Path,
@@ -162,22 +165,28 @@ def _render_dry_run_summary(
     target_display = raw_url.strip().rstrip("/") if (raw_url and raw_url.strip()) else "(未設定 TMS_GEOVISIO_URL，dry-run 占位)"
     token_status = "已設定（已隱藏，dry-run 不使用）" if Settings.GEOVISIO_API_TOKEN else "(未設定，dry-run 不需 token)"
     selected_count = sum(len(b.records) for b in sliced_batches)
+    selected_records: List[StandardImageRecord] = [rec for b in sliced_batches for rec in b.records]
+    total_selected_anns = sum(len(rec.annotations) for rec in selected_records)
 
     lines: List[str] = []
     lines.append("=" * 80)
     lines.append("360 全景上傳 DRY-RUN 預覽（絕不連線、不建立 ClientSession 與 GeoVisioAPIClient）")
     lines.append("=" * 80)
-    lines.append(f"目標 URL             : {target_display}")
-    lines.append(f"API Token 狀態       : {token_status}")
-    lines.append(f"輸入總張數 / 本次張數 : {total_pictures} / {selected_count}")
-    lines.append(f"並發數               : {concurrency}")
-    lines.append(f"send_gpano_overrides : {send_gpano_overrides}")
-    lines.append(f"is_blurred           : {is_blurred}")
-    lines.append(f"標題前綴             : {title_prefix!r}")
+    lines.append(f"目標 URL                    : {target_display}")
+    lines.append(f"API Token 狀態              : {token_status}")
+    lines.append(f"輸入總張數 / 本次張數        : {total_pictures} / {selected_count}")
+    lines.append(f"本次辨識框總數              : {total_selected_anns}")
+    lines.append(f"並發數                      : {concurrency}")
+    lines.append(f"send_gpano_overrides        : {send_gpano_overrides}")
+    lines.append(f"is_blurred                  : {is_blurred}")
+    lines.append(f"write_annotations           : {write_annotations}")
+    lines.append(f"max_annotations_per_picture : {max_annotations_per_picture}")
+    lines.append(f"標題前綴                    : {title_prefix!r}")
     lines.append("-" * 80)
     lines.append("序列清單（前綴後標題）：")
     for idx, b in enumerate(sliced_batches, start=1):
-        lines.append(f"  {idx}. [{b.sequence_id}] {title_prefix}{b.title} ({len(b.records)} 張)")
+        seq_anns = sum(len(r.annotations) for r in b.records)
+        lines.append(f"  {idx}. [{b.sequence_id}] {title_prefix}{b.title} ({len(b.records)} 張, 辨識框 {seq_anns} 個)")
 
     lines.append("-" * 80)
     lines.append("防呆護欄狀態（若切為非 dry-run 之檢查結果）：")
@@ -186,14 +195,15 @@ def _render_dry_run_summary(
         lines.append(f"  {tag:<7} {name}: {detail}")
 
     lines.append("-" * 80)
-    lines.append("前 3 張預定上傳表單欄位與圖檔 2:1 尺寸檢查（不含檔案內容與 token）：")
-    preview_records: List[StandardImageRecord] = [
-        rec for b in sliced_batches for rec in b.records
-    ][:3]
+    lines.append("前 3 張預定上傳表單欄位、圖檔 2:1 尺寸檢查與辨識框預覽（不含檔案內容與 token）：")
+    preview_records: List[StandardImageRecord] = selected_records[:3]
 
     for idx, rec in enumerate(preview_records, start=1):
         img_path = images_dir / f"{rec.keyname}.jpg"
+        ann_total = len(rec.annotations)
         lines.append(f"  [{idx}] keyname={rec.keyname} ({img_path.name})")
+        width: Optional[int] = None
+        height: Optional[int] = None
         try:
             width, height = read_jpeg_dimensions(img_path)
             is_2to1 = is_equirectangular_2_to_1(width, height)
@@ -211,6 +221,33 @@ def _render_dry_run_summary(
         except (FileNotFoundError, InvalidJpegError, OSError) as exc:
             lines.append(f"      圖檔尺寸讀取失敗: {exc}")
 
+        if not write_annotations:
+            ann_note = "（write_annotations=False，非 dry-run 不寫入）"
+        elif ann_total > max_annotations_per_picture:
+            ann_note = f"（超過上限 {max_annotations_per_picture}，僅寫前 {max_annotations_per_picture} 個）"
+        else:
+            ann_note = ""
+        lines.append(f"      辨識框數量: {ann_total} 個{ann_note}")
+
+        if ann_total > 0:
+            if width is None or height is None:
+                lines.append("      前 2 個辨識框預覽: 無法讀取圖檔實際尺寸，略過 payload 展開")
+            else:
+                for a_idx, ann in enumerate(rec.annotations[:2], start=1):
+                    payload = ann.to_api_payload(img_width=width, img_height=height)
+                    if payload is None:
+                        lines.append(f"      * 辨識框 #{a_idx}: (payload 為 None，非 dry-run 將記為失敗)")
+                    else:
+                        shape_json = json.dumps(payload["shape"], ensure_ascii=False)
+                        sem_json = json.dumps(payload["semantics"], ensure_ascii=False)
+                        lines.append(f"      * 辨識框 #{a_idx} shape    : {shape_json}")
+                        lines.append(f"        辨識框 #{a_idx} semantics: {sem_json}")
+
+    if len(selected_records) > 3:
+        lines.append("  其餘預定處理照片的辨識框數量：")
+        for idx, rec in enumerate(selected_records[3:], start=4):
+            lines.append(f"  [{idx}] keyname={rec.keyname} | 辨識框數量: {len(rec.annotations)} 個")
+
     lines.append("=" * 80)
     return "\n".join(lines)
 
@@ -225,6 +262,8 @@ async def _run_live_upload(
     concurrency: int,
     send_gpano_overrides: bool,
     is_blurred: bool,
+    write_annotations: bool,
+    max_annotations_per_picture: int,
     auth_config: Optional[Dict[str, Any]],
 ) -> PanoUploadSummary:
     """
@@ -245,6 +284,8 @@ async def _run_live_upload(
             verified_base_url=verified_base_url,
             send_gpano_overrides=send_gpano_overrides,
             is_blurred=is_blurred,
+            write_annotations=write_annotations,
+            max_annotations_per_picture=max_annotations_per_picture,
         )
         state_store = PanoUploadStateStore(verified_state_dir)
         runner = PanoUploadRunner(
@@ -303,6 +344,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     concurrency_raw = Settings.PANO_MAX_CONCURRENT if args.concurrency is None else args.concurrency
     send_gpano = Settings.PANO_SEND_GPANO_OVERRIDES
     is_blurred = Settings.PANO_IS_BLURRED
+    write_annotations = Settings.PANO_WRITE_ANNOTATIONS
+    max_annotations_per_picture = Settings.PANO_MAX_ANNOTATIONS_PER_PICTURE
 
     # ================================================================
     # 步驟 1：防呆護欄檢查（在讀檔與建立任何連線物件之前）
@@ -376,6 +419,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 concurrency=concurrency,
                 send_gpano_overrides=send_gpano,
                 is_blurred=is_blurred,
+                write_annotations=write_annotations,
+                max_annotations_per_picture=max_annotations_per_picture,
                 total_pictures=total_pictures,
                 sliced_batches=sliced_batches,
                 images_dir=images_dir,
@@ -406,15 +451,23 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             concurrency=concurrency,
             send_gpano_overrides=send_gpano,
             is_blurred=is_blurred,
+            write_annotations=write_annotations,
+            max_annotations_per_picture=max_annotations_per_picture,
             auth_config=auth_config,
         )
     )
     print(
         f"上傳完成: 成功={summary.uploaded}, 狀態檔跳過={summary.skipped_state}, "
-        f"HTTP 409 跳過={summary.skipped_409}, 失敗={summary.failed}"
+        f"HTTP 409 跳過={summary.skipped_409}, 失敗={summary.failed}, "
+        f"辨識框已寫入={summary.annotations_written}"
     )
     if summary.attributes_unwritten_keynames:
         print(f"屬性未寫入 ({len(summary.attributes_unwritten_keynames)} 張): {summary.attributes_unwritten_keynames}")
+    if summary.annotations_unwritten:
+        items_str = ", ".join(
+            f"{kn}#{','.join(str(i) for i in idxs)}" for kn, idxs in summary.annotations_unwritten
+        )
+        print(f"辨識框未寫入 ({len(summary.annotations_unwritten)} 張): [{items_str}]")
     if summary.failed_sequences:
         print(f"失敗序列: {summary.failed_sequences}", file=sys.stderr)
     return 0 if (summary.failed == 0 and not summary.failed_sequences) else 1

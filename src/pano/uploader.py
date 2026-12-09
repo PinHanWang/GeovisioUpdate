@@ -46,6 +46,9 @@ class UploadResult:
     collection_id: Optional[str] = None
     picture_id: Optional[str] = None
     attributes_written: bool = True
+    annotations_done: bool = True
+    annotations_written: int = 0
+    annotations_failed_indices: Tuple[int, ...] = ()
     error: Optional[str] = None
 
 
@@ -57,7 +60,9 @@ class PanoUploadSummary:
     skipped_state: int = 0
     skipped_409: int = 0
     failed: int = 0
+    annotations_written: int = 0
     attributes_unwritten_keynames: List[str] = field(default_factory=list)
+    annotations_unwritten: List[Tuple[str, Tuple[int, ...]]] = field(default_factory=list)
     failed_sequences: List[str] = field(default_factory=list)
     results: List[UploadResult] = field(default_factory=list)
 
@@ -124,15 +129,16 @@ def build_pano_picture_semantics(
     record: StandardImageRecord,
     *,
     include_keyname: Optional[bool] = None,
+    warn_annotations: bool = True,
 ) -> List[Dict[str, str]]:
     """
     組裝 360 照片上傳後要寫入的 semantics（比照平面格式，不呼叫 ImageUploader）。
 
     - 只寫 `record.semantics` 中的項目（例如 `speed`）
     - 若 `Settings.ENABLE_KEYNAME_SEMANTIC`（或顯式參數）為真，加上 `keyname` 標籤
-    - 不處理 `annotations`（若存在則記一則警告並忽略）
+    - 不在此處處理 `annotations`；當 `warn_annotations=True`（例如停用辨識框寫入或單獨呼叫）時記一則警告
     """
-    if record.annotations:
+    if warn_annotations and record.annotations:
         logger.warning(
             "360 上傳 - 暫不處理辨識框 (annotations)，已忽略: keyname=%s (%d 筆)",
             record.keyname,
@@ -168,6 +174,7 @@ class PanoUploadStateStore:
         self.state_file: Path = self.state_dir / STATE_FILENAME
         self.uploaded_keynames: set[str] = set()
         self.sequence_collections: Dict[str, str] = {}
+        self.entries_by_keyname: Dict[str, Dict[str, Any]] = {}
         self._load()
 
     def _load(self) -> None:
@@ -187,14 +194,24 @@ class PanoUploadStateStore:
                 sid = str(data.get("sequence_id") or "").strip()
                 if kn:
                     self.uploaded_keynames.add(kn)
+                    self.entries_by_keyname[kn] = data
                 if sid and cid and sid not in self.sequence_collections:
                     self.sequence_collections[sid] = cid
 
     def get_collection_id(self, sequence_id: str) -> Optional[str]:
         return self.sequence_collections.get(sequence_id)
 
+    def get_entry(self, keyname: str) -> Optional[Dict[str, Any]]:
+        return self.entries_by_keyname.get(keyname)
+
     def has_uploaded(self, keyname: str) -> bool:
         return keyname in self.uploaded_keynames
+
+    def is_annotations_done(self, keyname: str) -> bool:
+        entry = self.entries_by_keyname.get(keyname)
+        if not entry:
+            return False
+        return bool(entry.get("annotations_done", False))
 
     def record_uploaded(
         self,
@@ -203,6 +220,7 @@ class PanoUploadStateStore:
         collection_id: str,
         picture_id: str,
         sequence_id: Optional[str] = None,
+        annotations_done: bool = True,
     ) -> None:
         self.state_dir.mkdir(parents=True, exist_ok=True)
         now_iso = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
@@ -211,6 +229,7 @@ class PanoUploadStateStore:
             "collection_id": collection_id,
             "picture_id": picture_id,
             "uploaded_at": now_iso,
+            "annotations_done": bool(annotations_done),
         }
         if sequence_id:
             entry["sequence_id"] = sequence_id
@@ -218,6 +237,7 @@ class PanoUploadStateStore:
             f.write(json.dumps(entry, ensure_ascii=False) + "\n")
             f.flush()
         self.uploaded_keynames.add(keyname)
+        self.entries_by_keyname[keyname] = entry
         if sequence_id and collection_id:
             self.sequence_collections[sequence_id] = collection_id
 
@@ -233,6 +253,8 @@ class PanoImageUploader:
         verified_base_url: str,
         send_gpano_overrides: Optional[bool] = None,
         is_blurred: Optional[bool] = None,
+        write_annotations: Optional[bool] = None,
+        max_annotations_per_picture: Optional[int] = None,
     ):
         if not isinstance(verified_base_url, str) or not verified_base_url.strip():
             raise ValueError("verified_base_url 為必填參數且不可為空（須由 guards.validate_target_url 回傳）")
@@ -243,6 +265,14 @@ class PanoImageUploader:
             Settings.PANO_SEND_GPANO_OVERRIDES if send_gpano_overrides is None else send_gpano_overrides
         )
         self.is_blurred: bool = Settings.PANO_IS_BLURRED if is_blurred is None else is_blurred
+        self.write_annotations: bool = (
+            Settings.PANO_WRITE_ANNOTATIONS if write_annotations is None else write_annotations
+        )
+        self.max_annotations_per_picture: int = (
+            Settings.PANO_MAX_ANNOTATIONS_PER_PICTURE
+            if max_annotations_per_picture is None
+            else int(max_annotations_per_picture)
+        )
         self.upload_timeout: int = Settings.UPLOAD_TIMEOUT
         self.retry_attempts: int = Settings.RETRY_ATTEMPTS
         self.retry_min_wait: int = Settings.RETRY_MIN_WAIT
@@ -330,13 +360,94 @@ class PanoImageUploader:
             )
             raise RetryableUploadError(f"{type(exc).__name__}: {exc}") from exc
 
+    async def write_annotations_for_picture(
+        self,
+        collection_id: str,
+        picture_id: str,
+        record: StandardImageRecord,
+        img_width: int,
+        img_height: int,
+    ) -> Tuple[bool, int, Tuple[int, ...]]:
+        """
+        在照片 ready 後，將 `record.annotations` 逐一寫入 GeoVisio。
+
+        規則：
+        - `shape` 與 `semantics` 直接取自 `StandardAnnotation.to_api_payload(img_width, img_height)`，
+          使用實際圖檔尺寸（非 1920×1080 預設值）。
+        - 超過 `max_annotations_per_picture` 時只寫前 N 個並記錄警告。
+        - 回傳 `None` 或 API 寫入失敗／例外之單一框記為失敗並繼續，絕不中止整張或整批。
+
+        Returns:
+            `(annotations_done, written_count, failed_1based_indices)`
+        """
+        total = len(record.annotations)
+        if total == 0:
+            return True, 0, ()
+
+        cap = max(0, self.max_annotations_per_picture)
+        if total > cap:
+            logger.warning(
+                "360 上傳 - 辨識框數量超過上限 (%d > %d)，僅寫入前 %d 個: keyname=%s",
+                total,
+                cap,
+                cap,
+                record.keyname,
+            )
+            target_anns = record.annotations[:cap]
+        else:
+            target_anns = record.annotations
+
+        written_count = 0
+        failed_indices: List[int] = []
+        for idx, ann in enumerate(target_anns, start=1):
+            payload = ann.to_api_payload(img_width=img_width, img_height=img_height)
+            if payload is None:
+                logger.warning(
+                    "360 上傳 - 辨識框 payload 無效 (to_api_payload 回傳 None)，記為失敗並繼續: keyname=%s, 框序號=%d",
+                    record.keyname,
+                    idx,
+                )
+                failed_indices.append(idx)
+                continue
+
+            try:
+                created = await self.api_client.create_item_annotation(
+                    collection_id=collection_id,
+                    item_id=picture_id,
+                    shape=payload["shape"],
+                    semantics=payload["semantics"],
+                )
+            except Exception as exc:
+                logger.warning(
+                    "360 上傳 - 辨識框寫入發生例外，記為失敗並繼續: keyname=%s, pic_id=%s, 框序號=%d, 錯誤=%s",
+                    record.keyname,
+                    picture_id,
+                    idx,
+                    type(exc).__name__,
+                )
+                failed_indices.append(idx)
+                continue
+
+            if created is None:
+                logger.warning(
+                    "360 上傳 - 辨識框寫入失敗 (API 回傳 None)，記為失敗並繼續: keyname=%s, pic_id=%s, 框序號=%d",
+                    record.keyname,
+                    picture_id,
+                    idx,
+                )
+                failed_indices.append(idx)
+            else:
+                written_count += 1
+
+        return (len(failed_indices) == 0), written_count, tuple(failed_indices)
+
     async def upload_one(
         self,
         collection_id: str,
         record: StandardImageRecord,
         image_path: Path,
     ) -> UploadResult:
-        """讀取實際圖檔尺寸、驗證 2:1、重試上傳並寫入照片層級語意。"""
+        """讀取實際圖檔尺寸、驗證 2:1、重試上傳並寫入照片層級語意與辨識框。"""
         keyname = record.keyname
         try:
             width, height = read_jpeg_dimensions(image_path)
@@ -383,13 +494,27 @@ class PanoImageUploader:
         if outcome != "ok":
             return UploadResult(keyname=keyname, status="failed", collection_id=collection_id, error=err_msg)
 
-        # 上傳成功後寫入照片語意（若等不到 ready 則記錄屬性未寫入但不中止整批）
-        semantics = build_pano_picture_semantics(record)
+        # 上傳成功後寫入照片語意與辨識框（沒有 annotations 時行為與第三批完全相同）
+        has_annotations = bool(record.annotations)
+        need_annotations = bool(self.write_annotations and has_annotations)
+        semantics = build_pano_picture_semantics(record, warn_annotations=not self.write_annotations)
+        need_semantics = bool(semantics)
+
         attributes_written = True
-        if semantics:
+        # 無辨識框時 annotations_done=True；有辨識框但停用寫入時 annotations_done=False（日後開啟可補寫）
+        annotations_done = not has_annotations
+        annotations_written = 0
+        annotations_failed_indices: Tuple[int, ...] = ()
+
+        if need_semantics or need_annotations:
+            planned_ann_count = min(len(record.annotations), max(0, self.max_annotations_per_picture)) if need_annotations else 0
             if not picture_id:
-                logger.warning("360 上傳 - 回應缺少 picture id，無法寫入語意: keyname=%s", keyname)
-                attributes_written = False
+                logger.warning("360 上傳 - 回應缺少 picture id，無法寫入語意或辨識框: keyname=%s", keyname)
+                if need_semantics:
+                    attributes_written = False
+                if need_annotations:
+                    annotations_done = False
+                    annotations_failed_indices = tuple(range(1, planned_ann_count + 1))
             else:
                 ready = await self.api_client.wait_item_ready(
                     collection_id,
@@ -398,25 +523,43 @@ class PanoImageUploader:
                 )
                 if not ready:
                     logger.warning(
-                        "360 上傳 - 照片未在 %d 秒內 ready，標記為屬性未寫入並繼續: keyname=%s, pic_id=%s",
+                        "360 上傳 - 照片未在 %d 秒內 ready，略過語意與辨識框寫入並繼續: keyname=%s, pic_id=%s",
                         self.item_ready_timeout,
                         keyname,
                         picture_id,
                     )
-                    attributes_written = False
-                else:
-                    ok = await self.api_client.update_item_metadata(
-                        collection_id,
-                        picture_id,
-                        semantics=semantics,
-                    )
-                    if not ok:
-                        logger.warning(
-                            "360 上傳 - 語意 PATCH 失敗，標記為屬性未寫入並繼續: keyname=%s, pic_id=%s",
-                            keyname,
-                            picture_id,
-                        )
+                    if need_semantics:
                         attributes_written = False
+                    if need_annotations:
+                        annotations_done = False
+                        annotations_failed_indices = tuple(range(1, planned_ann_count + 1))
+                else:
+                    if need_semantics:
+                        ok = await self.api_client.update_item_metadata(
+                            collection_id,
+                            picture_id,
+                            semantics=semantics,
+                        )
+                        if not ok:
+                            logger.warning(
+                                "360 上傳 - 語意 PATCH 失敗，標記為屬性未寫入並繼續: keyname=%s, pic_id=%s",
+                                keyname,
+                                picture_id,
+                            )
+                            attributes_written = False
+
+                    if need_annotations:
+                        (
+                            annotations_done,
+                            annotations_written,
+                            annotations_failed_indices,
+                        ) = await self.write_annotations_for_picture(
+                            collection_id=collection_id,
+                            picture_id=picture_id,
+                            record=record,
+                            img_width=width,
+                            img_height=height,
+                        )
 
         return UploadResult(
             keyname=keyname,
@@ -424,6 +567,9 @@ class PanoImageUploader:
             collection_id=collection_id,
             picture_id=picture_id,
             attributes_written=attributes_written,
+            annotations_done=annotations_done,
+            annotations_written=annotations_written,
+            annotations_failed_indices=annotations_failed_indices,
         )
 
 
@@ -460,13 +606,92 @@ class PanoUploadRunner:
 
             for rec in batch.records:
                 if self.state_store.has_uploaded(rec.keyname):
-                    res = UploadResult(
-                        keyname=rec.keyname,
-                        status="skipped_state",
-                        collection_id=self.state_store.get_collection_id(seq_key),
+                    # 狀態檔已上傳：若無需寫辨識框或已標記 annotations_done=True，直接跳過（不重傳亦不重寫辨識框）
+                    need_backfill_anns = bool(
+                        self.uploader.write_annotations
+                        and rec.annotations
+                        and not self.state_store.is_annotations_done(rec.keyname)
                     )
-                    summary.skipped_state += 1
-                    summary.results.append(res)
+                    entry = self.state_store.get_entry(rec.keyname) or {}
+                    prev_cid = str(entry.get("collection_id") or self.state_store.get_collection_id(seq_key) or "").strip()
+                    prev_pid = str(entry.get("picture_id") or "").strip()
+
+                    if need_backfill_anns and prev_cid and prev_pid:
+                        img_path = images_dir / f"{rec.keyname}.jpg"
+                        try:
+                            w, h = read_jpeg_dimensions(img_path)
+                        except (FileNotFoundError, InvalidJpegError, OSError) as exc:
+                            logger.warning(
+                                "360 上傳 - 續傳補寫辨識框無法讀取圖檔尺寸，略過: keyname=%s, 錯誤=%s",
+                                rec.keyname,
+                                exc,
+                            )
+                            planned = min(len(rec.annotations), max(0, self.uploader.max_annotations_per_picture))
+                            failed_idxs = tuple(range(1, planned + 1))
+                            res = UploadResult(
+                                keyname=rec.keyname,
+                                status="skipped_state",
+                                collection_id=prev_cid,
+                                picture_id=prev_pid,
+                                annotations_done=False,
+                                annotations_written=0,
+                                annotations_failed_indices=failed_idxs,
+                            )
+                            summary.skipped_state += 1
+                            if failed_idxs:
+                                summary.annotations_unwritten.append((rec.keyname, failed_idxs))
+                            summary.results.append(res)
+                            continue
+
+                        ready = await self.api_client.wait_item_ready(
+                            prev_cid,
+                            prev_pid,
+                            timeout=self.uploader.item_ready_timeout,
+                        )
+                        if not ready:
+                            planned = min(len(rec.annotations), max(0, self.uploader.max_annotations_per_picture))
+                            failed_idxs = tuple(range(1, planned + 1))
+                            ann_done, ann_written = False, 0
+                        else:
+                            ann_done, ann_written, failed_idxs = await self.uploader.write_annotations_for_picture(
+                                collection_id=prev_cid,
+                                picture_id=prev_pid,
+                                record=rec,
+                                img_width=w,
+                                img_height=h,
+                            )
+                        if ann_done:
+                            self.state_store.record_uploaded(
+                                keyname=rec.keyname,
+                                collection_id=prev_cid,
+                                picture_id=prev_pid,
+                                sequence_id=seq_key,
+                                annotations_done=True,
+                            )
+                        res = UploadResult(
+                            keyname=rec.keyname,
+                            status="skipped_state",
+                            collection_id=prev_cid,
+                            picture_id=prev_pid,
+                            annotations_done=ann_done,
+                            annotations_written=ann_written,
+                            annotations_failed_indices=failed_idxs,
+                        )
+                        summary.skipped_state += 1
+                        summary.annotations_written += ann_written
+                        if failed_idxs:
+                            summary.annotations_unwritten.append((rec.keyname, failed_idxs))
+                        summary.results.append(res)
+                    else:
+                        res = UploadResult(
+                            keyname=rec.keyname,
+                            status="skipped_state",
+                            collection_id=self.state_store.get_collection_id(seq_key),
+                            picture_id=prev_pid or None,
+                            annotations_done=self.state_store.is_annotations_done(rec.keyname) or (not rec.annotations),
+                        )
+                        summary.skipped_state += 1
+                        summary.results.append(res)
                 else:
                     pending_records.append(rec)
 
@@ -506,6 +731,7 @@ class PanoUploadRunner:
                             collection_id=collection_id,
                             picture_id=res.picture_id or "",
                             sequence_id=seq_key,
+                            annotations_done=res.annotations_done,
                         )
                     return res
 
@@ -514,8 +740,11 @@ class PanoUploadRunner:
                 summary.results.append(res)
                 if res.status == "uploaded":
                     summary.uploaded += 1
+                    summary.annotations_written += res.annotations_written
                     if not res.attributes_written:
                         summary.attributes_unwritten_keynames.append(res.keyname)
+                    if res.annotations_failed_indices:
+                        summary.annotations_unwritten.append((res.keyname, res.annotations_failed_indices))
                 elif res.status == "skipped_409":
                     summary.skipped_409 += 1
                 else:

@@ -59,7 +59,8 @@ $env:VIDEO_PREP_OUTPUT_DIR = "F:\pano_prep"
 - `--mp4`：Studio 匯出的全景 `.mp4` 檔案路徑。
 - `--start-json`：Task 2 產出的 `start_time.json`（使用其 `creation_time`，不做起點校正）。
 - `--out`：輸出資料夾（省略時預設 `Settings.VIDEO_PREP_OUTPUT_DIR/frames`，不得位於 repo 內或 D 槽）。
-- `--count`：抽取張數（預設 `60`）。
+- `--count`：抽取張數（預設 `60`，與 `--frame-numbers-file` 互斥）。
+- `--frame-numbers-file`：指定新 `.mp4` 影格編號檔（每行一個整數，忽略空行與 `#` 註解；與 `--count` 互斥，超出總影格數中止報錯）。
 - `--interval`：抽幀間隔秒數（預設採用 `Settings.VIDEO_PREP_EXTRACT_INTERVAL_SEC`）。
 - `--expected-duration` / `--expected-timecode` / `--no-timecode-check`：選用覆蓋前置檢查條件，覆蓋紀錄會寫入 `manifest.csv`。
 - `--per-frame-timeout`：單張 `ffmpeg` 抽取逾時上限（預設 `60` 秒）。
@@ -97,3 +98,30 @@ $env:VIDEO_PREP_OUTPUT_DIR = "F:\pano_prep"
 - `--out`：輸出資料夾（重跑時清除舊輸出不累積，不得位於 repo 內或 D 槽）。
 - `--sequence-id`：選用覆蓋預設 `sequence_id`（預設 `pano_{起始日期}_{insv 檔名時間}`）。
 - 輸出檔：`{keyname}.jpg` 與 `records.jsonl`（欄位嚴格為 `keyname, capture_time, lon, lat, [heading], sequence_id, semantics`）。
+
+### 靜止影格過濾（`select_frames.py`）
+
+用途：依 `track.csv` 與 `start_time.json` 計算候選影格位置（引用 `geo_align.py` 公開內插函式，嚴禁外插），以大圓距離跳過距離上一張保留影格不足 `Settings.VIDEO_PREP_MIN_MOVE_M`（預設 `2.0` 公尺）的靜止影格，輸出可直接餵給 `extract.py --frame-numbers-file` 的影格編號檔與 `select_report.md`。
+
+```powershell
+.\.venv\Scripts\python.exe -m src.video.select_frames `
+  --track "F:\pano_prep\track.csv" `
+  --start-json "F:\pano_prep\start_time.json" `
+  --interval-sec 1.0 `
+  --out "F:\pano_prep\ann_test\frame_numbers_moving.txt"
+```
+
+### 辨識結果轉換（`convert_detections.py`）
+
+用途：將外部 360 偵測結果 `detections.jsonl` 經由 `traffic_sign_map.csv`（`utf-8-sig`）與 `manifest.csv`（以 `embed_metadata.build_keyname` 對應 `keyname`）轉換為閉合整數 GeoJSON Polygon `annotations`，寫入複製後的 `records_annotated.jsonl`（既有欄位與順序不變，無偵測影格省略 `annotations`），並產出 `convert_report.md`（跨邊緣寬度過半框不寫入僅回報、`class_id` 查不到或 `corners_px` 缺失中止）。
+
+```powershell
+.\.venv\Scripts\python.exe -m src.video.convert_detections `
+  --detections "H:\DCIM\Camera01\output\detections.jsonl" `
+  --class-map "D:\MyProject\TwoStageTrafficSignDetection\configs\traffic_sign_map.csv" `
+  --manifest "F:\pano_prep\ann_test\frames\manifest.csv" `
+  --frame-offset 18934 `
+  --records "F:\pano_prep\ann_test\pano_out\records.jsonl" `
+  --model-name "YoloTraffic-test" `
+  --out "F:\pano_prep\ann_test\pano_out\records_annotated.jsonl"
+```

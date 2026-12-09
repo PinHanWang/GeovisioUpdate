@@ -197,3 +197,5 @@ allowed_ports = [13000]                   # 允許上傳的目標埠白名單（
 blocked_ports = [3000, 5000, 5001, 5446]  # 禁止上傳的目標埠黑名單（第二層防護，無覆蓋旗標）
 send_gpano_overrides = true               # 是否於上傳表單送出 override_Xmp.GPano.*
 is_blurred = true                         # 上傳表單 isBlurred（暫定 true）
+write_annotations = true                  # 上傳且 ready 後是否寫入辨識框 (annotations)
+max_annotations_per_picture = 100         # 單張照片最多寫入的辨識框數量上限

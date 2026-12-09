@@ -297,6 +297,8 @@ class Settings:
     PANO_BLOCKED_PORTS: tuple[int, ...] = tuple(int(p) for p in (_cfg_get("pano.blocked_ports") if _cfg_get("pano.blocked_ports") is not None else (3000, 5000, 5001, 5446)))
     PANO_SEND_GPANO_OVERRIDES: bool     = _env_bool("PANO_SEND_GPANO_OVERRIDES", "pano.send_gpano_overrides", True)
     PANO_IS_BLURRED: bool               = _env_bool("PANO_IS_BLURRED",           "pano.is_blurred",           True)
+    PANO_WRITE_ANNOTATIONS: bool        = _env_bool("PANO_WRITE_ANNOTATIONS",        "pano.write_annotations",        True)
+    PANO_MAX_ANNOTATIONS_PER_PICTURE: int = _env_int("PANO_MAX_ANNOTATIONS_PER_PICTURE", "pano.max_annotations_per_picture", 100)
 
     # ============================================================
 
