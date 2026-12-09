@@ -497,7 +497,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     print(
         f"上傳完成: 成功={summary.uploaded}, 狀態檔跳過={summary.skipped_state}, "
         f"HTTP 409 跳過={summary.skipped_409}, 失敗={summary.failed}, "
-        f"辨識框已寫入={summary.annotations_written}"
+        f"辨識框已寫入={summary.annotations_written}, 辨識框已存在略過={summary.annotations_skipped_existing}"
     )
     if summary.attributes_unwritten_keynames:
         print(f"屬性未寫入 ({len(summary.attributes_unwritten_keynames)} 張): {summary.attributes_unwritten_keynames}")

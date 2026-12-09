@@ -39,6 +39,41 @@ logger = logging.getLogger(__name__)
 STATE_FILENAME = "pano_upload_state.jsonl"
 
 
+class ItemStateFetchError(RuntimeError):
+    """查詢 GeoVisio 單張照片狀態（GET /api/collections/{cid}/items/{iid}）失敗時拋出。"""
+
+
+@dataclass(frozen=True)
+class RemoteAnnotation:
+    """GeoVisio 伺服器端既有辨識框資料"""
+
+    annotation_id: str
+    shape: Any
+    semantics: Tuple[Dict[str, str], ...] = ()
+
+
+@dataclass(frozen=True)
+class ItemState:
+    """GeoVisio 伺服器端單張照片狀態（由 GET /api/collections/{cid}/items/{iid} 解析）"""
+
+    collection_id: str
+    picture_id: str
+    status: Optional[str] = None
+    view_azimuth: Optional[float] = None
+    annotations: Tuple[RemoteAnnotation, ...] = ()
+    semantics: Tuple[Dict[str, str], ...] = ()
+
+
+@dataclass(frozen=True)
+class AnnotationWriteResult:
+    """單張照片執行冪等辨識框寫入的統計結果"""
+
+    annotations_done: bool
+    written: int
+    skipped_existing: int
+    failed_indices: Tuple[int, ...] = ()
+
+
 @dataclass(frozen=True)
 class UploadResult:
     """單張 360 照片的上傳結果"""
@@ -50,6 +85,7 @@ class UploadResult:
     attributes_written: bool = True
     annotations_done: bool = True
     annotations_written: int = 0
+    annotations_skipped_existing: int = 0
     annotations_failed_indices: Tuple[int, ...] = ()
     error: Optional[str] = None
 
@@ -63,10 +99,202 @@ class PanoUploadSummary:
     skipped_409: int = 0
     failed: int = 0
     annotations_written: int = 0
+    annotations_skipped_existing: int = 0
     attributes_unwritten_keynames: List[str] = field(default_factory=list)
     annotations_unwritten: List[Tuple[str, Tuple[int, ...]]] = field(default_factory=list)
     failed_sequences: List[str] = field(default_factory=list)
     results: List[UploadResult] = field(default_factory=list)
+
+
+def extract_detection_label(semantics: Any) -> str:
+    """
+    從 semantics 清單中提取 `detection_label` 的值（相容伺服器回傳與本地 payload 格式）。
+
+    - 優先取 `key == "detection_label"` 的 `value`（去前後空白）
+    - 若無則退回第一個不含 qualifier `[` 的標籤值；仍無回傳空字串
+    """
+    if not semantics or not isinstance(semantics, (list, tuple)):
+        return ""
+
+    fallback = ""
+    for item in semantics:
+        if isinstance(item, dict):
+            k = str(item.get("key") or "").strip()
+            v = str(item.get("value") or "").strip()
+        elif isinstance(item, (list, tuple)) and len(item) >= 2:
+            k = str(item[0] or "").strip()
+            v = str(item[1] or "").strip()
+        else:
+            continue
+
+        if k == "detection_label" and v:
+            return v
+        if not fallback and k and "[" not in k and v:
+            fallback = v
+    return fallback
+
+
+def annotation_key(shape: Any, label_value: str) -> Optional[Tuple[Any, str]]:
+    """
+    計算辨識框去重比對鍵（依第五批定案規格）：
+
+    - GeoJSON Polygon：`(((x1, y1), (x2, y2), ..., (x1, y1)), detection_label)`，
+      外環座標四捨五入成整數且統一首尾閉合，使伺服器回傳與本地送出的形狀算出相同鍵。
+    - BBox 陣列 `[minx, miny, maxx, maxy]`：`((minx, miny, maxx, maxy), detection_label)`，
+      座標四捨五入成整數。
+    - 無效形狀回傳 `None`。
+    """
+    clean_label = str(label_value or "").strip()
+
+    if isinstance(shape, dict):
+        stype = str(shape.get("type") or "").strip().lower()
+        coords = shape.get("coordinates")
+        if (
+            stype == "polygon"
+            and isinstance(coords, (list, tuple))
+            and len(coords) > 0
+            and isinstance(coords[0], (list, tuple))
+            and len(coords[0]) >= 3
+        ):
+            ring_pts: List[Tuple[int, int]] = []
+            for pt in coords[0]:
+                if not isinstance(pt, (list, tuple)) or len(pt) < 2:
+                    return None
+                if not (_is_finite_number(pt[0]) and _is_finite_number(pt[1])):
+                    return None
+                ring_pts.append((int(round(float(pt[0]))), int(round(float(pt[1])))))
+            # 確保外環首尾閉合，避免 4 點未閉合與 5 點閉合鍵值不同
+            if ring_pts[0] != ring_pts[-1]:
+                ring_pts.append(ring_pts[0])
+            return (tuple(ring_pts), clean_label)
+        return None
+
+    if isinstance(shape, (list, tuple)) and len(shape) == 4:
+        if all(_is_finite_number(v) for v in shape):
+            bbox_tuple = tuple(int(round(float(v))) for v in shape)
+            return (bbox_tuple, clean_label)
+        return None
+
+    return None
+
+
+def _normalize_semantics_list(raw: Any) -> Tuple[Dict[str, str], ...]:
+    if not isinstance(raw, (list, tuple)):
+        return ()
+    out: List[Dict[str, str]] = []
+    for item in raw:
+        if isinstance(item, dict):
+            k = str(item.get("key") or "").strip()
+            v = str(item.get("value") or "").strip()
+            if k:
+                out.append({"key": k, "value": v})
+        elif isinstance(item, (list, tuple)) and len(item) >= 2:
+            k = str(item[0] or "").strip()
+            v = str(item[1] or "").strip()
+            if k:
+                out.append({"key": k, "value": v})
+    return tuple(out)
+
+
+def parse_item_state_json(
+    data: Any,
+    *,
+    collection_id: str,
+    picture_id: str,
+) -> ItemState:
+    """從 GeoVisio `GET /api/collections/{cid}/items/{iid}` JSON 回應解析 `ItemState`。"""
+    if not isinstance(data, dict):
+        raise ItemStateFetchError(
+            f"照片狀態回應格式錯誤（非 JSON 物件）: collection_id={collection_id}, picture_id={picture_id}"
+        )
+
+    props = data.get("properties")
+    if not isinstance(props, dict):
+        props = {}
+
+    status_raw = props.get("geovisio:status")
+    status = str(status_raw).strip() if status_raw is not None and str(status_raw).strip() else None
+
+    az_raw = props.get("view:azimuth")
+    view_azimuth = float(az_raw) if _is_finite_number(az_raw) else None
+
+    raw_anns = props.get("annotations")
+    remote_anns: List[RemoteAnnotation] = []
+    if isinstance(raw_anns, list):
+        for a in raw_anns:
+            if not isinstance(a, dict):
+                continue
+            remote_anns.append(
+                RemoteAnnotation(
+                    annotation_id=str(a.get("id") or "").strip(),
+                    shape=a.get("shape"),
+                    semantics=_normalize_semantics_list(a.get("semantics")),
+                )
+            )
+
+    item_semantics = _normalize_semantics_list(props.get("semantics"))
+
+    return ItemState(
+        collection_id=collection_id,
+        picture_id=picture_id,
+        status=status,
+        view_azimuth=view_azimuth,
+        annotations=tuple(remote_anns),
+        semantics=item_semantics,
+    )
+
+
+async def fetch_item_state(
+    session: aiohttp.ClientSession,
+    verified_base_url: str,
+    collection_id: str,
+    picture_id: str,
+    *,
+    api_client: Optional[GeoVisioAPIClient] = None,
+    timeout_sec: Optional[int] = None,
+) -> ItemState:
+    """
+    自組 `GET {verified_base_url}/api/collections/{cid}/items/{iid}` 取得單張照片狀態。
+
+    - 若提供帶 `auth_config` 之 `api_client`，以 `await api_client.get_token()` 帶上 Bearer token。
+    - 日誌與例外訊息絕不包含 token。
+    - 非 HTTP 200、網路例外或回應格式錯誤時一律拋出 `ItemStateFetchError`（fail-closed）。
+    """
+    base = verified_base_url.strip().rstrip("/")
+    url = f"{base}/api/collections/{collection_id}/items/{picture_id}"
+    headers: Dict[str, str] = {}
+    if api_client is not None and getattr(api_client, "auth_config", None):
+        token = await api_client.get_token()
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+
+    timeout = ClientTimeout(total=timeout_sec if timeout_sec is not None else Settings.UPLOAD_TIMEOUT)
+    try:
+        async with session.get(url, headers=headers, timeout=timeout) as resp:
+            if resp.status != 200:
+                body = ""
+                try:
+                    body = (await resp.text())[:200]
+                except Exception:
+                    pass
+                raise ItemStateFetchError(
+                    f"查詢照片狀態失敗 (HTTP {resp.status}): collection_id={collection_id}, "
+                    f"picture_id={picture_id}, body={body}"
+                )
+            try:
+                data = await resp.json()
+            except Exception as exc:
+                raise ItemStateFetchError(
+                    f"查詢照片狀態 JSON 解析失敗: collection_id={collection_id}, picture_id={picture_id}"
+                ) from exc
+    except ItemStateFetchError:
+        raise
+    except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as exc:
+        raise ItemStateFetchError(
+            f"查詢照片狀態發生網路例外 ({type(exc).__name__}): collection_id={collection_id}, picture_id={picture_id}"
+        ) from exc
+
+    return parse_item_state_json(data, collection_id=collection_id, picture_id=picture_id)
 
 
 def create_pano_api_client(
@@ -607,6 +835,21 @@ class PanoImageUploader:
             )
             raise RetryableUploadError(f"{type(exc).__name__}: {exc}") from exc
 
+    async def fetch_item_state(
+        self,
+        collection_id: str,
+        picture_id: str,
+    ) -> ItemState:
+        """透過注入的 `session` 與已驗證 `base_url` 查詢單張照片目前在伺服器端的狀態。"""
+        return await fetch_item_state(
+            session=self.session,
+            verified_base_url=self.base_url,
+            collection_id=collection_id,
+            picture_id=picture_id,
+            api_client=self.api_client,
+            timeout_sec=self.upload_timeout,
+        )
+
     async def write_annotations_for_picture(
         self,
         collection_id: str,
@@ -614,27 +857,27 @@ class PanoImageUploader:
         record: StandardImageRecord,
         img_width: int,
         img_height: int,
-    ) -> Tuple[bool, int, Tuple[int, ...]]:
+    ) -> AnnotationWriteResult:
         """
-        在照片 ready 後，將 `record.annotations` 逐一寫入 GeoVisio。
+        在照片 ready 後，以冪等方式將 `record.annotations` 逐一寫入 GeoVisio。
 
         規則：
+        - 寫入前先呼叫 `fetch_item_state` 取得伺服器既有辨識框，只寫入尚未存在的框。
+        - 若 `fetch_item_state` 失敗（fail-closed），絕不盲寫，全部待寫框記為失敗並繼續。
         - `shape` 與 `semantics` 直接取自 `StandardAnnotation.to_api_payload(img_width, img_height)`，
           使用實際圖檔尺寸（非 1920×1080 預設值）。
-        - 超過 `max_annotations_per_picture` 時只寫前 N 個並記錄警告。
-        - 回傳 `None` 或 API 寫入失敗／例外之單一框記為失敗並繼續，絕不中止整張或整批。
-
-        Returns:
-            `(annotations_done, written_count, failed_1based_indices)`
+        - 超過 `max_annotations_per_picture` 時只處理前 N 個並記錄警告。
+        - 回傳 `None` 或 API 寫入失敗／例外之單一框記為失敗並繼續，絕不中止整張或整批；
+          任何失敗時 `annotations_done` 必為 `False`。
         """
         total = len(record.annotations)
         if total == 0:
-            return True, 0, ()
+            return AnnotationWriteResult(annotations_done=True, written=0, skipped_existing=0, failed_indices=())
 
         cap = max(0, self.max_annotations_per_picture)
         if total > cap:
             logger.warning(
-                "360 上傳 - 辨識框數量超過上限 (%d > %d)，僅寫入前 %d 個: keyname=%s",
+                "360 上傳 - 辨識框數量超過上限 (%d > %d)，僅處理前 %d 個: keyname=%s",
                 total,
                 cap,
                 cap,
@@ -644,7 +887,36 @@ class PanoImageUploader:
         else:
             target_anns = record.annotations
 
+        if not target_anns:
+            return AnnotationWriteResult(annotations_done=True, written=0, skipped_existing=0, failed_indices=())
+
+        # 寫入前先向伺服器查詢既有辨識框；查詢失敗絕不盲寫（fail-closed）
+        try:
+            item_state = await self.fetch_item_state(collection_id, picture_id)
+        except Exception as exc:
+            logger.warning(
+                "360 上傳 - 查詢伺服器既有辨識框失敗，基於 fail-closed 原則不寫入任何框: "
+                "keyname=%s, pic_id=%s, 錯誤=%s",
+                record.keyname,
+                picture_id,
+                type(exc).__name__,
+            )
+            return AnnotationWriteResult(
+                annotations_done=False,
+                written=0,
+                skipped_existing=0,
+                failed_indices=tuple(range(1, len(target_anns) + 1)),
+            )
+
+        existing_keys: set[Tuple[Any, str]] = set()
+        for remote_ann in item_state.annotations:
+            r_label = extract_detection_label(remote_ann.semantics)
+            r_key = annotation_key(remote_ann.shape, r_label)
+            if r_key is not None:
+                existing_keys.add(r_key)
+
         written_count = 0
+        skipped_existing = 0
         failed_indices: List[int] = []
         for idx, ann in enumerate(target_anns, start=1):
             payload = ann.to_api_payload(img_width=img_width, img_height=img_height)
@@ -655,6 +927,12 @@ class PanoImageUploader:
                     idx,
                 )
                 failed_indices.append(idx)
+                continue
+
+            local_label = extract_detection_label(payload["semantics"])
+            local_key = annotation_key(payload["shape"], local_label)
+            if local_key is not None and local_key in existing_keys:
+                skipped_existing += 1
                 continue
 
             try:
@@ -685,8 +963,15 @@ class PanoImageUploader:
                 failed_indices.append(idx)
             else:
                 written_count += 1
+                if local_key is not None:
+                    existing_keys.add(local_key)
 
-        return (len(failed_indices) == 0), written_count, tuple(failed_indices)
+        return AnnotationWriteResult(
+            annotations_done=(len(failed_indices) == 0),
+            written=written_count,
+            skipped_existing=skipped_existing,
+            failed_indices=tuple(failed_indices),
+        )
 
     async def upload_one(
         self,
@@ -767,6 +1052,7 @@ class PanoImageUploader:
         # 無辨識框時 annotations_done=True；有辨識框但停用寫入時 annotations_done=False（日後開啟可補寫）
         annotations_done = not has_annotations
         annotations_written = 0
+        annotations_skipped_existing = 0
         annotations_failed_indices: Tuple[int, ...] = ()
 
         if need_semantics or need_annotations:
@@ -812,17 +1098,17 @@ class PanoImageUploader:
                             attributes_written = False
 
                     if need_annotations:
-                        (
-                            annotations_done,
-                            annotations_written,
-                            annotations_failed_indices,
-                        ) = await self.write_annotations_for_picture(
+                        ann_res = await self.write_annotations_for_picture(
                             collection_id=collection_id,
                             picture_id=picture_id,
                             record=record,
                             img_width=width,
                             img_height=height,
                         )
+                        annotations_done = ann_res.annotations_done
+                        annotations_written = ann_res.written
+                        annotations_skipped_existing = ann_res.skipped_existing
+                        annotations_failed_indices = ann_res.failed_indices
 
         return UploadResult(
             keyname=keyname,
@@ -832,6 +1118,7 @@ class PanoImageUploader:
             attributes_written=attributes_written,
             annotations_done=annotations_done,
             annotations_written=annotations_written,
+            annotations_skipped_existing=annotations_skipped_existing,
             annotations_failed_indices=annotations_failed_indices,
         )
 
@@ -914,15 +1201,19 @@ class PanoUploadRunner:
                         if not ready:
                             planned = min(len(rec.annotations), max(0, self.uploader.max_annotations_per_picture))
                             failed_idxs = tuple(range(1, planned + 1))
-                            ann_done, ann_written = False, 0
+                            ann_done, ann_written, ann_skipped_existing = False, 0, 0
                         else:
-                            ann_done, ann_written, failed_idxs = await self.uploader.write_annotations_for_picture(
+                            ann_res = await self.uploader.write_annotations_for_picture(
                                 collection_id=prev_cid,
                                 picture_id=prev_pid,
                                 record=rec,
                                 img_width=w,
                                 img_height=h,
                             )
+                            ann_done = ann_res.annotations_done
+                            ann_written = ann_res.written
+                            ann_skipped_existing = ann_res.skipped_existing
+                            failed_idxs = ann_res.failed_indices
                         if ann_done:
                             self.state_store.record_uploaded(
                                 keyname=rec.keyname,
@@ -938,10 +1229,12 @@ class PanoUploadRunner:
                             picture_id=prev_pid,
                             annotations_done=ann_done,
                             annotations_written=ann_written,
+                            annotations_skipped_existing=ann_skipped_existing,
                             annotations_failed_indices=failed_idxs,
                         )
                         summary.skipped_state += 1
                         summary.annotations_written += ann_written
+                        summary.annotations_skipped_existing += ann_skipped_existing
                         if failed_idxs:
                             summary.annotations_unwritten.append((rec.keyname, failed_idxs))
                         summary.results.append(res)
@@ -1036,6 +1329,7 @@ class PanoUploadRunner:
                 if res.status == "uploaded":
                     summary.uploaded += 1
                     summary.annotations_written += res.annotations_written
+                    summary.annotations_skipped_existing += res.annotations_skipped_existing
                     if not res.attributes_written:
                         summary.attributes_unwritten_keynames.append(res.keyname)
                     if res.annotations_failed_indices:
