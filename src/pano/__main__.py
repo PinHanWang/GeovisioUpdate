@@ -374,13 +374,43 @@ def _render_dry_run_summary(
             else f"（檢查通過 {seq_pass} / 拒絕 {seq_fail}）"
         )
         seq_cid = state_store.get_collection_id(b.sequence_id) if state_store is not None else None
+        expected_full_title = f"{title_prefix}{b.title}"
         if seq_cid:
             reg_hit = (
                 "命中" if (collection_registry is not None and collection_registry.contains_collection(seq_cid)) else "未命中"
             )
             cid_note = f" | collection_id={seq_cid} | 註冊表={reg_hit}"
         else:
-            cid_note = " | collection_id=(將新建並寫入註冊表)"
+            reg_cid = (
+                collection_registry.get_collection_id_for_sequence(b.sequence_id)
+                if collection_registry is not None
+                else None
+            )
+            if reg_cid:
+                reg_entry = collection_registry.get_entry(reg_cid) if collection_registry is not None else None
+                reg_prefix8 = reg_cid[:8]
+                protected_err: Optional[str] = None
+                try:
+                    validate_not_protected_collection(reg_cid, mode="upload", sequence_id=b.sequence_id)
+                except PanoGuardError as exc:
+                    protected_err = str(exc)
+
+                if protected_err:
+                    cid_note = f" | 無法重用，原因：註冊表序列 {reg_prefix8} 屬於受保護清單（{protected_err}）"
+                else:
+                    reg_title = str((reg_entry or {}).get("title") or "")
+                    if reg_title and reg_title != expected_full_title:
+                        cid_note = (
+                            f" | 無法重用，原因：註冊表序列 {reg_prefix8} 紀錄標題 {reg_title!r} "
+                            f"與預期 {expected_full_title!r} 不符（執行時會檢查並中止）"
+                        )
+                    else:
+                        cid_note = (
+                            f" | 將重用註冊表序列 {reg_prefix8}"
+                            f"（執行時會檢查存在、標題、owner-only 與 count=0；完整 ID={reg_cid}）"
+                        )
+            else:
+                cid_note = " | collection_id=(將新建並寫入註冊表)"
         lines.append(
             f"  {idx}. [{b.sequence_id}] {title_prefix}{b.title} "
             f"({len(b.records)} 張, 辨識框 {seq_anns} 個) {seq_note}{cid_note}"
@@ -1185,8 +1215,23 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print(f"辨識框未寫入 ({len(summary.annotations_unwritten)} 張): [{items_str}]")
     if summary.failed_sequences:
         if summary.failed_sequence_collection_ids:
-            ids_str = ", ".join(f"{seq}={cid}" for seq, cid in summary.failed_sequence_collection_ids.items())
-            print(f"失敗序列: {summary.failed_sequences} (殘留序列 ID，請手動清理: {ids_str})", file=sys.stderr)
+            status_by_seq = {sv.sequence_id: sv.status for sv in summary.sequence_visibility}
+            hide_failed_ids = [
+                f"{seq}={cid}"
+                for seq, cid in summary.failed_sequence_collection_ids.items()
+                if status_by_seq.get(seq) == "hide_failed"
+            ]
+            other_failed_ids = [
+                f"{seq}={cid}"
+                for seq, cid in summary.failed_sequence_collection_ids.items()
+                if status_by_seq.get(seq) != "hide_failed"
+            ]
+            parts: List[str] = []
+            if hide_failed_ids:
+                parts.append(f"殘留序列 ID，請手動清理: {', '.join(hide_failed_ids)}")
+            if other_failed_ids:
+                parts.append(f"受阻序列 ID（未變更可見度，請確認後決定）: {', '.join(other_failed_ids)}")
+            print(f"失敗序列: {summary.failed_sequences} ({' | '.join(parts)})", file=sys.stderr)
         else:
             print(f"失敗序列: {summary.failed_sequences}", file=sys.stderr)
     if summary.interrupted:

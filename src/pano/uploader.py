@@ -457,6 +457,142 @@ async def hide_collection_and_verify(
     return True, f"已隱藏 (visible='false')，{verify_detail}"
 
 
+@dataclass(frozen=True)
+class RegistryReuseCheckResult:
+    """註冊表既有序列重用檢查結果（唯讀 GET，絕不變更可見度）。"""
+
+    action: str  # "reuse" | "create_new" | "abort"
+    collection_id: str
+    detail: str
+
+
+async def inspect_registry_collection_for_reuse(
+    *,
+    session: aiohttp.ClientSession,
+    verified_base_url: str,
+    collection_id: str,
+    sequence_id: str,
+    expected_title: str,
+    require_empty: bool = True,
+    api_client: Optional[GeoVisioAPIClient] = None,
+    timeout_sec: Optional[int] = None,
+) -> RegistryReuseCheckResult:
+    """
+    在重用本機序列註冊表 `pano_collections.jsonl` 內的既有序列前執行嚴格唯讀檢查（fail-closed）：
+
+    1. 序列 ID 不得在受保護清單（否則立即拋出 `ProtectedCollectionGuardError` 中止）。
+    2. 自組 `GET {verified_base_url}/api/collections/{collection_id}`（帶 Bearer token，絕不記錄 token）。
+    3. 僅當 HTTP 404（序列已被刪除）時回傳 `action="create_new"`；
+       其餘非 200（401、403、5xx）、逾時或連線例外一律 `action="abort"`，絕不建立新序列。
+    4. HTTP 200 時必須同時滿足：
+       - `title` 與預期完整標題 `expected_title` 完全一致
+       - `_is_collection_confirmed_hidden(info)` 為 True（唯一依據 `geovisio:visibility == "owner-only"`）
+       - 當 `require_empty=True`（狀態檔沒有該序列記錄）時，`stats:items.count` 必須嚴格等於 0
+    5. 本函式純唯讀，絕不送出任何 PATCH（不改變既有序列可見度）。
+    """
+    validate_not_protected_collection(collection_id, mode="upload", sequence_id=sequence_id)
+
+    base = verified_base_url.strip().rstrip("/")
+    url = f"{base}/api/collections/{collection_id}"
+    headers: Dict[str, str] = {}
+    if api_client is not None and api_client.auth_config:
+        token = await api_client.get_token()
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+
+    timeout = ClientTimeout(total=timeout_sec if timeout_sec is not None else Settings.UPLOAD_TIMEOUT)
+
+    try:
+        async with session.get(url, headers=headers, timeout=timeout) as resp:
+            if resp.status == 404:
+                return RegistryReuseCheckResult(
+                    action="create_new",
+                    collection_id=collection_id,
+                    detail=f"註冊表序列於伺服器已不存在 (HTTP 404, collection_id={collection_id})，允許改建新序列",
+                )
+            if resp.status != 200:
+                body = ""
+                try:
+                    body = (await resp.text())[:200]
+                except Exception:
+                    pass
+                return RegistryReuseCheckResult(
+                    action="abort",
+                    collection_id=collection_id,
+                    detail=(
+                        f"查詢註冊表序列失敗 (HTTP {resp.status}, collection_id={collection_id}): {body}"
+                    ),
+                )
+            try:
+                info = await resp.json()
+            except Exception:
+                return RegistryReuseCheckResult(
+                    action="abort",
+                    collection_id=collection_id,
+                    detail=f"查詢註冊表序列 JSON 解析失敗 (collection_id={collection_id})",
+                )
+    except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as exc:
+        return RegistryReuseCheckResult(
+            action="abort",
+            collection_id=collection_id,
+            detail=f"查詢註冊表序列發生網路例外或逾時 ({type(exc).__name__}, collection_id={collection_id})",
+        )
+
+    if not isinstance(info, dict):
+        return RegistryReuseCheckResult(
+            action="abort",
+            collection_id=collection_id,
+            detail=f"查詢註冊表序列回應非 JSON 物件 (collection_id={collection_id})",
+        )
+
+    server_title = info.get("title")
+    if not isinstance(server_title, str) or server_title != expected_title:
+        return RegistryReuseCheckResult(
+            action="abort",
+            collection_id=collection_id,
+            detail=(
+                f"註冊表序列標題與預期不符（伺服器={server_title!r}, 預期={expected_title!r}，"
+                "可能已被改名），中止且不建立新序列"
+            ),
+        )
+
+    hidden_ok, hidden_detail = _is_collection_confirmed_hidden(info)
+    if not hidden_ok:
+        return RegistryReuseCheckResult(
+            action="abort",
+            collection_id=collection_id,
+            detail=f"註冊表序列已不是隱藏狀態，需 Peter 決定（{hidden_detail}）",
+        )
+
+    if require_empty:
+        stats_items = info.get("stats:items")
+        item_count = stats_items.get("count") if isinstance(stats_items, dict) else None
+        if isinstance(item_count, bool) or not isinstance(item_count, int):
+            return RegistryReuseCheckResult(
+                action="abort",
+                collection_id=collection_id,
+                detail=(
+                    f"註冊表序列缺少有效的 stats:items.count（實得={item_count!r}），"
+                    "無法確認為空序列，中止且不建立新序列"
+                ),
+            )
+        if item_count != 0:
+            return RegistryReuseCheckResult(
+                action="abort",
+                collection_id=collection_id,
+                detail=(
+                    f"註冊表序列內已有 {item_count} 張來源不明的照片（stats:items.count={item_count} != 0），"
+                    "重用會造成 position 衝突與混入，中止且不建立新序列"
+                ),
+            )
+
+    return RegistryReuseCheckResult(
+        action="reuse",
+        collection_id=collection_id,
+        detail=f"重用註冊表既有隱藏空序列 (collection_id={collection_id}, count=0)，不變更可見度",
+    )
+
+
 def create_pano_api_client(
     verified_base_url: str,
     session: aiohttp.ClientSession,
@@ -1726,7 +1862,11 @@ class PanoUploadRunner:
                 summary.failed_sequences.append(seq_key)
                 continue
 
-            # 同 sequence_id 優先沿用續傳狀態檔中的 collection_id
+            # 序列決定順序（第六批 Task 2）：
+            # (1) 狀態檔內該 sequence_id 已有的序列（既有續傳行為，絕不改變可見度）
+            # (2) 註冊表 pano_collections.jsonl 內該 sequence_id 最近一筆記錄（嚴格唯讀 GET 檢查，只重用、絕不 PATCH）
+            # (3) 皆無（或註冊表序列 GET 404 已被刪除）才呼叫 create_collection
+            full_title = f"{self.title_prefix}{batch.title}"
             collection_id = self.state_store.get_collection_id(seq_key)
             if collection_id:
                 summary.sequence_visibility.append(
@@ -1738,7 +1878,73 @@ class PanoUploadRunner:
                     )
                 )
             else:
-                full_title = f"{self.title_prefix}{batch.title}"
+                reg_cid = self.collection_registry.get_collection_id_for_sequence(seq_key)
+                if reg_cid:
+                    reuse_check = await inspect_registry_collection_for_reuse(
+                        session=self.uploader.session,
+                        verified_base_url=self.uploader.base_url,
+                        collection_id=reg_cid,
+                        sequence_id=seq_key,
+                        expected_title=full_title,
+                        require_empty=True,
+                        api_client=self.api_client,
+                        timeout_sec=self.uploader.upload_timeout,
+                    )
+                    if reuse_check.action == "reuse":
+                        collection_id = reg_cid
+                        logger.info(
+                            "360 上傳 - 重用註冊表既有隱藏空序列（不呼叫 create_collection、不送 PATCH）: "
+                            "sequence_id=%s, collection_id=%s",
+                            seq_key,
+                            collection_id,
+                        )
+                        summary.sequence_visibility.append(
+                            SequenceVisibilityRecord(
+                                sequence_id=seq_key,
+                                collection_id=collection_id,
+                                status="reused",
+                                detail=reuse_check.detail,
+                            )
+                        )
+                    elif reuse_check.action == "abort":
+                        logger.error(
+                            "360 上傳 - 註冊表序列無法安全重用，中止該序列（不建立新序列、不變更可見度、不上傳照片）: "
+                            "sequence_id=%s, collection_id=%s, 原因=%s",
+                            seq_key,
+                            reg_cid,
+                            reuse_check.detail,
+                        )
+                        summary.sequence_visibility.append(
+                            SequenceVisibilityRecord(
+                                sequence_id=seq_key,
+                                collection_id=reg_cid,
+                                status="reuse_aborted",
+                                detail=reuse_check.detail,
+                            )
+                        )
+                        summary.failed_sequences.append(seq_key)
+                        summary.failed_sequence_collection_ids[seq_key] = reg_cid
+                        for rec in passed_records:
+                            summary.failed += 1
+                            summary.results.append(
+                                UploadResult(
+                                    keyname=rec.keyname,
+                                    status="failed",
+                                    collection_id=reg_cid,
+                                    error=f"註冊表序列重用檢查中止 (collection_id={reg_cid}): {reuse_check.detail}",
+                                )
+                            )
+                            processed_count += 1
+                            _emit_progress_if_due()
+                        continue
+                    else:
+                        logger.info(
+                            "360 上傳 - 註冊表序列已刪除 (404)，將建立新序列: sequence_id=%s, 舊 collection_id=%s",
+                            seq_key,
+                            reg_cid,
+                        )
+
+            if not collection_id:
                 collection_id = await self.api_client.create_collection(title=full_title)
                 if not collection_id:
                     logger.error(
