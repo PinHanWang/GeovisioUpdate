@@ -39,7 +39,7 @@
 | 360 影像第三批（P5） | ✅ **完成並審查通過（2026-12-09，最後 commit `cc4274e`）**：`src/pano/` 獨立 360 上傳程式與防呆護欄（禁用埠、標題前綴、張數上限、確認目標、dry-run 不連線）；**只寫程式與 mock 測試，不做真實上傳**。文件：`2026-12-09-360-pano-batch3-p5.md` | — |
 | 360 影像第四批 | ✅ **Task 0～6 完成並審查通過（2026-12-09，最後 commit `da9c65b`）**：`extract.py` 指定影格模式、跳過靜止影格、辨識結果（detections.jsonl）轉標準 JSONL 的 annotations、產生 57 格測試資料集、`src/pano` 寫入辨識框；**仍不做真實上傳**。文件：`2026-12-09-360-pano-batch4-annotations.md` | —（P6b 辨識框寫入驗證由 **Peter 與 Claude** 執行，需 Peter 先同意） |
 | 360 影像第五批 | ✅ **Task 0～6 完成並審查通過（2026-12-10，最後程式 commit `c25e3fc`）**：辨識框冪等寫入、後補模式 `--mode annotate/heading/visibility`、受保護序列與註冊表、新序列預設隱藏、長時間執行保護與單次上限 100、方位角分數格式覆寫與序列結束唯讀驗證、必留影格；整段資料已在本機準備好並凍結（1276 張，`F:\pano_prepull\`，SHA-256 見 `F:\pano_prepull_freeze\`）。文件：`2026-12-09-360-pano-batch5-resume-backfill-p7prep.md` | —（P7 整段真實上傳由 **Peter 與 road-inspection-app 的 Claude** 執行，需 Peter 授權與親自修改護欄） |
-| 360 影像第六批 | 📄 **交接文件已備（2026-12-10）**：P7 第 1 批發現的兩個修正：隱藏確認改以 `geovisio:visibility == "owner-only"` 判斷、重跑時重用註冊表內已建立的序列；仍不做真實上傳。文件：`2026-12-10-360-pano-batch6-p7-fixes.md` | **Gemini**：Task 0 已派；Task 2 待 road-inspection-app 修正審查發現後再派；整段上傳由 **Peter 與 road-inspection-app 的 Claude** 重新執行 |
+| 360 影像第六批 | ✅ **Task 0～2 完成並審查通過（2026-12-10，最後 commit `177e142`）**：P7 第 1 批發現的兩個修正：隱藏確認改以 `geovisio:visibility == "owner-only"` 判斷、重跑時重用註冊表內已建立的序列；仍不做真實上傳。文件：`2026-12-10-360-pano-batch6-p7-fixes.md` | —（整段上傳 P7 由 **Peter 與 road-inspection-app 的 Claude** 重新執行） |
 
 ## 執行順序（一條線）
 
@@ -58,7 +58,7 @@
 | `D:\MyProject\GeovisioUpdate` | `upgrade/geovisio-2.15` | 主目錄：文件、P1b、P2、P3 |
 | `D:\MyProject\GeovisioUpdate-b1` | `upgrade/geovisio-2.15-b1-backfill` | B1，刻意沒有 `.env` |
 | `D:\MyProject\GeovisioUpdate-b2` | `upgrade/geovisio-2.15-b2-adapter` | B2，刻意沒有 `.env` |
-| `D:\MyProject\GeovisioUpdate` | `feature/360-pano-upload`（從 `main` 開出） | 360 影像前處理與上傳，第一至三批已完成，第一至五批已完成，待 P7 |
+| `D:\MyProject\GeovisioUpdate` | `feature/360-pano-upload`（從 `main` 開出） | 360 影像前處理與上傳，第一至三批已完成，第一至六批已完成，P7 重新執行中 |
 
 啟動 Gemini 前先 `cd` 到對應資料夾。
 
