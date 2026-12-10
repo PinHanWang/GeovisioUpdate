@@ -9,6 +9,7 @@ GeoVisio (Panoramax) 街景影像批次上傳系統，支援大量影像的自�
 - [安裝與設定](#安裝與設定)
 - [認證機制](#認證機制)
 - [快速開始](#快速開始)
+- [360 全景影像](#360-全景影像)
 - [設定參數](#設定參數)
 - [模組說明](#模組說明)
 - [工具程式](#工具程式)
@@ -34,6 +35,7 @@ GeoVisio (Panoramax) 街景影像批次上傳系統，支援大量影像的自�
 | **Docker 監控** | 背景監控 GeoVisio 容器資源使用狀態 |
 | **兩種輸入格式** | 交工 CSV（`tms_csv`，預設）與標準 JSONL（`standard`），由轉接器（Adapter）讀入後統一處理 |
 | **回填模式** | 替已上傳的照片補寫屬性、辨識框、方位角；智慧覆寫、重跑不重複，支援 `--dry-run` 預覽 |
+| **360 全景影像** | Insta360 全景影片前處理（`src/video`）與獨立上傳（`src/pano`）；平面與 360 兩支程式互不影響，詳見 [360 全景影像](#360-全景影像) |
 | **UploadSet 上傳模式（選用）** | 一階段上傳，請求數約降 74%；預設關閉，限制與適用情況見[上傳邏輯新舊對照](docs/guides/上傳邏輯新舊對照.md) |
 
 ---
@@ -69,6 +71,9 @@ GeovisioUpdate/
 │   │
 │   ├── monitoring/                     # 監控
 │   │   └── docker_monitor.py           # Docker 容器監控 (Hawser)
+│   │
+│   ├── video/                          # 360 全景影片前處理（Insta360 → 全景 JPG ＋ 標準 JSONL）
+│   ├── pano/                           # 360 全景獨立上傳（護欄、分批、續傳、後補模式）
 │   │
 │   └── tools/                          # 工具程式
 │       ├── check_duplicates.py         # 重複影像檢查
@@ -335,6 +340,38 @@ SPECIFIED_DATES=2025-08-29,2025-08-30
 python -m src.tools.check_duplicates
 python -m src.tools.check_duplicates -f "20250829113426796_S9GLCPJ76.jpg"
 ```
+
+---
+
+## 360 全景影像
+
+Insta360 X4 拍攝的 360 全景影片，可前處理成全景 JPG 並上傳到 GeoVisio。**平面上傳（`python -m src.main`）與 360 上傳（`python -m src.pano`）是兩支獨立的程式**，輸入同為標準 JSONL；不要用 `src.main` 上傳 360 照片。
+
+```
+Studio 匯出全景 mp4 ＋ 原始 .insv
+   → src/video 前處理（telemetry → select_frames → extract → geo_align → embed_metadata → convert_detections）
+   → 凍結（SHA-256）
+   → python -m src.pano 分批上傳（--dry-run 先預覽，--limit 100，--confirm-target，--title-prefix）
+   → 驗證、公開或刪除
+```
+
+重點：
+
+1. 預設目標是正式機 `:3000`（`allowed_ports = [3000]`），其他埠一律中止；非 dry-run 必須帶 `--confirm-target`（須與設定網址相同）與非空的 `--title-prefix`。
+2. 單次最多處理 100 張，可中斷續傳；並發預設 1，上限 2。
+3. 新序列預設直接公開（`hide_new_sequences = false`，與平面一致）。照片**未模糊**，公開前請自行確認。
+4. 前處理輸出與狀態檔一律放 F 槽；上傳開始後不得重產 JSONL 或 JPG。
+5. 其他模式：`--mode annotate|heading|visibility`（補辨識框、修方位角、公開或隱藏序列）。
+6. 已完成實測：整段 1276 張上傳並通過逐張驗證（標籤 `V2.17.0`）。
+
+文件（本專案以 `docs/` 內的 Markdown 取代 wiki）：
+
+| 想知道 | 看 |
+|--------|----|
+| 從 Studio 匯出到上傳、驗證、公開、刪除的完整步驟與已知限制 | [docs/guides/360影像上傳操作手冊.md](docs/guides/360影像上傳操作手冊.md) |
+| 前處理 6 個指令與參數 | [src/video/README.md](src/video/README.md) |
+| 上傳程式的模式、護欄與 `[pano]` 設定表 | [src/pano/README.md](src/pano/README.md) |
+| 設計決定與實測紀錄（P6、P7、預設值、合併與標籤） | [docs/plans/360影像上傳與影片前處理規劃.md](docs/plans/360影像上傳與影片前處理規劃.md)、[docs/reports/360單張上傳實測報告.md](docs/reports/360單張上傳實測報告.md) |
 
 ---
 
@@ -789,6 +826,7 @@ SPECIFIED_DATES=2025-08-29,2025-08-30,2025-09-01
 | 舊流程與 UploadSet 的差異、各種情況怎麼處理、兩種輸入格式的區別 | [docs/guides/上傳邏輯新舊對照.md](docs/guides/上傳邏輯新舊對照.md) |
 | 舊流程每一步做什麼、設定開關、使用方式 | [docs/guides/上傳流程說明.md](docs/guides/上傳流程說明.md) |
 | 兩種輸入格式的欄位規格 | [src/adapters/README.md](src/adapters/README.md) |
+| 360 全景影像從匯出到上傳的完整操作 | [docs/guides/360影像上傳操作手冊.md](docs/guides/360影像上傳操作手冊.md) |
 | 某次正式機作業（升級、上傳、回填、實驗）的結果 | [docs/reports/](docs/reports/) |
 | 專案狀態與開發規範（給 Claude Code 與開發者） | [CLAUDE.md](CLAUDE.md) |
 

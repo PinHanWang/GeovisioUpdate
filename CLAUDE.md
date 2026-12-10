@@ -4,7 +4,7 @@
 
 ## 專案概要
 
-GeoVisio 批次影像上傳系統 — 將大量街景照片（含 GPS 資料）自動化上傳至 GeoVisio (Panoramax) 平台。支援斷點續傳、去重、資源監控。
+GeoVisio 批次影像上傳系統 — 將大量街景照片（含 GPS 資料）自動化上傳至 GeoVisio (Panoramax) 平台。支援斷點續傳、去重、資源監控。另含 360 全景影像前處理（`src/video`）與獨立上傳（`src/pano`）。
 
 ## 常用指令
 
@@ -23,6 +23,16 @@ python -m src.tools.check_duplicates -f "20250829113426796_S9GLCPJ76.jpg"
 python -m src.tools.delete_all_duplicates -i keyname_duplicates.csv --dry-run
 python -m src.tools.delete_all_duplicates -i keyname_duplicates.csv
 ```
+
+### 360 全景影像（獨立於平面上傳）
+```bash
+# 前處理（src/video，指令與參數見 src/video/README.md）
+python -m src.video.telemetry | select_frames | extract | geo_align | embed_metadata | convert_detections
+
+# 上傳（只能先 --dry-run 預覽；正式上傳需 --confirm-target 與 --title-prefix）
+python -m src.pano --input <JSONL> --images <資料夾> --dry-run --limit 100 --title-prefix "<前綴>"
+```
+完整步驟見 `docs/guides/360影像上傳操作手冊.md`。
 
 ### 安裝相依套件
 ```bash
@@ -60,6 +70,8 @@ src/
 │   └── failure_tracker.py      # 失敗追蹤與報告
 ├── monitoring/
 │   └── docker_monitor.py       # 背景任務：透過 Hawser 監控 GeoVisio 容器，Discord 告警
+├── video/                      # 360 全景影片前處理（telemetry、select_frames、extract、geo_align、embed_metadata、convert_detections）
+├── pano/                       # 360 全景獨立上傳（guards、uploader、backfill、registry），見 src/pano/README.md
 ├── adapters/                   # 輸入轉接器：tms_csv（交工 CSV）、standard（標準 JSONL），見 src/adapters/README.md
 ├── models/
 │   └── schema.py               # 標準資料結構（StandardImageRecord、SequenceBatch 等）
@@ -125,9 +137,21 @@ GeoVisio 使用**內部 HS256 JWT token**（非 Keycloak OAuth）。Token 需在
 
 - **已完成**：批次上傳、斷點續傳、去重（KeyName + MD5）、資源監控（Job Queue 節流）、多 CSV 匯入、Docker 容器監控、設定分層（`.env` 僅保留環境特定值，可調校參數移至 `config.toml`）、Adapter 拆分（`tms_csv`／`standard`）、回填模式與 `--dry-run`、續傳前內容檢查（不重用混有別批資料的 Collection）
 - **正式環境**：61.1 已升級到 GeoVisio 2.16.0（tag `V2.16.1`）；第 6 期已上傳；破損標線辨識框、`keyname`／`speed`／`heading` 已回填（見 `docs/reports/正式環境*報告.md`、`docs/reports/破損標線辨識框回填評估.md`）
+- **360 全景影像（V2.17.0，已併入 `main`）**：前處理與獨立上傳已完成，整段 `005_006(1).mp4` 共 1276 張已上傳並通過逐張驗證；待辦（辨識結果的正式模型名稱與其餘辨識框、驗證腳本納入專案、一鍵前處理、Insta360 SDK）見 `docs/guides/360影像上傳操作手冊.md` 第八節
 - **進行中**：UploadSet 上傳模式（旗標 `USE_UPLOAD_SET_API`，預設 `false`）已實作，分支 `feature/p3-uploadset-guards` 待審查合併；正式機實測請求數降約 74%、時間僅縮短一成多到近四成。新舊對照見 `docs/guides/上傳邏輯新舊對照.md`、實驗見 `docs/reports/UploadSet正式機實驗報告.md`
 - **未做**：UploadSet 預設啟用（半成品退回舊流程、超過 73 張、JSONL 上傳模式皆未在正式機實測）；`/api/pictures/{id}` 直達路由與 `/api/jobs/stats`（收益未驗證，決定不做）；依決定未回填的欄位（原始辨識框、AI 信心度、項次、舊序列的序列屬性）
 - **已知問題**：2.16.0 逐筆寫入約 0.2% 會 `Server disconnected`（重跑補上）；標題 `{專案} Date: {日期}; Sequence ID: {n}` 不保證唯一，同日多檔會重複，續傳靠內容檢查；713 張 CSV 照片不在正式庫
+
+## 360 全景影像規範
+
+1. **平面與 360 互相獨立。** 修改 360 時不得動 `src/main.py`、`src/upload_pipeline.py`、`src/api/*`、`src/adapters/*`、`src/models/schema.py`、`src/preprocessing/*`、`src/optimization/*`；`src/pano` 不得匯入或呼叫 `ImageUploader`。
+2. **護欄只能由使用者決定放寬。** 埠白名單 `allowed_ports = [3000]`（fail-closed、無覆蓋旗標）、`--confirm-target`、非空標題前綴、單次 100 張、並發上限 2、受保護序列清單、序列註冊表。變更護欄或預設值前先問使用者。
+3. **新序列預設直接公開**（`hide_new_sequences = false`）；照片未模糊。
+4. **凍結資料：** 上傳開始後不得重產 JSONL 或 JPG（`position` 取自 JSONL 順序，重產會造成序列內 409）；需要重產就用新序列。
+5. **方位角** 以分數格式覆寫（例如 `1424/10`）並搭配 `GPSImgDirectionRef=T`，否則伺服器會把方位角存成 0。
+6. **連線被中斷（`WinError 64`）** 約 1～2% 照片會發生，且失敗的照片隨傳送方式而異；程式在重試時輪流換 bytes 與 stream，重跑同一指令即可續傳。
+7. **不新增刪除工具、不寫 SQL。** 刪除序列只用 `DELETE /api/collections/{id}`，並先核對序列 ID、標題與照片數。
+8. 路徑字串用原始字串或 `pathlib`；檔案一律 LF 行尾。輸出與狀態檔放 F 槽。
 
 ## 環境資訊
 
@@ -158,6 +182,7 @@ GeoVisio 使用**內部 HS256 JWT token**（非 Keycloak OAuth）。Token 需在
 | Job Queue 積壓過多、上傳變慢 | `ResourceMonitor` 會自動節流，等待 Queue 降至 `JOB_QUEUE_SAFE_THRESHOLD` 以下即恢復 |
 | CSV 編碼錯誤 | `csv_encoding_converter.py` 用 chardet 自動偵測並轉換，通常不需手動介入 |
 | 上傳中斷後重複跑 | 程式會自動續傳，不需清除狀態；若要強制重傳可清除 PostgreSQL 中對應的 KeyName 記錄 |
+| 360 上傳 `WinError 64` 或被護欄中止 | 見 `docs/guides/360影像上傳操作手冊.md` 第四節（重跑同一指令續傳；護欄訊息指出缺少的參數） |
 | `Settings.validate()` 失敗 | 確認 `.env` 中 `TMS_GEOVISIO_URL`、`CSV_FOLDER_PATH`/`CSV_FILE_PATH`、`IMAGE_BASE_PATH` 均已設定 |
 
 <!-- gitnexus:start -->
