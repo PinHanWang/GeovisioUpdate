@@ -40,6 +40,7 @@
 | 360 影像第四批 | ✅ **Task 0～6 完成並審查通過（2026-12-09，最後 commit `da9c65b`）**：`extract.py` 指定影格模式、跳過靜止影格、辨識結果（detections.jsonl）轉標準 JSONL 的 annotations、產生 57 格測試資料集、`src/pano` 寫入辨識框；**仍不做真實上傳**。文件：`2026-12-09-360-pano-batch4-annotations.md` | —（P6b 辨識框寫入驗證由 **Peter 與 Claude** 執行，需 Peter 先同意） |
 | 360 影像第五批 | ✅ **Task 0～6 完成並審查通過（2026-12-10，最後程式 commit `c25e3fc`）**：辨識框冪等寫入、後補模式 `--mode annotate/heading/visibility`、受保護序列與註冊表、新序列預設隱藏、長時間執行保護與單次上限 100、方位角分數格式覆寫與序列結束唯讀驗證、必留影格；整段資料已在本機準備好並凍結（1276 張，`F:\pano_prep\full\`，SHA-256 見 `F:\pano_prep\full_freeze\`）。文件：`2026-12-09-360-pano-batch5-resume-backfill-p7prep.md` | —（P7 整段真實上傳由 **Peter 與 road-inspection-app 的 Claude** 執行，需 Peter 授權與親自修改護欄） |
 | 360 影像第六批 | ✅ **Task 0～2 完成並審查通過（2026-12-10，最後 commit `177e142`）**：P7 第 1 批發現的兩個修正：隱藏確認改以 `geovisio:visibility == "owner-only"` 判斷、重跑時重用註冊表內已建立的序列；仍不做真實上傳。文件：`2026-12-10-360-pano-batch6-p7-fixes.md` | —（整段上傳 P7 由 **Peter 與 road-inspection-app 的 Claude** 重新執行） |
+| 360 影像第七批 | 📄 **交接文件已備（2026-12-10）**：P7 發現約 1% 照片以檔案物件串流送出必失敗（`WinError 64`），改為從記憶體 bytes 送出；只改 `_post_picture_once`；仍不做真實上傳。文件：`2026-12-10-360-pano-batch7-upload-body-from-memory.md` | **Gemini**：Task 0、1 已派；完成並審查後由 **road-inspection-app 的 Claude** 用新版補傳 |
 
 ## 執行順序（一條線）
 
