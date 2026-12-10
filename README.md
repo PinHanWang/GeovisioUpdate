@@ -471,6 +471,7 @@ Studio 匯出全景 mp4 ＋ 原始 .insv
 | 從 Studio 匯出到上傳、驗證、公開、刪除的完整步驟與已知限制 | [docs/guides/360影像上傳操作手冊.md](docs/guides/360影像上傳操作手冊.md) |
 | 前處理 6 個指令與參數 | [src/video/README.md](src/video/README.md) |
 | 上傳程式的模式、護欄與 `[pano]` 設定表 | [src/pano/README.md](src/pano/README.md) |
+| 流程圖（Mermaid）：系統總覽、平面上傳、輸入格式、360 前處理、360 上傳與護欄、序列可見度 | [docs/diagrams/README.md](docs/diagrams/README.md) |
 | 設計決定與實測紀錄（P6、P7、預設值、合併與標籤） | [docs/plans/360影像上傳與影片前處理規劃.md](docs/plans/360影像上傳與影片前處理規劃.md)、[docs/reports/360單張上傳實測報告.md](docs/reports/360單張上傳實測報告.md) |
 
 ---
@@ -926,6 +927,7 @@ SPECIFIED_DATES=2025-08-29,2025-08-30,2025-09-01
 | 舊流程與 UploadSet 的差異、各種情況怎麼處理、兩種輸入格式的區別 | [docs/guides/上傳邏輯新舊對照.md](docs/guides/上傳邏輯新舊對照.md) |
 | 舊流程每一步做什麼、設定開關、使用方式 | [docs/guides/上傳流程說明.md](docs/guides/上傳流程說明.md) |
 | 兩種輸入格式的欄位規格 | [src/adapters/README.md](src/adapters/README.md) |
+| 各種上傳流程的流程圖與說明 | [docs/diagrams/README.md](docs/diagrams/README.md) |
 | 360 全景影像從匯出到上傳的完整操作 | [docs/guides/360影像上傳操作手冊.md](docs/guides/360影像上傳操作手冊.md) |
 | 某次正式機作業（升級、上傳、回填、實驗）的結果 | [docs/reports/](docs/reports/) |
 | 專案狀態與開發規範（給 Claude Code 與開發者） | [CLAUDE.md](CLAUDE.md) |

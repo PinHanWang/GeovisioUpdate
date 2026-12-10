@@ -10,6 +10,7 @@
 | 上傳現在怎麼運作、舊流程與 UploadSet 差在哪、各種情況怎麼處理 | [guides/上傳邏輯新舊對照.md](guides/上傳邏輯新舊對照.md) |
 | 舊流程（Collection + Items）每一步做什麼、設定開關、使用方式 | [guides/上傳流程說明.md](guides/上傳流程說明.md) |
 | 360 全景影像怎麼從 Studio 匯出一路上傳到 GeoVisio、失敗怎麼處理、怎麼公開與刪除 | [guides/360影像上傳操作手冊.md](guides/360影像上傳操作手冊.md) |
+| 各種上傳流程的流程圖與說明（Mermaid，只有 Markdown） | [diagrams/README.md](diagrams/README.md) |
 | 交工 CSV 與標準 JSONL 兩種輸入格式的欄位規格 | [../src/adapters/README.md](../src/adapters/README.md) |
 | 某次正式機作業（升級、上傳、回填、實驗）做了什麼、結果如何 | [reports/](reports/) |
 | 當初為什麼這樣設計、計畫長什麼樣 | [plans/](plans/) |
@@ -20,6 +21,7 @@
 | 資料夾 | 內容 | 性質 |
 |---|---|---|
 | `guides/` | 說明文件 | 現行，隨程式更新 |
+| `diagrams/` | 流程圖與說明（Mermaid） | 現行，改程式行為時同步更新 |
 | `reports/` | 已完成作業的執行報告 | 歷史紀錄，不再修改 |
 | `plans/` | 計畫與稽核 | 歷史紀錄，多已執行或被取代 |
 | `gemini-handoff/` | 交給 Gemini 執行的任務文件 | 檔名沿用英文，有自己的 README |
