@@ -42,6 +42,7 @@
 | 360 影像第六批 | ✅ **Task 0～2 完成並審查通過（2026-12-10，最後 commit `177e142`）**：P7 第 1 批發現的兩個修正：隱藏確認改以 `geovisio:visibility == "owner-only"` 判斷、重跑時重用註冊表內已建立的序列；仍不做真實上傳。文件：`2026-12-10-360-pano-batch6-p7-fixes.md` | —（整段上傳 P7 由 **Peter 與 road-inspection-app 的 Claude** 重新執行） |
 | 360 影像第七批 | ✅ **完成並審查通過（2026-12-10，commit `ee63485`）**：P7 發現約 1% 照片以檔案物件串流送出必失敗（`WinError 64`），改為從記憶體 bytes 送出；只改 `_post_picture_once`；仍不做真實上傳。文件：`2026-12-10-360-pano-batch7-upload-body-from-memory.md` | —（補傳由 **road-inspection-app 的 Claude** 執行） |
 | 360 影像第八批 | ✅ **完成並審查通過（2026-12-10，commit `f5aeff4`）**：P7 發現每種傳送方式約 1～2% 的照片會被連線中斷且失敗照片互不相同；連線層錯誤時重試在記憶體 bytes 與檔案串流之間輪流；只改 `_post_picture_once` 與重試迴圈；仍不做真實上傳。文件：`2026-12-10-360-pano-batch8-upload-method-fallback.md` | —（補傳由 **road-inspection-app 的 Claude** 執行） |
+| 360 影像第九批 | ✅ **完成並審查通過（2026-12-10，commit `b070b2e`）**：Peter 親自確認後，`allowed_ports` 預設改 `[3000]`、`blocked_ports` 改 `[5000, 5001, 5446]`、`hide_new_sequences` 改 `false`；其餘護欄與受保護清單不動；測試 346 通過、4 個既有失敗不變。已併入 main（`760c497`），本機標籤 `V2.17.0`，未 push。文件：`2026-12-10-360-pano-batch9-production-defaults.md` | — |
 
 ## 執行順序（一條線）
 
