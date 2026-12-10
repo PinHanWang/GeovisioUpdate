@@ -14,6 +14,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import aiohttp
+
 from src.config.settings import Settings
 from src.models.schema import SemanticTag, SequenceBatch, StandardAnnotation, StandardImageRecord
 from src.pano.guards import StateDirGuardError
@@ -24,6 +26,7 @@ from src.pano.jpeg_size import (
     read_jpeg_dimensions_from_stream,
 )
 from src.pano.uploader import (
+    MAX_PANO_IMAGE_BYTES,
     PanoImageUploader,
     PanoUploadRunner,
     PanoUploadStateStore,
@@ -388,6 +391,134 @@ class TestPanoFormAndUploader(unittest.IsolatedAsyncioTestCase):
     def test_state_store_rejects_empty_or_d_drive_state_dir(self):
         with self.assertRaises(StateDirGuardError):
             PanoUploadStateStore(Path(r"D:\bad_state"))
+
+    async def test_post_picture_sends_memory_bytes_not_file_object(self):
+        """第七批 Task 1：picture 欄位必須為記憶體 bytes，不得為已開啟的檔案物件，且欄位順序不變"""
+        with tempfile.TemporaryDirectory() as tmp:
+            raw_bytes = _make_minimal_jpeg(7680, 3840)
+            img = Path(tmp) / "20250527025015000_000000001.jpg"
+            img.write_bytes(raw_bytes)
+
+            captured_forms: list[aiohttp.FormData] = []
+
+            def _capture_post(url, data=None, headers=None, timeout=None):
+                captured_forms.append(data)
+                return _make_mock_response(202, {"id": "pic-mem-1"})
+
+            mock_api = MagicMock(base_url="http://192.168.61.1:13000", auth_config=None)
+            mock_api.wait_item_ready = AsyncMock(return_value=True)
+            mock_api.update_item_metadata = AsyncMock(return_value=True)
+            mock_session = MagicMock()
+            mock_session.post = MagicMock(side_effect=_capture_post)
+
+            uploader = PanoImageUploader(mock_api, mock_session, verified_base_url="http://192.168.61.1:13000")
+            res = await uploader.upload_one("col-1", _make_record(), img, preflight_checked=True)
+
+            self.assertEqual(res.status, "uploaded")
+            self.assertEqual(res.picture_id, "pic-mem-1")
+            self.assertEqual(len(captured_forms), 1)
+            form = captured_forms[0]
+            self.assertIsInstance(form, aiohttp.FormData)
+
+            # 檢查 FormData._fields：最後一筆應為 picture，其值為 bytes 且非檔案物件
+            field_names = [type_opts["name"] for type_opts, _headers, _val in form._fields]
+            self.assertEqual(field_names[-1], "picture")
+            self.assertEqual(field_names[0], "position")
+
+            pic_opts, pic_headers, pic_val = form._fields[-1]
+            self.assertIsInstance(pic_val, bytes)
+            self.assertNotIsInstance(pic_val, io.IOBase)
+            self.assertEqual(pic_val, raw_bytes)
+            self.assertEqual(pic_opts.get("filename"), img.name)
+            self.assertEqual(pic_headers.get("Content-Type"), "image/jpeg")
+
+    async def test_retry_rebuilds_fresh_form_data_with_complete_bytes(self):
+        """第七批 Task 1：重試時必須重新建立全新 FormData，第二次嘗試同樣送出完整 bytes"""
+        with tempfile.TemporaryDirectory() as tmp:
+            raw_bytes = _make_minimal_jpeg(7680, 3840)
+            img = Path(tmp) / "20250527025015000_000000001.jpg"
+            img.write_bytes(raw_bytes)
+
+            captured_forms: list[aiohttp.FormData] = []
+            attempt = {"n": 0}
+
+            def _flaky_post(url, data=None, headers=None, timeout=None):
+                attempt["n"] += 1
+                captured_forms.append(data)
+                if attempt["n"] == 1:
+                    raise aiohttp.ClientOSError(64, "指定的網路名稱無法使用")
+                return _make_mock_response(202, {"id": "pic-retry-mem-ok"})
+
+            mock_api = MagicMock(base_url="http://192.168.61.1:13000", auth_config=None)
+            mock_api.wait_item_ready = AsyncMock(return_value=True)
+            mock_api.update_item_metadata = AsyncMock(return_value=True)
+            mock_session = MagicMock()
+            mock_session.post = MagicMock(side_effect=_flaky_post)
+
+            with patch.object(Settings, "RETRY_ATTEMPTS", 3), \
+                 patch.object(Settings, "RETRY_MIN_WAIT", 0), \
+                 patch.object(Settings, "RETRY_MAX_WAIT", 0):
+                uploader = PanoImageUploader(mock_api, mock_session, verified_base_url="http://192.168.61.1:13000")
+                res = await uploader.upload_one("col-1", _make_record(), img, preflight_checked=True)
+
+            self.assertEqual(res.status, "uploaded")
+            self.assertEqual(res.picture_id, "pic-retry-mem-ok")
+            self.assertEqual(len(captured_forms), 2)
+            # 兩次嘗試絕不可重用同一個 FormData 實例
+            self.assertIsNot(captured_forms[0], captured_forms[1])
+            for form in captured_forms:
+                _opts, _hdrs, pic_val = form._fields[-1]
+                self.assertIsInstance(pic_val, bytes)
+                self.assertNotIsInstance(pic_val, io.IOBase)
+                self.assertEqual(pic_val, raw_bytes)
+
+    async def test_missing_file_returns_failed_without_unhandled_exception(self):
+        """第七批 Task 1：檔案不存在時回報失敗、不丟出未處理例外、不呼叫 POST"""
+        with tempfile.TemporaryDirectory() as tmp:
+            missing_img = Path(tmp) / "not_found.jpg"
+            mock_api = MagicMock(base_url="http://192.168.61.1:13000", auth_config=None)
+            mock_session = MagicMock()
+            uploader = PanoImageUploader(mock_api, mock_session, verified_base_url="http://192.168.61.1:13000")
+
+            # 1. 透過 upload_one
+            res = await uploader.upload_one("col-1", _make_record(), missing_img, preflight_checked=True)
+            self.assertEqual(res.status, "failed")
+            self.assertTrue(bool(res.error))
+            mock_session.post.assert_not_called()
+
+            # 2. 直接呼叫 _post_picture_once（模擬讀尺寸後檔案才被移除）
+            outcome, pic_id, err_msg = await uploader._post_picture_once(
+                "http://192.168.61.1:13000/api/collections/col-1/items",
+                [("position", "1")],
+                missing_img,
+                "missing_key",
+            )
+            self.assertEqual(outcome, "file_error")
+            self.assertIsNone(pic_id)
+            self.assertIn("不存在", err_msg or "")
+            mock_session.post.assert_not_called()
+
+    async def test_rejects_image_exceeding_50mb_limit_without_reading_into_memory(self):
+        """第七批 Task 1：超過 50 MB 上限的檔案必須在讀入記憶體前被拒絕且不呼叫 POST"""
+        self.assertEqual(MAX_PANO_IMAGE_BYTES, 50 * 1024 * 1024)
+        with tempfile.TemporaryDirectory() as tmp:
+            raw_bytes = _make_minimal_jpeg(7680, 3840)
+            img = Path(tmp) / "oversized_sim.jpg"
+            img.write_bytes(raw_bytes)
+            self.assertGreater(len(raw_bytes), 10)
+
+            mock_api = MagicMock(base_url="http://192.168.61.1:13000", auth_config=None)
+            mock_session = MagicMock()
+            uploader = PanoImageUploader(mock_api, mock_session, verified_base_url="http://192.168.61.1:13000")
+
+            # 以可調上限常數模擬超限（不建立 50 MB 大檔），並斷言未呼叫 read_bytes 與 session.post
+            with patch("src.pano.uploader.MAX_PANO_IMAGE_BYTES", 10), \
+                 patch.object(Path, "read_bytes", side_effect=AssertionError("超過上限不應呼叫 read_bytes")):
+                res = await uploader.upload_one("col-1", _make_record(), img, preflight_checked=True)
+
+            self.assertEqual(res.status, "failed")
+            self.assertIn("超過上限", res.error or "")
+            mock_session.post.assert_not_called()
 
 
 if __name__ == "__main__":

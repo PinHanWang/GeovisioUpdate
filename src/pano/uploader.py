@@ -42,6 +42,9 @@ from src.pano.registry import PanoCollectionRegistry
 
 logger = logging.getLogger(__name__)
 
+# 單張 360 照片讀入記憶體上傳之大小保護上限（50 MB；實際全景照約 2～4 MB）
+MAX_PANO_IMAGE_BYTES: int = 50 * 1024 * 1024
+
 STATE_FILENAME = "pano_upload_state.jsonl"
 
 
@@ -1081,54 +1084,88 @@ class PanoImageUploader:
                 headers["Authorization"] = f"Bearer {token}"
 
         try:
-            with image_path.open("rb") as img_file:
-                form_data = aiohttp.FormData()
-                for field_name, field_value in form_fields:
-                    form_data.add_field(field_name, field_value)
-                form_data.add_field(
-                    "picture",
-                    img_file,
-                    filename=image_path.name,
-                    content_type="image/jpeg",
-                )
+            file_size = image_path.stat().st_size
+        except FileNotFoundError:
+            msg = f"圖檔不存在，無法讀取: {image_path}"
+            logger.error("360 上傳 - %s (keyname=%s)", msg, keyname)
+            return "file_error", None, msg
+        except OSError as exc:
+            msg = f"無法取得圖檔大小 ({type(exc).__name__}): {exc}"
+            logger.error("360 上傳 - %s (keyname=%s)", msg, keyname)
+            return "file_error", None, msg
 
-                timeout = ClientTimeout(total=self.upload_timeout)
-                async with self.session.post(url, data=form_data, headers=headers, timeout=timeout) as resp:
-                    if resp.status in (200, 201, 202):
-                        picture_id: Optional[str] = None
-                        try:
-                            resp_json = await resp.json()
-                            if isinstance(resp_json, dict) and resp_json.get("id"):
-                                picture_id = str(resp_json["id"])
-                        except Exception:
-                            pass
-                        return "ok", picture_id, None
+        if file_size > MAX_PANO_IMAGE_BYTES:
+            msg = (
+                f"圖檔大小超過上限 ({file_size} bytes > {MAX_PANO_IMAGE_BYTES} bytes / "
+                f"{MAX_PANO_IMAGE_BYTES / (1024 * 1024):.1f} MB)，拒絕讀入記憶體上傳: {image_path.name}"
+            )
+            logger.error("360 上傳 - %s (keyname=%s)", msg, keyname)
+            return "file_error", None, msg
 
-                    if resp.status == 409:
-                        body = await resp.text()
-                        logger.info("360 上傳 - 照片已存在 (HTTP 409)，跳過: keyname=%s", keyname)
-                        raise ImageAlreadyExistsError(f"HTTP 409: {body[:200]}")
+        try:
+            image_bytes = image_path.read_bytes()
+        except (FileNotFoundError, OSError) as exc:
+            msg = f"讀取圖檔內容失敗 ({type(exc).__name__}): {exc}"
+            logger.error("360 上傳 - %s (keyname=%s)", msg, keyname)
+            return "file_error", None, msg
 
-                    if resp.status >= 500:
-                        body = await resp.text()
-                        logger.warning(
-                            "360 上傳 - 伺服器錯誤 (HTTP %d，將重試): keyname=%s, body=%s",
-                            resp.status,
-                            keyname,
-                            body[:200],
-                        )
-                        raise RetryableUploadError(f"HTTP {resp.status}: {body[:200]}")
+        if len(image_bytes) > MAX_PANO_IMAGE_BYTES:
+            msg = (
+                f"圖檔大小超過上限 ({len(image_bytes)} bytes > {MAX_PANO_IMAGE_BYTES} bytes)，"
+                f"拒絕上傳: {image_path.name}"
+            )
+            logger.error("360 上傳 - %s (keyname=%s)", msg, keyname)
+            return "file_error", None, msg
 
-                    # 其他 4xx：不重試，記錄前 200 字元並回報失敗
+        try:
+            # 每次嘗試（含 tenacity 重試）皆建立全新 FormData，並以記憶體 bytes 送出 picture 欄位
+            form_data = aiohttp.FormData()
+            for field_name, field_value in form_fields:
+                form_data.add_field(field_name, field_value)
+            form_data.add_field(
+                "picture",
+                image_bytes,
+                filename=image_path.name,
+                content_type="image/jpeg",
+            )
+
+            timeout = ClientTimeout(total=self.upload_timeout)
+            async with self.session.post(url, data=form_data, headers=headers, timeout=timeout) as resp:
+                if resp.status in (200, 201, 202):
+                    picture_id: Optional[str] = None
+                    try:
+                        resp_json = await resp.json()
+                        if isinstance(resp_json, dict) and resp_json.get("id"):
+                            picture_id = str(resp_json["id"])
+                    except Exception:
+                        pass
+                    return "ok", picture_id, None
+
+                if resp.status == 409:
                     body = await resp.text()
-                    snippet = body[:200]
-                    logger.error(
-                        "360 上傳 - 客戶端錯誤 (HTTP %d，不重試): keyname=%s, body=%s",
+                    logger.info("360 上傳 - 照片已存在 (HTTP 409)，跳過: keyname=%s", keyname)
+                    raise ImageAlreadyExistsError(f"HTTP 409: {body[:200]}")
+
+                if resp.status >= 500:
+                    body = await resp.text()
+                    logger.warning(
+                        "360 上傳 - 伺服器錯誤 (HTTP %d，將重試): keyname=%s, body=%s",
                         resp.status,
                         keyname,
-                        snippet,
+                        body[:200],
                     )
-                    return "client_error", None, f"HTTP {resp.status}: {snippet}"
+                    raise RetryableUploadError(f"HTTP {resp.status}: {body[:200]}")
+
+                # 其他 4xx：不重試，記錄前 200 字元並回報失敗
+                body = await resp.text()
+                snippet = body[:200]
+                logger.error(
+                    "360 上傳 - 客戶端錯誤 (HTTP %d，不重試): keyname=%s, body=%s",
+                    resp.status,
+                    keyname,
+                    snippet,
+                )
+                return "client_error", None, f"HTTP {resp.status}: {snippet}"
 
         except (ImageAlreadyExistsError, RetryableUploadError):
             raise
