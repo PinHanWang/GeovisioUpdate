@@ -433,23 +433,37 @@ class TestPanoFormAndUploader(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(pic_headers.get("Content-Type"), "image/jpeg")
 
     async def test_retry_rebuilds_fresh_form_data_with_complete_bytes(self):
-        """第七批 Task 1：重試時必須重新建立全新 FormData，第二次嘗試同樣送出完整 bytes"""
+        """第八批 Task 1（原第七批測試更新）：第 1 次 bytes 連線例外、第 2 次改為 stream 成功，兩次皆為全新 FormData 且內容相同"""
+        secret_token = "SECRET_BATCH8_NEVER_LOG_TOKEN_111"
         with tempfile.TemporaryDirectory() as tmp:
             raw_bytes = _make_minimal_jpeg(7680, 3840)
             img = Path(tmp) / "20250527025015000_000000001.jpg"
             img.write_bytes(raw_bytes)
 
             captured_forms: list[aiohttp.FormData] = []
+            captured_kinds: list[str] = []
+            captured_payloads: list[bytes] = []
             attempt = {"n": 0}
 
             def _flaky_post(url, data=None, headers=None, timeout=None):
                 attempt["n"] += 1
                 captured_forms.append(data)
+                _opts, _hdrs, pic_val = data._fields[-1]
+                if isinstance(pic_val, bytes):
+                    captured_kinds.append("bytes")
+                    captured_payloads.append(pic_val)
+                elif isinstance(pic_val, io.IOBase):
+                    captured_kinds.append("stream")
+                    captured_payloads.append(pic_val.read())
+                else:
+                    captured_kinds.append(type(pic_val).__name__)
+                    captured_payloads.append(b"")
                 if attempt["n"] == 1:
                     raise aiohttp.ClientOSError(64, "指定的網路名稱無法使用")
-                return _make_mock_response(202, {"id": "pic-retry-mem-ok"})
+                return _make_mock_response(202, {"id": "pic-retry-stream-ok"})
 
-            mock_api = MagicMock(base_url="http://192.168.61.1:13000", auth_config=None)
+            mock_api = MagicMock(base_url="http://192.168.61.1:13000", auth_config={"static_token": secret_token})
+            mock_api.get_token = AsyncMock(return_value=secret_token)
             mock_api.wait_item_ready = AsyncMock(return_value=True)
             mock_api.update_item_metadata = AsyncMock(return_value=True)
             mock_session = MagicMock()
@@ -459,18 +473,124 @@ class TestPanoFormAndUploader(unittest.IsolatedAsyncioTestCase):
                  patch.object(Settings, "RETRY_MIN_WAIT", 0), \
                  patch.object(Settings, "RETRY_MAX_WAIT", 0):
                 uploader = PanoImageUploader(mock_api, mock_session, verified_base_url="http://192.168.61.1:13000")
-                res = await uploader.upload_one("col-1", _make_record(), img, preflight_checked=True)
+                with self.assertLogs("src.pano.uploader", level=logging.DEBUG) as log_cap:
+                    res = await uploader.upload_one("col-1", _make_record(), img, preflight_checked=True)
 
             self.assertEqual(res.status, "uploaded")
-            self.assertEqual(res.picture_id, "pic-retry-mem-ok")
+            self.assertEqual(res.picture_id, "pic-retry-stream-ok")
             self.assertEqual(len(captured_forms), 2)
             # 兩次嘗試絕不可重用同一個 FormData 實例
             self.assertIsNot(captured_forms[0], captured_forms[1])
-            for form in captured_forms:
-                _opts, _hdrs, pic_val = form._fields[-1]
-                self.assertIsInstance(pic_val, bytes)
-                self.assertNotIsInstance(pic_val, io.IOBase)
-                self.assertEqual(pic_val, raw_bytes)
+            # 第 1 次 bytes、第 2 次 stream（檔案物件），內容逐位元組相同
+            self.assertEqual(captured_kinds, ["bytes", "stream"])
+            self.assertEqual(captured_payloads, [raw_bytes, raw_bytes])
+            # 日誌包含兩種方式與成功嘗試資訊，且絕不含 token
+            all_logs = "\n".join(log_cap.output)
+            self.assertIn("method=bytes", all_logs)
+            self.assertIn("method=stream", all_logs)
+            self.assertIn("attempt=2", all_logs)
+            self.assertNotIn(secret_token, all_logs)
+
+    async def test_retry_alternates_bytes_stream_bytes_on_connection_errors_and_exhaustion(self):
+        """第八批 Task 1：1:bytes → 2:stream → 3:bytes 輪流成功，以及三次皆中斷時重試耗盡回報失敗"""
+        secret_token = "SECRET_BATCH8_ALT_TOKEN_222"
+        with tempfile.TemporaryDirectory() as tmp:
+            raw_bytes = _make_minimal_jpeg(7680, 3840)
+            img = Path(tmp) / "20250527025015000_000000001.jpg"
+            img.write_bytes(raw_bytes)
+
+            mock_api = MagicMock(base_url="http://192.168.61.1:13000", auth_config={"static_token": secret_token})
+            mock_api.get_token = AsyncMock(return_value=secret_token)
+            mock_api.wait_item_ready = AsyncMock(return_value=True)
+            mock_api.update_item_metadata = AsyncMock(return_value=True)
+
+            with patch.object(Settings, "RETRY_ATTEMPTS", 3), \
+                 patch.object(Settings, "RETRY_MIN_WAIT", 0), \
+                 patch.object(Settings, "RETRY_MAX_WAIT", 0):
+                # (A) 第 1 次 bytes 連線例外、第 2 次 stream 斷線、第 3 次 bytes 成功
+                forms_a: list[aiohttp.FormData] = []
+                kinds_a: list[str] = []
+                payloads_a: list[bytes] = []
+                n_a = {"n": 0}
+
+                def _post_third_ok(url, data=None, headers=None, timeout=None):
+                    n_a["n"] += 1
+                    forms_a.append(data)
+                    _o, _h, pv = data._fields[-1]
+                    if isinstance(pv, bytes):
+                        kinds_a.append("bytes")
+                        payloads_a.append(pv)
+                    elif isinstance(pv, io.IOBase):
+                        kinds_a.append("stream")
+                        payloads_a.append(pv.read())
+                    if n_a["n"] == 1:
+                        raise aiohttp.ClientOSError(64, "指定的網路名稱無法使用")
+                    if n_a["n"] == 2:
+                        raise aiohttp.ServerDisconnectedError("server disconnected")
+                    return _make_mock_response(202, {"id": "pic-third-ok"})
+
+                sess_a = MagicMock()
+                sess_a.post = MagicMock(side_effect=_post_third_ok)
+                up_a = PanoImageUploader(mock_api, sess_a, verified_base_url="http://192.168.61.1:13000")
+                with self.assertLogs("src.pano.uploader", level=logging.DEBUG) as logs_a:
+                    res_a = await up_a.upload_one("col-1", _make_record(), img, preflight_checked=True)
+
+                self.assertEqual(res_a.status, "uploaded")
+                self.assertEqual(res_a.picture_id, "pic-third-ok")
+                self.assertEqual(len(forms_a), 3)
+                self.assertEqual(len({id(f) for f in forms_a}), 3)
+                self.assertEqual(kinds_a, ["bytes", "stream", "bytes"])
+                self.assertEqual(payloads_a, [raw_bytes, raw_bytes, raw_bytes])
+                joined_a = "\n".join(logs_a.output)
+                self.assertIn("attempt=3, method=bytes", joined_a)
+                self.assertIn("method=stream", joined_a)
+                self.assertNotIn(secret_token, joined_a)
+
+                # (B) 三次皆連線例外：重試耗盡回報失敗，順序同樣為 bytes -> stream -> bytes
+                kinds_b: list[str] = []
+
+                def _post_always_fail(url, data=None, headers=None, timeout=None):
+                    _o, _h, pv = data._fields[-1]
+                    kinds_b.append("bytes" if isinstance(pv, bytes) else "stream")
+                    raise aiohttp.ClientOSError(64, "指定的網路名稱無法使用")
+
+                sess_b = MagicMock()
+                sess_b.post = MagicMock(side_effect=_post_always_fail)
+                up_b = PanoImageUploader(mock_api, sess_b, verified_base_url="http://192.168.61.1:13000")
+                res_b = await up_b.upload_one("col-1", _make_record(), img, preflight_checked=True)
+
+                self.assertEqual(res_b.status, "failed")
+                self.assertEqual(sess_b.post.call_count, 3)
+                self.assertEqual(kinds_b, ["bytes", "stream", "bytes"])
+
+                # (C) 409 與 400 不重試且只用 bytes
+                kinds_409: list[str] = []
+
+                def _post_409(url, data=None, headers=None, timeout=None):
+                    _o, _h, pv = data._fields[-1]
+                    kinds_409.append("bytes" if isinstance(pv, bytes) else "stream")
+                    return _make_mock_response(409, text_body="dup")
+
+                sess_409 = MagicMock()
+                sess_409.post = MagicMock(side_effect=_post_409)
+                up_409 = PanoImageUploader(mock_api, sess_409, verified_base_url="http://192.168.61.1:13000")
+                r_409 = await up_409.upload_one("col-1", _make_record(), img, preflight_checked=True)
+                self.assertEqual(r_409.status, "skipped_409")
+                self.assertEqual(kinds_409, ["bytes"])
+
+                kinds_400: list[str] = []
+
+                def _post_400(url, data=None, headers=None, timeout=None):
+                    _o, _h, pv = data._fields[-1]
+                    kinds_400.append("bytes" if isinstance(pv, bytes) else "stream")
+                    return _make_mock_response(400, text_body="bad")
+
+                sess_400 = MagicMock()
+                sess_400.post = MagicMock(side_effect=_post_400)
+                up_400 = PanoImageUploader(mock_api, sess_400, verified_base_url="http://192.168.61.1:13000")
+                r_400 = await up_400.upload_one("col-1", _make_record(), img, preflight_checked=True)
+                self.assertEqual(r_400.status, "failed")
+                self.assertEqual(kinds_400, ["bytes"])
 
     async def test_missing_file_returns_failed_without_unhandled_exception(self):
         """第七批 Task 1：檔案不存在時回報失敗、不丟出未處理例外、不呼叫 POST"""
@@ -486,20 +606,22 @@ class TestPanoFormAndUploader(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(bool(res.error))
             mock_session.post.assert_not_called()
 
-            # 2. 直接呼叫 _post_picture_once（模擬讀尺寸後檔案才被移除）
-            outcome, pic_id, err_msg = await uploader._post_picture_once(
-                "http://192.168.61.1:13000/api/collections/col-1/items",
-                [("position", "1")],
-                missing_img,
-                "missing_key",
-            )
-            self.assertEqual(outcome, "file_error")
-            self.assertIsNone(pic_id)
-            self.assertIn("不存在", err_msg or "")
+            # 2. 直接呼叫 _post_picture_once（bytes 與 stream 皆安全回報 file_error）
+            for m in ("bytes", "stream"):
+                outcome, pic_id, err_msg = await uploader._post_picture_once(
+                    "http://192.168.61.1:13000/api/collections/col-1/items",
+                    [("position", "1")],
+                    missing_img,
+                    "missing_key",
+                    method=m,
+                )
+                self.assertEqual(outcome, "file_error")
+                self.assertIsNone(pic_id)
+                self.assertIn("不存在", err_msg or "")
             mock_session.post.assert_not_called()
 
     async def test_rejects_image_exceeding_50mb_limit_without_reading_into_memory(self):
-        """第七批 Task 1：超過 50 MB 上限的檔案必須在讀入記憶體前被拒絕且不呼叫 POST"""
+        """第七／八批 Task 1：超過 50 MB 上限的檔案於 bytes 與 stream 兩條路徑皆必須被拒絕且不呼叫 POST"""
         self.assertEqual(MAX_PANO_IMAGE_BYTES, 50 * 1024 * 1024)
         with tempfile.TemporaryDirectory() as tmp:
             raw_bytes = _make_minimal_jpeg(7680, 3840)
@@ -511,13 +633,30 @@ class TestPanoFormAndUploader(unittest.IsolatedAsyncioTestCase):
             mock_session = MagicMock()
             uploader = PanoImageUploader(mock_api, mock_session, verified_base_url="http://192.168.61.1:13000")
 
-            # 以可調上限常數模擬超限（不建立 50 MB 大檔），並斷言未呼叫 read_bytes 與 session.post
+            # 1. bytes 路徑（經由 upload_one）：不呼叫 read_bytes 與 session.post
             with patch("src.pano.uploader.MAX_PANO_IMAGE_BYTES", 10), \
                  patch.object(Path, "read_bytes", side_effect=AssertionError("超過上限不應呼叫 read_bytes")):
                 res = await uploader.upload_one("col-1", _make_record(), img, preflight_checked=True)
 
             self.assertEqual(res.status, "failed")
             self.assertIn("超過上限", res.error or "")
+            mock_session.post.assert_not_called()
+
+            # 2. stream 路徑（直接呼叫 _post_picture_once(method="stream")）：不呼叫 open 與 session.post
+            with patch("src.pano.uploader.MAX_PANO_IMAGE_BYTES", 10), \
+                 patch.object(Path, "open", side_effect=AssertionError("超過上限不應呼叫 open")):
+                outcome, pic_id, err_msg = await uploader._post_picture_once(
+                    "http://192.168.61.1:13000/api/collections/col-1/items",
+                    [("position", "1")],
+                    img,
+                    "oversized_stream",
+                    method="stream",
+                    attempt_number=2,
+                )
+
+            self.assertEqual(outcome, "file_error")
+            self.assertIsNone(pic_id)
+            self.assertIn("超過上限", err_msg or "")
             mock_session.post.assert_not_called()
 
 

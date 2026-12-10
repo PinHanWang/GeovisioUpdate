@@ -1063,117 +1063,207 @@ class PanoImageUploader:
         self.retry_max_wait: int = Settings.RETRY_MAX_WAIT
         self.item_ready_timeout: int = Settings.ITEM_READY_TIMEOUT
 
+    async def _handle_post_response(
+        self,
+        resp: aiohttp.ClientResponse,
+        *,
+        keyname: str,
+        method: str,
+        attempt_number: int,
+    ) -> Tuple[str, Optional[str], Optional[str]]:
+        """統一處理單次 POST 上傳之 HTTP 回應（200/201/202、409、5xx、其他 4xx）。"""
+        if resp.status in (200, 201, 202):
+            picture_id: Optional[str] = None
+            try:
+                resp_json = await resp.json()
+                if isinstance(resp_json, dict) and resp_json.get("id"):
+                    picture_id = str(resp_json["id"])
+            except Exception:
+                pass
+            logger.info(
+                "360 上傳 - 上傳成功: keyname=%s, attempt=%d, method=%s, picture_id=%s",
+                keyname,
+                attempt_number,
+                method,
+                picture_id,
+            )
+            return "ok", picture_id, None
+
+        if resp.status == 409:
+            body = await resp.text()
+            logger.info(
+                "360 上傳 - 照片已存在 (HTTP 409)，跳過: keyname=%s, attempt=%d, method=%s",
+                keyname,
+                attempt_number,
+                method,
+            )
+            raise ImageAlreadyExistsError(f"HTTP 409: {body[:200]}")
+
+        if resp.status >= 500:
+            body = await resp.text()
+            logger.warning(
+                "360 上傳 - 伺服器錯誤 (HTTP %d，將重試): keyname=%s, attempt=%d, method=%s, body=%s",
+                resp.status,
+                keyname,
+                attempt_number,
+                method,
+                body[:200],
+            )
+            raise RetryableUploadError(f"HTTP {resp.status}: {body[:200]}")
+
+        # 其他 4xx：不重試，記錄前 200 字元並回報失敗
+        body = await resp.text()
+        snippet = body[:200]
+        logger.error(
+            "360 上傳 - 客戶端錯誤 (HTTP %d，不重試): keyname=%s, attempt=%d, method=%s, body=%s",
+            resp.status,
+            keyname,
+            attempt_number,
+            method,
+            snippet,
+        )
+        return "client_error", None, f"HTTP {resp.status}: {snippet}"
+
     async def _post_picture_once(
         self,
         url: str,
         form_fields: Sequence[Tuple[str, str]],
         image_path: Path,
         keyname: str,
+        *,
+        method: str = "bytes",
+        attempt_number: int = 1,
     ) -> Tuple[str, Optional[str], Optional[str]]:
         """
         執行單次 POST 上傳嘗試。
 
+        Args:
+            method: 照片傳送方式，`"bytes"`（記憶體 bytes，預設）或 `"stream"`（檔案物件串流）。
+            attempt_number: 目前為第幾次嘗試（從 1 起算，供日誌記錄）。
+
         Returns:
-            `(outcome, picture_id, error_msg)` 其中 `outcome` 為 `"ok"` 或 `"client_error"`。
+            `(outcome, picture_id, error_msg)` 其中 `outcome` 為 `"ok"`、`"client_error"` 或 `"file_error"`。
             遇 409 拋 `ImageAlreadyExistsError`；遇 5xx 或網路例外拋 `RetryableUploadError`。
         """
+        if method not in ("bytes", "stream"):
+            raise ValueError(f"不支援的傳送方式: {method!r}（僅允許 'bytes' 或 'stream'）")
+
         headers: Dict[str, str] = {}
         if self.api_client.auth_config:
             token = await self.api_client.get_token()
             if token:
                 headers["Authorization"] = f"Bearer {token}"
 
+        # 50 MB 大小上限保護對 bytes 與 stream 兩條路徑皆先行檢查
         try:
             file_size = image_path.stat().st_size
         except FileNotFoundError:
             msg = f"圖檔不存在，無法讀取: {image_path}"
-            logger.error("360 上傳 - %s (keyname=%s)", msg, keyname)
+            logger.error("360 上傳 - %s (keyname=%s, attempt=%d, method=%s)", msg, keyname, attempt_number, method)
             return "file_error", None, msg
         except OSError as exc:
             msg = f"無法取得圖檔大小 ({type(exc).__name__}): {exc}"
-            logger.error("360 上傳 - %s (keyname=%s)", msg, keyname)
+            logger.error("360 上傳 - %s (keyname=%s, attempt=%d, method=%s)", msg, keyname, attempt_number, method)
             return "file_error", None, msg
 
         if file_size > MAX_PANO_IMAGE_BYTES:
             msg = (
                 f"圖檔大小超過上限 ({file_size} bytes > {MAX_PANO_IMAGE_BYTES} bytes / "
-                f"{MAX_PANO_IMAGE_BYTES / (1024 * 1024):.1f} MB)，拒絕讀入記憶體上傳: {image_path.name}"
+                f"{MAX_PANO_IMAGE_BYTES / (1024 * 1024):.1f} MB)，拒絕上傳: {image_path.name}"
             )
-            logger.error("360 上傳 - %s (keyname=%s)", msg, keyname)
+            logger.error("360 上傳 - %s (keyname=%s, attempt=%d, method=%s)", msg, keyname, attempt_number, method)
             return "file_error", None, msg
 
-        try:
-            image_bytes = image_path.read_bytes()
-        except (FileNotFoundError, OSError) as exc:
-            msg = f"讀取圖檔內容失敗 ({type(exc).__name__}): {exc}"
-            logger.error("360 上傳 - %s (keyname=%s)", msg, keyname)
-            return "file_error", None, msg
+        logger.debug(
+            "360 上傳 - 開始上傳嘗試: keyname=%s, attempt=%d, method=%s",
+            keyname,
+            attempt_number,
+            method,
+        )
+        timeout = ClientTimeout(total=self.upload_timeout)
 
-        if len(image_bytes) > MAX_PANO_IMAGE_BYTES:
-            msg = (
-                f"圖檔大小超過上限 ({len(image_bytes)} bytes > {MAX_PANO_IMAGE_BYTES} bytes)，"
-                f"拒絕上傳: {image_path.name}"
-            )
-            logger.error("360 上傳 - %s (keyname=%s)", msg, keyname)
-            return "file_error", None, msg
+        if method == "bytes":
+            try:
+                image_bytes = image_path.read_bytes()
+            except (FileNotFoundError, OSError) as exc:
+                msg = f"讀取圖檔內容失敗 ({type(exc).__name__}): {exc}"
+                logger.error("360 上傳 - %s (keyname=%s, attempt=%d, method=%s)", msg, keyname, attempt_number, method)
+                return "file_error", None, msg
 
-        try:
-            # 每次嘗試（含 tenacity 重試）皆建立全新 FormData，並以記憶體 bytes 送出 picture 欄位
-            form_data = aiohttp.FormData()
-            for field_name, field_value in form_fields:
-                form_data.add_field(field_name, field_value)
-            form_data.add_field(
-                "picture",
-                image_bytes,
-                filename=image_path.name,
-                content_type="image/jpeg",
-            )
-
-            timeout = ClientTimeout(total=self.upload_timeout)
-            async with self.session.post(url, data=form_data, headers=headers, timeout=timeout) as resp:
-                if resp.status in (200, 201, 202):
-                    picture_id: Optional[str] = None
-                    try:
-                        resp_json = await resp.json()
-                        if isinstance(resp_json, dict) and resp_json.get("id"):
-                            picture_id = str(resp_json["id"])
-                    except Exception:
-                        pass
-                    return "ok", picture_id, None
-
-                if resp.status == 409:
-                    body = await resp.text()
-                    logger.info("360 上傳 - 照片已存在 (HTTP 409)，跳過: keyname=%s", keyname)
-                    raise ImageAlreadyExistsError(f"HTTP 409: {body[:200]}")
-
-                if resp.status >= 500:
-                    body = await resp.text()
-                    logger.warning(
-                        "360 上傳 - 伺服器錯誤 (HTTP %d，將重試): keyname=%s, body=%s",
-                        resp.status,
-                        keyname,
-                        body[:200],
-                    )
-                    raise RetryableUploadError(f"HTTP {resp.status}: {body[:200]}")
-
-                # 其他 4xx：不重試，記錄前 200 字元並回報失敗
-                body = await resp.text()
-                snippet = body[:200]
-                logger.error(
-                    "360 上傳 - 客戶端錯誤 (HTTP %d，不重試): keyname=%s, body=%s",
-                    resp.status,
-                    keyname,
-                    snippet,
+            if len(image_bytes) > MAX_PANO_IMAGE_BYTES:
+                msg = (
+                    f"圖檔大小超過上限 ({len(image_bytes)} bytes > {MAX_PANO_IMAGE_BYTES} bytes)，"
+                    f"拒絕上傳: {image_path.name}"
                 )
-                return "client_error", None, f"HTTP {resp.status}: {snippet}"
+                logger.error("360 上傳 - %s (keyname=%s, attempt=%d, method=%s)", msg, keyname, attempt_number, method)
+                return "file_error", None, msg
 
+            try:
+                # 每次嘗試（含 tenacity 重試）皆建立全新 FormData，並以記憶體 bytes 送出 picture 欄位
+                form_data = aiohttp.FormData()
+                for field_name, field_value in form_fields:
+                    form_data.add_field(field_name, field_value)
+                form_data.add_field(
+                    "picture",
+                    image_bytes,
+                    filename=image_path.name,
+                    content_type="image/jpeg",
+                )
+                async with self.session.post(url, data=form_data, headers=headers, timeout=timeout) as resp:
+                    return await self._handle_post_response(
+                        resp,
+                        keyname=keyname,
+                        method=method,
+                        attempt_number=attempt_number,
+                    )
+            except (ImageAlreadyExistsError, RetryableUploadError):
+                raise
+            except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as exc:
+                logger.warning(
+                    "360 上傳 - 網路例外 (%s，將重試): keyname=%s, attempt=%d, method=%s, 錯誤=%s",
+                    type(exc).__name__,
+                    keyname,
+                    attempt_number,
+                    method,
+                    str(exc),
+                )
+                raise RetryableUploadError(f"{type(exc).__name__}: {exc}") from exc
+
+        # method == "stream"：開檔以串流檔案物件送出（每次嘗試建立全新 FormData）
+        try:
+            img_file = image_path.open("rb")
+        except (FileNotFoundError, OSError) as exc:
+            msg = f"開啟圖檔串流失敗 ({type(exc).__name__}): {exc}"
+            logger.error("360 上傳 - %s (keyname=%s, attempt=%d, method=%s)", msg, keyname, attempt_number, method)
+            return "file_error", None, msg
+
+        try:
+            with img_file:
+                form_data = aiohttp.FormData()
+                for field_name, field_value in form_fields:
+                    form_data.add_field(field_name, field_value)
+                form_data.add_field(
+                    "picture",
+                    img_file,
+                    filename=image_path.name,
+                    content_type="image/jpeg",
+                )
+                async with self.session.post(url, data=form_data, headers=headers, timeout=timeout) as resp:
+                    return await self._handle_post_response(
+                        resp,
+                        keyname=keyname,
+                        method=method,
+                        attempt_number=attempt_number,
+                    )
         except (ImageAlreadyExistsError, RetryableUploadError):
             raise
         except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as exc:
             logger.warning(
-                "360 上傳 - 網路例外 (%s，將重試): keyname=%s, 錯誤=%s",
+                "360 上傳 - 網路例外 (%s，將重試): keyname=%s, attempt=%d, method=%s, 錯誤=%s",
                 type(exc).__name__,
                 keyname,
+                attempt_number,
+                method,
                 str(exc),
             )
             raise RetryableUploadError(f"{type(exc).__name__}: {exc}") from exc
@@ -1409,14 +1499,23 @@ class PanoImageUploader:
             reraise=True,
         )
 
+        outcome: str = "client_error"
+        picture_id: Optional[str] = None
+        err_msg: Optional[str] = None
         try:
-            outcome, picture_id, err_msg = await retryer(
-                self._post_picture_once,
-                url,
-                form_fields,
-                image_path,
-                keyname,
-            )
+            async for attempt in retryer:
+                with attempt:
+                    attempt_no = attempt.retry_state.attempt_number
+                    # 奇數次用記憶體 bytes、偶數次改用檔案串流（1:bytes → 2:stream → 3:bytes → ...）
+                    upload_method = "bytes" if (attempt_no % 2 == 1) else "stream"
+                    outcome, picture_id, err_msg = await self._post_picture_once(
+                        url,
+                        form_fields,
+                        image_path,
+                        keyname,
+                        method=upload_method,
+                        attempt_number=attempt_no,
+                    )
         except ImageAlreadyExistsError:
             return UploadResult(keyname=keyname, status="skipped_409", collection_id=collection_id)
         except RetryableUploadError as exc:

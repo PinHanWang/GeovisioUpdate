@@ -18,7 +18,7 @@
 | **上傳前檢查** | 無 | 批次非同步 `exiftool -json -n` 檢查 GPS、拍攝時間、XMP `GPano`（與實際尺寸一致）及方向，於 `create_collection` 前執行，任一缺失即拒絕上傳 |
 | **辨識框 (annotations)** | 支援上傳與回填 | 上傳並 `ready` 後寫入（`[pano] write_annotations` 預設 `true`，單張上限 `max_annotations_per_picture=100`）；單框失敗不中止整張 |
 | **上傳流程** | 支援 legacy 與 UploadSet | 僅使用 Collection ＋ Items 舊流程（不使用 UploadSet） |
-| **照片傳送方式** | 檔案物件串流 | 照片以記憶體 bytes 送出（單張上限 50 MB），原因與 P7 實測見 `docs/gemini-handoff/2026-12-10-360-pano-batch7-upload-body-from-memory.md` |
+| **照片傳送方式** | 檔案物件串流 | 預設以記憶體 bytes 送出（單張上限 50 MB），遇連線層錯誤重試時於 bytes 與檔案串流（stream）間輪流切換；原因與 P7 實測見 `docs/gemini-handoff/2026-12-10-360-pano-batch7-upload-body-from-memory.md` 與 `docs/gemini-handoff/2026-12-10-360-pano-batch8-upload-method-fallback.md` |
 
 ## 命令列用法
 
