@@ -6,6 +6,7 @@ GeoVisio API 客戶端模組 (重構優化版)
 - 支援外部 Session 注入，解決連線池資源洩漏。
 - 統一請求處理機制。
 - 強化資源清理與錯誤日誌。
+- 支援 GeoVisio 2.9.0 Sequence Semantics、Picture Semantics / Heading 與 Object Annotations 新增與修改。
 """
 
 import json
@@ -16,6 +17,7 @@ from pathlib import Path
 from typing import Optional, List, Dict, Any
 import aiohttp
 import aiofiles
+from tenacity import AsyncRetrying, RetryError, retry_if_result, stop_after_delay, wait_exponential
 
 # 從獨立模組導入異常類別
 try:
@@ -45,7 +47,7 @@ class GeoVisioAPIClient:
         session: 外部傳入的 aiohttp.ClientSession 實例
     """
     
-    def __init__(self, base_url: str, session: aiohttp.ClientSession, auth_config: Optional[Dict] = None):
+    def __init__(self, base_url: str, session: aiohttp.ClientSession, auth_config: Optional[Dict] = None, dry_run: Optional[bool] = None):
         """
         初始化 API 客戶端
         
@@ -57,6 +59,7 @@ class GeoVisioAPIClient:
         self.base_url = base_url.rstrip('/')
         self.session = session
         self.auth_config = auth_config
+        self.dry_run: bool = dry_run if dry_run is not None else Settings.BACKFILL_DRY_RUN
         
         # OAuth token 狀態
         self._access_token: Optional[str] = None
@@ -64,7 +67,10 @@ class GeoVisioAPIClient:
         
         # 修正編碼問題
         self.headers = {"Accept-Encoding": "gzip, deflate, identity"}
-        
+
+        # Collection 清單快取 (供續傳查詢重用，避免同一次執行內重複全量拉取)
+        self._collections_cache: Optional[Dict] = None
+
         if auth_config:
             logger.info("API 客戶端 - 初始化完成, URL: %s, 認證: 啟用 (static token)", self.base_url)
         else:
@@ -98,7 +104,17 @@ class GeoVisioAPIClient:
     async def _request(self, method: str, path: str, **kwargs) -> Optional[Any]:
         """
         統一請求處理封裝（帶 OAuth 認證）
+
+        傳入 `quiet=True` 時，失敗只記 DEBUG 不記 ERROR（供輪詢使用：照片處理中時
+        GeoVisio 2.9.0 回 `102 PROCESSING`，aiohttp 無法解析，屬於預期的「還沒好」）。
         """
+        quiet = kwargs.pop("quiet", False)
+        fail_log = logger.debug if quiet else logger.error
+
+        if self.dry_run and method.upper() in ("POST", "PATCH", "PUT", "DELETE"):
+            logger.debug("[DRY-RUN] API 客戶端最底層已攔截寫入請求: %s %s", method, path)
+            return {}
+
         url = f"{self.base_url}{path}"
         # 合併全域 headers
         kwargs['headers'] = {**self.headers, **kwargs.get('headers', {})}
@@ -119,7 +135,9 @@ class GeoVisioAPIClient:
                     if token:
                         kwargs['headers']['Authorization'] = f"Bearer {token}"
                         async with self.session.request(method, url, **kwargs) as retry_resp:
-                            if retry_resp.status in [200, 201, 202]:
+                            if retry_resp.status in [200, 201, 202, 204]:
+                                if retry_resp.status == 204:
+                                    return {}
                                 return await retry_resp.json()
                             error_text = await retry_resp.text()
                             logger.error(
@@ -131,17 +149,19 @@ class GeoVisioAPIClient:
                         logger.error("API 請求失敗 - 無法取得 token")
                         return None
                 
-                if response.status in [200, 201, 202]:
+                if response.status in [200, 201, 202, 204]:
+                    if response.status == 204:
+                        return {}
                     return await response.json()
                 else:
                     error_text = await response.text()
-                    logger.error(
+                    fail_log(
                         "API 請求失敗 - Method: %s, Path: %s, Status: %d, Error: %s",
                         method, path, response.status, error_text
                     )
                     return None
         except Exception as e:
-            logger.error("API 請求發生異常 - Path: %s, Error: %s", path, str(e))
+            fail_log("API 請求發生異常 - Path: %s, Error: %s", path, str(e))
             return None
 
     async def _save_json_output(self, data: Dict, filename: str):
@@ -157,12 +177,95 @@ class GeoVisioAPIClient:
         except Exception as e:
             logger.warning("無法儲存 API 快取檔案: %s", str(e))
 
-    async def get_all_collections(self) -> Optional[Dict]:
-        """取得所有 Collection"""
-        data = await self._request("GET", "/api/collections")
-        if data:
-            await self._save_json_output(data, 'all_collections.json')
-        return data
+    async def get_all_collections(
+        self,
+        use_cache: bool = False,
+        max_pages: int = 100,
+    ) -> Optional[Dict]:
+        """
+        取得所有 Collection（跟隨 STAC `links` 中的 `rel="next"` 分頁）
+
+        Args:
+            use_cache: True 時若本次執行已快取過，直接回傳快取結果，
+                不再重新拉取。適用於同一次執行內只需要「已存在的 Collection 清單」
+                的場景 (例如續傳搜尋)，本次執行才建立的 Collection 不會出現在快取中，
+                但那些 Collection 本來就不會被續傳搜尋用到。
+            max_pages: 最大分頁拉取上限，防止異常連結造成無窮迴圈。
+        """
+        if use_cache and self._collections_cache is not None:
+            return self._collections_cache
+
+        from urllib.parse import parse_qs, urlparse
+
+        all_collections: List[Dict[str, Any]] = []
+        seen_ids: set = set()
+        first_page_data: Optional[Dict[str, Any]] = None
+        last_links: List[Dict[str, Any]] = []
+        params: Optional[Dict[str, str]] = None
+        visited_next_urls: set = set()
+        page_count = 0
+        partial_failure = False
+
+        while True:
+            page_count += 1
+            if params:
+                data = await self._request("GET", "/api/collections", params=params)
+            else:
+                data = await self._request("GET", "/api/collections")
+
+            if not data:
+                if first_page_data is None:
+                    return None
+                logger.warning(
+                    "API 查詢 - get_all_collections 第 %d 頁請求失敗，結果不完整且不寫入快取 (累計 %d 筆)",
+                    page_count,
+                    len(all_collections),
+                )
+                partial_failure = True
+                break
+
+            if first_page_data is None:
+                first_page_data = dict(data)
+
+            for col in data.get("collections", []):
+                col_id = col.get("id")
+                if col_id is not None:
+                    if col_id in seen_ids:
+                        continue
+                    seen_ids.add(col_id)
+                all_collections.append(col)
+
+            links = data.get("links", [])
+            last_links = links
+            next_link = next((l for l in links if l.get("rel") == "next"), None)
+            if not next_link:
+                break
+
+            next_url = next_link.get("href", "")
+            if not next_url or next_url in visited_next_urls:
+                break
+
+            if page_count >= max_pages:
+                logger.warning(
+                    "API 查詢 - get_all_collections 已達最大頁數上限 (%d 頁，累計 %d 筆)，停止繼續分頁拉取",
+                    max_pages,
+                    len(all_collections),
+                )
+                break
+
+            visited_next_urls.add(next_url)
+            parsed = urlparse(next_url)
+            params = {k: v[0] for k, v in parse_qs(parsed.query).items()}
+            if not params:
+                break
+
+        result = dict(first_page_data)
+        result["collections"] = all_collections
+        result["links"] = last_links
+        await self._save_json_output(result, 'all_collections.json')
+        if not partial_failure:
+            self._collections_cache = result
+        return result
     
     async def get_collection_by_id(self, collection_id: str) -> Optional[Dict]:
         """取得指定 Collection 的詳細資訊"""
@@ -174,36 +277,211 @@ class GeoVisioAPIClient:
     async def create_collection(
         self,
         title: str,
-        description: str,
-        keywords: List[str],
+        description: Optional[str] = None,
+        keywords: Optional[List[str]] = None,
         bbox: Optional[List[float]] = None,
         start_time: Optional[str] = None
     ) -> Optional[str]:
-        """創建 Collection"""
-        if keywords is None:
-            keywords = ['upload', 'api']
-        
-        # 建立 extent 結構
-        extent = {
-            "spatial": {"bbox": [bbox]} if bbox else None,
-            "temporal": {"interval": [[start_time, None]]} if start_time else {"interval": [[None, None]]}
-        }
-        # 移除 None 值
-        extent = {k: v for k, v in extent.items() if v is not None}
-        
-        payload = {
-            "title": title,
-            "description": description,
-            "license": "proprietary",
-            "keywords": keywords,
-            "extent": extent
-        }
+        """
+        創建 Collection (對齊 GeoVisio 2.9.0 `GeoVisioPostCollection` 規格，僅需 `title`)
+        保留其餘選填參數以維持向下相容。
+        """
+        payload = {"title": title}
         
         data = await self._request("POST", "/api/collections", json=payload)
         if data and "id" in data:
             logger.info("API 請求 - Collection 已創建: %s", data["id"])
             return data["id"]
         return None
+
+    async def update_collection_semantics(
+        self,
+        collection_id: str,
+        semantics: List[Dict[str, str]],
+        relative_heading: Optional[int] = None,
+    ) -> bool:
+        """
+        更新序列 (Collection) 層級的語意標籤 (`PATCH /api/collections/{collectionId}`)
+
+        Args:
+            collection_id: Collection UUID
+            semantics: `[{"key": "...", "value": "...", "action": "add"|"delete"}]`
+            relative_heading: 可選的相對角度修正 (-180 ~ 180)
+        """
+        if not collection_id or (not semantics and relative_heading is None):
+            return True
+
+        payload: Dict[str, Any] = {}
+        if semantics:
+            payload["semantics"] = semantics
+        if relative_heading is not None:
+            payload["relative_heading"] = int(relative_heading)
+
+        data = await self._request(
+            "PATCH",
+            f"/api/collections/{collection_id}",
+            json=payload,
+            headers={"Content-Type": "application/json"},
+        )
+        if data is not None:
+            logger.debug(
+                "API 請求 - Collection %s Semantics 更新成功 (%d 筆標籤操作)",
+                collection_id,
+                len(semantics),
+            )
+            return True
+        return False
+
+    async def wait_item_ready(
+        self,
+        collection_id: str,
+        item_id: str,
+        timeout: Optional[float] = None,
+        initial_wait: float = 0.5,
+        max_wait: float = 4.0,
+    ) -> bool:
+        """
+        等待照片處理完成 (`geovisio:status` 變成 `ready`)。
+
+        GeoVisio 2.9.0 對處理中 (waiting-for-process) 的照片會拒絕任何 PATCH，
+        所以上傳後要先等到 ready 才能寫屬性。用 tenacity 指數退避輪詢。
+
+        Returns:
+            True: 已 ready（dry-run 直接回傳 True）
+            False: 照片 broken、逾時，或查詢持續失敗
+        """
+        if self.dry_run:
+            return True
+        if not collection_id or not item_id:
+            return False
+
+        timeout = Settings.ITEM_READY_TIMEOUT if timeout is None else timeout
+
+        async def _status() -> Optional[str]:
+            data = await self._request(
+                "GET", f"/api/collections/{collection_id}/items/{item_id}", quiet=True
+            )
+            if not isinstance(data, dict):
+                return None  # 處理中 (102) 或查詢失敗，視為未就緒繼續輪詢
+            return (data.get("properties") or {}).get("geovisio:status")
+
+        retryer = AsyncRetrying(
+            stop=stop_after_delay(timeout),
+            wait=wait_exponential(multiplier=initial_wait, max=max_wait),
+            retry=retry_if_result(lambda status: status not in ("ready", "broken")),
+        )
+        try:
+            status = await retryer(_status)
+        except RetryError:
+            logger.warning("API 請求 - Item %s 在 %s 秒內未處理完成", item_id, timeout)
+            return False
+        if status == "broken":
+            logger.warning("API 請求 - Item %s 處理失敗 (broken)", item_id)
+        return status == "ready"
+
+    async def update_item_metadata(
+        self,
+        collection_id: str,
+        item_id: str,
+        semantics: Optional[List[Dict[str, str]]] = None,
+        heading: Optional[int] = None,
+        visible: Optional[bool] = None,
+    ) -> bool:
+        """
+        更新單張照片 (Item) 的語意標籤或車頭方位角 (`PATCH /api/collections/{collectionId}/items/{itemId}`)
+
+        Args:
+            collection_id: Collection UUID
+            item_id: Picture UUID
+            semantics: `[{"key": "...", "value": "...", "action": "add"|"delete"}]`
+            heading: 車頭方位角 (0 ~ 360 整數度數，北為 0，東為 90)
+            visible: 是否公開可見
+        """
+        if not collection_id or not item_id:
+            return False
+
+        payload: Dict[str, Any] = {}
+        if semantics:
+            payload["semantics"] = semantics
+        if heading is not None:
+            payload["heading"] = max(0, min(360, int(round(heading))))
+        if visible is not None:
+            payload["visible"] = str(bool(visible)).lower()
+
+        if not payload:
+            return True
+
+        data = await self._request(
+            "PATCH",
+            f"/api/collections/{collection_id}/items/{item_id}",
+            json=payload,
+            headers={"Content-Type": "application/json"},
+        )
+        if data is not None:
+            logger.debug(
+                "API 請求 - Item %s 屬性更新成功 (semantics=%d, heading=%s)",
+                item_id,
+                len(semantics) if semantics else 0,
+                heading,
+            )
+            return True
+        return False
+
+    async def create_item_annotation(
+        self,
+        collection_id: str,
+        item_id: str,
+        shape: Any,
+        semantics: List[Dict[str, str]],
+    ) -> Optional[Dict[str, Any]]:
+        """
+        為照片新增物件外框 (BBox) 或語意分割多邊形 (Polygon) 標註
+        (`POST /api/collections/{collectionId}/items/{itemId}/annotations`)
+
+        Args:
+            collection_id: Collection UUID
+            item_id: Picture UUID
+            shape: `[minx, miny, maxx, maxy]` 像素整數陣列或 GeoJSON Polygon
+            semantics: `[{"key": "...", "value": "...", "action": "add"}]`
+        """
+        if not collection_id or not item_id or not shape or not semantics:
+            return None
+
+        payload = {
+            "shape": shape,
+            "semantics": semantics,
+        }
+        return await self._request(
+            "POST",
+            f"/api/collections/{collection_id}/items/{item_id}/annotations",
+            json=payload,
+            headers={"Content-Type": "application/json"},
+        )
+
+    async def patch_item_annotation(
+        self,
+        collection_id: str,
+        item_id: str,
+        annotation_id: str,
+        semantics: List[Dict[str, str]],
+    ) -> bool:
+        """
+        更新或刪除既有的物件標註 (`PATCH /api/collections/{collectionId}/items/{itemId}/annotations/{annotationId}`)
+
+        註：在 GeoVisio 2.9.0 中，當把某個 Annotation 現有的所有 semantics 都以 `{"action": "delete"}` 送出時，
+        GeoVisio 會自動刪除該空 Annotation 並回傳 `204`。
+        """
+        if not collection_id or not item_id or not annotation_id or not semantics:
+            return False
+
+        payload = {"semantics": semantics}
+        res = await self._request(
+            "PATCH",
+            f"/api/collections/{collection_id}/items/{item_id}/annotations/{annotation_id}",
+            json=payload,
+            headers={"Content-Type": "application/json"},
+        )
+        return res is not None
     
     async def health_check(self) -> bool:
         """檢查 GeoVisio API 健康狀態"""
@@ -307,7 +585,7 @@ class GeoVisioAPIClient:
         """
         根據 Sequence ID 和日期搜尋對應的 Collection
         
-        用於續傳：在 API 中搜尋包含特定 Sequence ID 和日期的 Collection。
+        用於續傳 fallback（無資料庫連線時）：在 API 中同時搜尋 title 與 keywords。
         
         Args:
             seq_id: 序列 ID
@@ -317,26 +595,28 @@ class GeoVisioAPIClient:
             Collection 字典，或 None
         """
         try:
-            data = await self.get_all_collections()
+            data = await self.get_all_collections(use_cache=True)
             if not data:
                 return None
             
             collections = data.get('collections', [])
             
-            # 在 keywords 中搜尋包含 Sequence ID 和日期的 Collection
             for col in collections:
+                title_text = str(col.get('title', ''))
                 keywords = col.get('keywords', [])
-                keywords_text = ' '.join(keywords)
+                keywords_text = ' '.join(keywords) if isinstance(keywords, list) else str(keywords)
+                combined_text = f"{title_text} {keywords_text}"
                 
-                # 檢查是否包含 Sequence ID 和日期
-                # keywords 格式範例: "交工案第一分案資料蒸集(10米以上道路) Date: 2025-06-01; Sequence ID: 36"
-                if f"Sequence ID: {seq_id}" in keywords_text or f"Sequence ID:{seq_id}" in keywords_text:
-                    if str(collection_date) in keywords_text:
-                        logger.info(
-                            "API 查詢 - 找到匹配 Collection: ID=%s, SeqID=%s, Date=%s",
-                            col.get('id'), seq_id, collection_date
-                        )
-                        return col
+                # 檢查 title 或 keywords 是否包含 Sequence ID 和日期
+                if (
+                    f"Sequence ID: {seq_id}" in combined_text
+                    or f"Sequence ID:{seq_id}" in combined_text
+                ) and str(collection_date) in combined_text:
+                    logger.info(
+                        "API 查詢 - 找到匹配 Collection: ID=%s, SeqID=%s, Date=%s",
+                        col.get('id'), seq_id, collection_date
+                    )
+                    return col
             
             logger.debug(
                 "API 查詢 - 未找到匹配的 Collection: SeqID=%s, Date=%s",
@@ -347,6 +627,129 @@ class GeoVisioAPIClient:
         except Exception as e:
             logger.error("API 查詢 - 搜尋 Collection 失敗: %s", str(e))
             return None
+
+    # ========================================
+    # UploadSet 一階段上傳端點封裝
+    # ========================================
+    async def create_upload_set(
+        self,
+        title: str,
+        estimated_nb_files: int | None = None,
+        semantics: list[dict[str, Any]] | None = None,
+        metadata: dict[str, Any] | None = None,
+        relative_heading: float | None = None,
+        visibility: str | None = None,
+    ) -> dict[str, Any] | None:
+        """
+        建立 UploadSet (一階段上傳用)
+        
+        固定帶 no_split: true, no_deduplication: true
+        """
+        payload: dict[str, Any] = {
+            "title": title,
+            "no_split": True,
+            "no_deduplication": True,
+        }
+        if estimated_nb_files is not None:
+            payload["estimated_nb_files"] = estimated_nb_files
+        if semantics:
+            payload["semantics"] = semantics
+        if metadata:
+            payload["metadata"] = metadata
+        if relative_heading is not None:
+            payload["relative_heading"] = int(round(relative_heading))
+        if visibility:
+            payload["visibility"] = visibility
+
+        return await self._request("POST", "/api/upload_sets", json=payload)
+
+    async def get_upload_set(
+        self,
+        upload_set_id: str,
+        quiet: bool = False,
+    ) -> dict[str, Any] | None:
+        """取得 UploadSet 詳細狀態與關聯序列"""
+        return await self._request("GET", f"/api/upload_sets/{upload_set_id}", quiet=quiet)
+
+    async def complete_upload_set(
+        self,
+        upload_set_id: str,
+    ) -> dict[str, Any] | None:
+        """標記 UploadSet 檔案已全數上傳完成，觸發背景序列派送處理"""
+        return await self._request("POST", f"/api/upload_sets/{upload_set_id}/complete")
+
+    async def list_upload_set_files(
+        self,
+        upload_set_id: str,
+    ) -> dict[str, Any] | None:
+        """取得 UploadSet 伺服器端已接收的檔案清單 (GET /api/upload_sets/{id}/files)"""
+        return await self._request("GET", f"/api/upload_sets/{upload_set_id}/files")
+
+    async def find_open_upload_set(
+        self,
+        first_keyname: str,
+        max_pages: int = 10,
+    ) -> dict[str, Any] | None:
+        """
+        以序列第一張照片 KeyName 找回未派送的進行中 UploadSet。
+        
+        使用 GET /api/users/me/upload_sets?limit=100 翻頁查詢 metadata 內
+        tms_first_keyname 相符且未派送 (dispatched=false) 的項目。
+        若有多筆相符，取最新的一筆並記錄 warning。
+        """
+        from urllib.parse import parse_qs, urlparse
+
+        matched_sets: list[dict[str, Any]] = []
+        params: dict[str, Any] = {"limit": 100}
+        visited_urls: set = set()
+        page_count = 0
+
+        while True:
+            page_count += 1
+            data = await self._request("GET", "/api/users/me/upload_sets", params=params)
+            if not data:
+                break
+
+            upload_sets = data.get("upload_sets", [])
+            for us in upload_sets:
+                if us.get("dispatched") is True:
+                    continue
+                meta = us.get("metadata") or {}
+                if meta.get("tms_first_keyname") == first_keyname:
+                    matched_sets.append(us)
+
+            links = data.get("links", [])
+            next_link = next((l for l in links if l.get("rel") == "next"), None)
+            if not next_link:
+                break
+
+            next_url = next_link.get("href", "")
+            if not next_url or next_url in visited_urls or page_count >= max_pages:
+                break
+
+            visited_urls.add(next_url)
+            parsed = urlparse(next_url)
+            next_params = {k: v[0] for k, v in parse_qs(parsed.query).items()}
+            if not next_params:
+                break
+            params = next_params
+
+        if not matched_sets:
+            return None
+
+        if len(matched_sets) == 1:
+            return matched_sets[0]
+
+        # 多筆相符時，取建立時間最新者
+        matched_sets.sort(key=lambda x: str(x.get("created_at", "")), reverse=True)
+        chosen = matched_sets[0]
+        logger.warning(
+            "API 查詢 - find_open_upload_set 找到 %d 筆未派送 UploadSet (keyname=%s)，取最新的一筆 ID=%s",
+            len(matched_sets),
+            first_keyname,
+            chosen.get("id"),
+        )
+        return chosen
 
 # ========================================
 # 向後相容函數 (修正：這些函數現在應僅作為快速 Entry Point，不建議高頻使用)
@@ -360,33 +763,3 @@ async def _get_compat_client():
         session=session
     )
     return client, session
-
-# import warnings
-
-# async def create_collection(title, description, keywords, bbox=None, start_time=None):
-#     """向後相容函數 - 建議使用 GeoVisioAPIClient 類別"""
-#     warnings.warn(
-#         "create_collection() 將在未來版本移除，請使用 GeoVisioAPIClient 類別",
-#         DeprecationWarning,
-#         stacklevel=2
-
-#     )
-#     client, session = await _get_compat_client()
-#     try:
-#         return await client.create_collection(title, description, keywords, bbox, start_time)
-#     finally:
-#         await session.close()
-
-# async def get_all_collections():
-#     client, session = await _get_compat_client()
-#     try:
-#         return await client.get_all_collections()
-#     finally:
-#         await session.close()
-
-# async def get_collection_by_items_id(collection_id):
-#     client, session = await _get_compat_client()
-#     try:
-#         return await client.get_collection_by_id(collection_id)
-#     finally:
-#         await session.close()

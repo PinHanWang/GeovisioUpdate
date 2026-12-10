@@ -1,0 +1,211 @@
+# ============================================================
+# GeoVisio 上傳系統 - 可調校參數預設值
+# ============================================================
+# 此檔案管理所有「可調校」的參數預設值。
+# 若需在特定部署環境覆蓋，可在 .env 中設定對應的環境變數。
+# 優先順序：.env 環境變數 > config.toml > 程式碼內建預設值
+# ============================================================
+
+# ============================================================
+# 上傳核心參數
+# ============================================================
+[upload]
+# 執行模式："upload"（標準上傳與續傳）或 "backfill"（針對已上傳照片補寫/更新方位角、Semantics 與 Annotations）
+pipeline_mode = "upload"
+
+# 資料來源轉接器："tms_csv"（交工案 CSV，預設）或 "standard"（標準 JSONL／JSON）；命令列 --adapter 優先
+input_adapter = "tms_csv"
+
+# 預設影像像素寬高（用於將正規化 xc, yc, w, h 轉為像素外框時的預設值）
+default_image_width = 1920
+default_image_height = 1080
+
+# 最大並發上傳數（影響速度的關鍵參數）
+#   保守: 5 | 標準: 10-15 | 激進: 20
+max_concurrent = 10
+
+# 單張圖片上傳超時（秒）
+timeout = 60
+
+# 上傳後等待照片處理完成才寫入屬性的最長秒數
+#   GeoVisio 2.9.0 對處理中的照片拒絕任何 PATCH；逾時則略過該張的屬性寫入並記為失敗
+item_ready_timeout = 60
+
+# 續傳時重用既有 Collection 的時間容許值（秒）
+#   既有 Collection 內若有照片的拍攝時間落在本序列時間範圍（前後各加此秒數）之外，視為別批資料，不重用
+#   避免不同 CSV 的序列標題相同（日期＋序列編號）而被誤併入同一個 Collection
+collection_reuse_time_margin = 600
+
+# 序列間延遲（秒）—— 同一天內不同序列的間隔
+sequence_delay = 2
+
+# 日期組間延遲（秒）—— 不同日期間的間隔
+#   保守: 300 | 標準: 60-120 | 激進: 30
+batch_delay = 120
+
+# UploadSet 模式專用設定
+default_visibility = "anyone"          # 可見度："anyone" / "logged-only" / "owner-only"
+relative_heading = 0.0                 # 車頭與相機相對角度偏移（度）
+upload_set_poll_min_seconds = 600      # 等伺服器處理完 UploadSet 的最短上限（秒）
+upload_set_poll_seconds_per_photo = 2.0  # 每張照片額外加算的等待秒數（73 張實測約 0.7 秒/張，取 2.0 留餘裕）
+
+# ============================================================
+# 連線設定
+# ============================================================
+[connection]
+# aiohttp 連線池大小（應 >= upload.max_concurrent）
+max_pool_size = 20
+
+# DNS 快取時間（秒）
+dns_cache_ttl = 300
+
+# 連線建立超時（秒）
+connect_timeout = 10
+
+# 讀取回應超時（秒）
+read_timeout = 60
+
+# Keep-Alive 超時（秒）
+keepalive_timeout = 30
+
+# ============================================================
+# 重試設定
+# ============================================================
+[retry]
+# 上傳失敗重試次數
+attempts = 3
+
+# 重試最小等待時間（秒）
+min_wait = 1
+
+# 重試最大等待時間（秒）
+max_wait = 30
+
+# ============================================================
+# 批次處理策略
+# ============================================================
+[batch]
+# 序列大小分類閾值
+small_threshold = 500    # < 此值為小型序列
+medium_threshold = 2000  # < 此值為中型，>= 此值為大型
+
+[batch.small]
+# 小型序列配置（< 500 張）
+size = 100
+delay = 5
+concurrent = 5
+
+[batch.medium]
+# 中型序列配置（500–2000 張）
+size = 50
+delay = 10
+concurrent = 3
+
+[batch.large]
+# 大型序列配置（> 2000 張）
+size = 30
+delay = 15
+concurrent = 2
+
+# ============================================================
+# 資源監控閾值（基於 Job Queue 積壓數量）
+# ============================================================
+[monitor]
+# Job Queue < 此值時全速運行
+job_queue_safe_threshold = 200
+
+# Job Queue >= 此值時自動減速
+job_queue_warning_threshold = 1000
+
+# 資源狀態檢查間隔（秒）
+resource_check_interval = 60
+
+# Job Queue 查詢結果快取時間（秒）—— 同一序列開頭連續呼叫 check_resources 時避免重複查 DB
+resource_query_cache_ttl = 5
+
+# ============================================================
+# 去重檢查設定
+# ============================================================
+[dedup]
+# KeyName/MD5 快取的最大數量
+max_cache_size = 100000
+
+# 去重失敗行為："continue"（繼續上傳）或 "skip"（保守跳過）
+failure_behavior = "continue"
+
+# ============================================================
+# 功能開關
+# ============================================================
+[features]
+enable_deduplication = true
+enable_md5_check = true       # 關閉可加快速度
+enable_resource_monitor = true
+enable_semantics_upload = true        # 自動寫入序列與照片層級 Semantics (speed, ai_percentage 等)
+enable_collection_semantics_upload = true  # enable_semantics_upload 開啟時，是否「也」寫入序列層級屬性 (project, capture_date, sequence_id 等)。回填既有序列時建議關閉，避免污染正式序列
+enable_keyname_semantic = true        # 照片層級屬性是否帶 keyname 標籤。回填既有照片、不想多寫標籤時關閉
+enable_ai_percentage_semantic = true  # 照片層級屬性是否帶 ai_percentage（辨識信心度）。這批資料先不寫時關閉
+enable_annotations_upload = true      # 自動寫入物件辨識外框與標註 Annotations (xc, yc, w, h, label)
+enable_heading_calculation = true     # 自動由前後 GPS 座標計算車頭方位角 (heading / GPSImgDirection)
+overwrite_existing_semantics = true   # 更新既有照片/序列時，若同 key 已有不同舊值，自動先 delete 舊值再 add 新值
+overwrite_existing_annotations = true # 更新既有照片時，若舊外框座標已不在新辨識結果中，自動清除舊外框並更新同座標外框標籤
+backfill_dry_run = false              # 回填模式 dry-run 預覽（不對 API 送出任何 PATCH/POST/DELETE 寫入）
+use_upload_set_api = false             # 是否走 UploadSet 一階段上傳模式
+
+# ============================================================
+# Docker 容器監控（選用）
+# ============================================================
+[docker]
+container_name = "geovisio_dev-api-1"
+monitor_interval = 300        # 監控頻率（秒）
+monitor_mem_threshold_mb = 3072  # 記憶體告警門檻（3GB）
+
+
+# ============================================================
+# 標準資料轉接器 (StandardSchemaAdapter) 設定
+# ============================================================
+[adapter.standard]
+default_time_threshold = 300.0        # 自動分組時間閾值（秒）
+default_distance_threshold = 100.0   # 自動分組距離閾值（公尺）
+default_project_name = "StandardUpload"
+auto_heading = true                  # 缺 heading 時是否依前後 GPS 自動計算
+timezone = "Asia/Taipei"             # 日期分組與標題所用時區
+# fallback_image_size = [1920, 1080] # 缺圖檔/DB寬高時的回退尺寸（未設定時不回退且略過 bbox_norm）
+
+# ============================================================
+# 360 影片前處理 (src/video/) 設定
+# ============================================================
+[video_prep]
+extract_interval_sec = 1.0           # 抽幀間隔（秒）
+heading_window_sec = 3.0             # 計算方位角的前後視窗（秒）
+heading_offset_deg = 0.0             # 方位角偏移量（度）
+heading_min_speed_kmh = 2.0          # 低於此速度（km/h）視為停車並沿用有效方位角
+frame_rate_num = 30000               # 預期影格率分子（29.97 fps = 30000/1001）
+frame_rate_den = 1001                # 預期影格率分母
+expected_width = 7680                # 預期全景影像寬度（像素）
+expected_height = 3840               # 預期全景影像高度（像素）
+expected_timecode_check = true       # 抽幀前是否檢查起始 timecode
+min_move_m = 2.0                     # 跳過靜止影格最小移動距離（公尺），低於此值跳過
+mandatory_exclusion_sec = 0.5        # 一般候選影格與必留影格時間差小於此值（秒）時丟棄
+
+# ============================================================
+# 360 全景上傳 (src/pano/) 設定
+# ============================================================
+[pano]
+title_prefix = "__test_360_"              # 序列標題前綴（非 dry-run 不可為空）
+max_concurrent = 1                        # 上傳最大並發數（預設 1，硬上限 2）
+max_pictures_per_run = 100                # 單次執行張數上限（硬上限 100）
+allowed_ports = [3000]                    # 允許上傳的目標埠白名單（fail-closed，無覆蓋旗標；正式機 :3000 為日常目標）
+blocked_ports = [5000, 5001, 5446]        # 禁止上傳的目標埠黑名單（第二層防護，無覆蓋旗標）
+send_gpano_overrides = false              # 是否於上傳表單送出 override_Xmp.GPano.*（P6a 實測檔內 XMP 即足夠，預設關閉）
+send_heading_override = true              # 是否於上傳表單送出 override_Exif.GPSInfo.GPSImgDirection 分數格式（P6c 實測採用 <整數>/10 + Ref=T，預設開啟）
+is_blurred = true                         # 上傳表單 isBlurred（暫定 true）
+write_annotations = true                  # 上傳且 ready 後是否寫入辨識框 (annotations)
+max_annotations_per_picture = 100         # 單張照片最多寫入的辨識框數量上限
+hide_new_sequences = false                # 新建立序列於上傳任何照片前是否先設為隱藏（預設 false 直接公開，與平面上傳一致）
+protected_collection_ids = ["a581d3fe-7656-4dd9-a6e7-7ce04d7d2b2d", "f5b47c7f-93c8-47cc-b156-be79e661e10c"]  # 受保護永久公開序列 ID，任何模式禁止修改（fail-closed，無覆蓋旗標）
+inter_picture_delay_sec = 0.0             # 每張上傳完成後等待秒數（0.0 為不等待）
+pause_every_n = 0                         # 每完成 N 張暫停一次（0 代表關閉）
+pause_sec = 0.0                           # 定期暫停秒數
+max_consecutive_failures = 5              # 連續上傳失敗達此次數立即停止整批執行
+verify_heading_at_end = true              # 序列最後一批結束時是否只讀查詢驗證全部照片方位角（只報告不 PATCH）
+heading_tolerance_deg = 1.0               # 方位角圓周差容差（度），用於序列結束驗證與 --mode heading

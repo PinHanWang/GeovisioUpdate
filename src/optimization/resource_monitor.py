@@ -1,4 +1,3 @@
-# src/module/TMSUpdate/optimization/resource_monitor.py
 """
 簡化版資源監控 - 基於 Job Queue 積壓情況 (重構版)
 
@@ -12,6 +11,7 @@
 
 import asyncio
 import logging
+import time
 import asyncpg
 from typing import Optional, Dict, Tuple
 
@@ -37,41 +37,56 @@ class ResourceMonitor:
         safe_threshold: Optional[int] = None,
         warning_threshold: Optional[int] = None,
         check_interval: Optional[int] = None,
+        query_cache_ttl: Optional[int] = None,
     ):
         # 優先使用傳入的參數，否則從 Settings 讀取
         self.db_url = db_url or Settings.DATABASE_URL
         self.safe_threshold = safe_threshold or Settings.JOB_QUEUE_SAFE_THRESHOLD
         self.warning_threshold = warning_threshold or Settings.JOB_QUEUE_WARNING_THRESHOLD
         self.check_interval = check_interval or Settings.RESOURCE_CHECK_INTERVAL
-        self.db_pool = None
+        self.query_cache_ttl = query_cache_ttl or Settings.RESOURCE_QUEUE_CACHE_TTL
+        self.db_pool: Optional[asyncpg.Pool] = None
+        self._owns_pool: bool = False
+        self._cached_result: Optional[Tuple[bool, Dict]] = None
+        self._cache_time: float = 0.0
         
         logger.info(
             "資源監控 - 配置: 安全閾值=%d, 警告閾值=%d, 檢查間隔=%d秒",
             self.safe_threshold, self.warning_threshold, self.check_interval
         )
     
-    async def initialize(self):
-        """初始化資料庫連線池"""
+    async def initialize(self, db_pool: Optional[asyncpg.Pool] = None):
+        """初始化資料庫連線池（支援注入外部共用 asyncpg.Pool）"""
+        if db_pool is not None:
+            self.db_pool = db_pool
+            self._owns_pool = False
+            logger.info("資源監控 - 使用外部注入的共用資料庫連線池")
+            return
+
         if self.db_url:
             try:
                 self.db_pool = await asyncpg.create_pool(
                     self.db_url,
-                    min_size=1,
-                    max_size=3,
+                    min_size=2,
+                    max_size=5,
                     timeout=30
                 )
+                self._owns_pool = True
                 logger.info("資源監控 - 初始化成功")
             except Exception as e:
                 logger.warning("資源監控 - 資料庫連線失敗: %s,功能將被停用", str(e))
                 self.db_pool = None
+                self._owns_pool = False
         else:
             logger.warning("資源監控 - 未提供資料庫連線,功能將被停用")
     
     async def close(self):
-        """關閉資料庫連線池"""
-        if self.db_pool:
+        """關閉資料庫連線池（僅關閉自行建立的連線池）"""
+        if self.db_pool and self._owns_pool:
             await self.db_pool.close()
             logger.info("資源監控 - 資料庫連線池已關閉")
+        self.db_pool = None
+        self._owns_pool = False
     
     async def get_job_queue_count(self) -> int:
         """
@@ -96,12 +111,19 @@ class ResourceMonitor:
     async def check_resources(self) -> Tuple[bool, Dict]:
         """
         檢查資源狀態 (基於 Job Queue)
-        
+
+        短時間內 (query_cache_ttl 秒) 重複呼叫會直接回傳上次結果，
+        避免同一序列開頭連續呼叫 (get_dynamic_batch_size/delay + 批次前檢查) 疊加多次 DB 查詢。
+
         Returns:
             (is_safe, stats): 是否安全繼續上傳, 統計資訊
         """
+        now = time.monotonic()
+        if self._cached_result is not None and (now - self._cache_time) < self.query_cache_ttl:
+            return self._cached_result
+
         queue_count = await self.get_job_queue_count()
-        
+
         stats = {
             'job_queue_count': queue_count,
             'status': 'unknown',
@@ -129,7 +151,9 @@ class ResourceMonitor:
                 "資源監控 - Job Queue 嚴重積壓: %d 筆 (需要等待處理)",
                 queue_count
             )
-        
+
+        self._cached_result = (is_safe, stats)
+        self._cache_time = now
         return is_safe, stats
     
     async def wait_for_resources(self, max_wait: int = 300) -> bool:
@@ -161,8 +185,8 @@ class ResourceMonitor:
                 waited, max_wait, queue_count
             )
             
-            await asyncio.sleep(30)
-            waited += 30
+            await asyncio.sleep(self.check_interval)
+            waited += self.check_interval
         
         logger.error(
             "資源監控 - 等待超時 (%d 秒), Job Queue 仍有 %d 筆待處理",
@@ -256,9 +280,17 @@ class ResourceMonitor:
 
 
 # ========================================
-# 全域實例 (單例模式) - 使用 Settings 配置
+# 全域實例 (單例模式，惰性初始化)
 # ========================================
-simple_resource_monitor = ResourceMonitor()
+_resource_monitor_instance = None
+
+
+def get_resource_monitor() -> ResourceMonitor:
+    """取得全域資源監控器實例"""
+    global _resource_monitor_instance
+    if _resource_monitor_instance is None:
+        _resource_monitor_instance = ResourceMonitor()
+    return _resource_monitor_instance
 
 
 if __name__ == "__main__":
