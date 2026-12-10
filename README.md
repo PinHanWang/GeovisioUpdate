@@ -9,6 +9,7 @@ GeoVisio (Panoramax) 街景影像批次上傳系統，支援大量影像的自�
 - [安裝與設定](#安裝與設定)
 - [認證機制](#認證機制)
 - [快速開始](#快速開始)
+- [三種上傳方式與資料格式](#三種上傳方式與資料格式)
 - [360 全景影像](#360-全景影像)
 - [設定參數](#設定參數)
 - [模組說明](#模組說明)
@@ -340,6 +341,100 @@ SPECIFIED_DATES=2025-08-29,2025-08-30
 python -m src.tools.check_duplicates
 python -m src.tools.check_duplicates -f "20250829113426796_S9GLCPJ76.jpg"
 ```
+
+---
+
+## 三種上傳方式與資料格式
+
+本系統有三種上傳方式。**平面照片**有兩種輸入格式（標準 JSONL、交工 CSV），共用同一支程式 `python -m src.main`；**360 全景**用另一支程式 `python -m src.pano`，輸入同為標準 JSONL。
+
+| 項目 | ① 標準平面（`standard`） | ② 交工（`tms_csv`，預設） | ③ 360 全景 |
+|---|---|---|---|
+| 指令 | `python -m src.main --adapter standard` | `python -m src.main`（或 `--adapter tms_csv`） | `python -m src.pano ...` |
+| 輸入檔 | `.jsonl`（每行一筆）或 `.json` 陣列 | `.csv`（自動偵測 UTF-8／CP950） | 標準 JSONL（由 `src/video` 產生） |
+| 照片 | `IMAGE_BASE_PATH/{keyname}.jpg` | `IMAGE_BASE_PATH/{KeyName}.jpg` | 2:1 全景 JPG（如 7680×3840，檔內已有 GPS、XMP GPano） |
+| 拍攝時間 | `capture_time`（ISO 8601，**必須帶時區**） | 從 `KeyName` 解析，視為台北時間 | `capture_time`（UTC） |
+| 切序列 | 優先 `sequence_id`；無則依時間／距離閾值（預設 300 秒／100 公尺） | 依運具閾值（汽車 500 秒／200 公尺；機車 300 秒／20 公尺） | 一律用 `sequence_id`（整段一個序列） |
+| 屬性 | `semantics` 任意 key/value | 固定：`speed`、`AIpercentage`、`keyname` | `semantics`（`speed`） |
+| 辨識框 | `bbox_norm`、像素框或多邊形 `shape_px` | 僅矩形 `xc, yc, w, h`（YOLO，多列聚合） | `shape_px` 多邊形，整數像素 |
+| 方位角 | 可提供 `heading`；缺值可自動計算 | CSV 無此欄，程式依相鄰點計算 | `heading`，以分數格式覆寫（見操作手冊） |
+| 預設可見度 | 帳號預設（公開） | 帳號預設（公開） | 公開（`hide_new_sequences = false`） |
+| 護欄 | 無 | 無 | 埠白名單、`--confirm-target`、標題前綴、單次 100 張 |
+| 資料格式範例 | [standard_records.jsonl](docs/examples/standard_records.jsonl) | [tms_csv_records.csv](docs/examples/tms_csv_records.csv) | [standard_records_360.jsonl](docs/examples/standard_records_360.jsonl) |
+| 欄位規格 | [src/adapters/README.md](src/adapters/README.md) 第三節 | 本節「② 交工上傳」 | 同標準 JSONL，另見 [360 操作手冊](docs/guides/360影像上傳操作手冊.md) |
+
+### ① 標準平面上傳（`standard`）
+
+1. 把辨識結果與照片位置整理成標準 JSONL，每行一張照片。必填：`keyname`、`capture_time`、`lon`、`lat`。選填：`heading`、`sequence_id`、`sequence_title`、`transport`、`semantics`、`annotations`。
+2. 照片放在 `IMAGE_BASE_PATH` 同一層，檔名 `{keyname}.jpg`。
+3. 先預覽再上傳：
+
+```powershell
+$env:CSV_FOLDER_PATH = "D:\data\ai_output"   # 變數名叫 CSV_，對標準格式指 .jsonl／.json 資料夾
+$env:IMAGE_BASE_PATH = "D:\data\images"
+python -m src.main --adapter standard                              # 上傳
+python -m src.main --mode backfill --adapter standard --dry-run    # 只預覽補屬性，不寫入
+```
+
+4. 單筆範例（一行）：
+
+```json
+{"keyname": "IMG_2026_01", "capture_time": "2026-10-22T08:00:00.000Z", "lon": 121.5170, "lat": 25.0478, "heading": 90.0, "sequence_id": "seq_001", "semantics": [{"key": "speed", "value": "35"}], "annotations": [{"bbox_norm": [0.5, 0.5, 0.2, 0.3], "label_key": "detection_label", "label_value": "標線人行道", "confidence": 0.95, "model_name": "YOLOv11/1.0"}]}
+```
+
+5. 常見錯誤：時間沒有時區、`keyname` 重複、`lon`／`lat` 超出範圍。完整欄位與限制見 [src/adapters/README.md](src/adapters/README.md)。
+
+### ② 交工上傳（`tms_csv`）
+
+1. 輸入是交工案 CSV，固定 12 欄：
+
+| 欄位 | 說明 |
+|---|---|
+| `KeyName` | 照片唯一識別碼，格式 `YYYYMMDDHHMMSSMMM_XXXXXXXXX`；前 17 碼是拍攝時間（台北時間），也是照片檔名 |
+| `GPSTime` | 可空白；拍攝時間以 `KeyName` 為準 |
+| `GPS_X`、`GPS_Y` | WGS84 經度、緯度 |
+| `AIpercentage` | AI 信心度；預設不寫入 |
+| `xc`、`yc`、`w`、`h`、`label` | YOLO 矩形框（中心點與寬高，0～1）與標籤；同一張照片多個框＝多列相同 `KeyName` |
+| `speed` | 車速（寫入照片屬性 `speed`） |
+| `url` | 原始影像網址；去重時沒有現成 MD5 才會下載計算 |
+
+2. CSV 檔名（不含副檔名）會成為序列的「子專案」屬性。
+3. `VEHICLE_TYPE`（`.env`，`CAR` 或 `MOTORCYCLE`）決定切序列的閾值。方位角不在 CSV，由程式依相鄰點計算。
+4. 序列標題格式 `{專案} Date: {日期}; Sequence ID: {編號}`，編號每份 CSV 各自重編，**不保證全域唯一**；續傳靠內容檢查。
+5. 指令：
+
+```powershell
+$env:CSV_FOLDER_PATH = "D:\data\csv"      # 或改用 CSV_FILE_PATH 指向單一檔
+$env:IMAGE_BASE_PATH = "D:\data\images"
+python -m src.main
+```
+
+6. 範例檔（合成資料；兩列同 `KeyName` 表示一張照片有兩個框）：[docs/examples/tms_csv_records.csv](docs/examples/tms_csv_records.csv)。
+
+### ③ 360 全景上傳
+
+1. 先用 `src/video` 把 Studio 匯出的全景 mp4 ＋ `.insv` 前處理成全景 JPG 與標準 JSONL，再用 `src/pano` 上傳。完整步驟見下一章「360 全景影像」與 [360 操作手冊](docs/guides/360影像上傳操作手冊.md)。
+2. 360 的 JSONL 沿用標準欄位，另外：`sequence_id` 與 `sequence_title` 必填（整段共用）、`keyname` 為 `YYYYMMDDHHMMSSMMM_NNNNNNNNN`（前 17 碼為 UTC 擷取時間，後 9 碼為影格序號）、`heading` 取自 GPS 軌跡與方向驗證結果。
+3. 單筆範例（一行）：
+
+```json
+{"keyname": "20250527025015000_000000001", "capture_time": "2025-05-27T02:50:15.000Z", "lon": 121.50517596, "lat": 25.03345978, "heading": 135.9, "sequence_id": "pano_005_006_20250527", "sequence_title": "全景影像巡檢測試", "semantics": [{"key": "speed", "value": "15"}]}
+```
+
+4. 指令（先 `--dry-run`）：
+
+```powershell
+$env:PANO_STATE_DIR = "F:\pano_prep\upload_state_專案名"
+python -m src.pano --input <JSONL> --images <JPG資料夾> --dry-run --limit 100 --title-prefix "<前綴>"
+python -m src.pano --input <JSONL> --images <JPG資料夾> --limit 100 --confirm-target "http://192.168.61.1:3000" --title-prefix "<前綴>"
+```
+
+### 如何選
+
+1. 手上是交工 CSV → ②。
+2. 手上是 AI 辨識輸出（JSONL）的平面照片 → ①。
+3. 手上是 Insta360 全景影片 → ③。**不要**用 `src.main` 上傳 360 照片。
+4. 兩種平面格式讀檔後轉成同一種內部結構，上傳邏輯（舊流程或 UploadSet）對兩者行為相同，見 [上傳邏輯新舊對照](docs/guides/上傳邏輯新舊對照.md)。
 
 ---
 
