@@ -1,7 +1,7 @@
 # 360 全景上傳模組 (`src/pano/`)
 
 > [!CAUTION]
-> **安全警語：本程式在 P6（測試環境驗證）之前只能使用 `--dry-run`。任何真實上傳均須取得 Peter 明確同意，並嚴格遵守目標伺服器與防呆護欄規範，絕不對正式機（port 3000 / 5000 / 5001 / 5446）寫入。**
+> **安全警語：正式機（`:3000`）為日常上傳目標（測試環境 `:13000` 已不存在），執行非 `--dry-run` 上傳仍須明確傳入 `--confirm-target` 並通過全部防呆護欄；禁用埠（`5000` / `5001` / `5446`）、無埠號網址與受保護序列清單仍一律阻擋。**
 
 ## 用途
 
@@ -65,8 +65,8 @@ $env:PANO_STATE_DIR = "F:\pano_prep\upload_state"
 
 非 dry-run 執行於建立任何連線前強制依序檢查以下護欄，任一不符立即中止：
 
-1. **埠白名單（第一層，fail-closed）**：`[pano] allowed_ports = [13000]`。目標 URL 不可為空、須為 `http`/`https`、須含主機名稱、**必須明確指定合法整數埠號**且位於白名單內。無埠號（`http://host`、`https://host`）或解析失敗（`http://host:abc`）一律中止。檢查通過後回傳去尾端 `/` 的已驗證 `base_url`，後續所有請求皆使用該回傳值。
-2. **禁用埠黑名單（第二層）**：`[pano] blocked_ports = [3000, 5000, 5001, 5446]`。即使誤列入白名單仍一律中止。
+1. **埠白名單（第一層，fail-closed）**：`[pano] allowed_ports = [3000]`（正式機為日常目標，舊測試環境 `:13000` 已不存在）。目標 URL 不可為空、須為 `http`/`https`、須含主機名稱、**必須明確指定合法整數埠號**且位於白名單內。無埠號（`http://host`、`https://host`）或解析失敗（`http://host:abc`）一律中止。檢查通過後回傳去尾端 `/` 的已驗證 `base_url`，後續所有請求皆使用該回傳值。
+2. **禁用埠黑名單（第二層）**：`[pano] blocked_ports = [5000, 5001, 5446]`。即使誤列入白名單仍一律中止。
 3. **目標確認**：非 dry-run 必須傳 `--confirm-target <URL>` 且與已驗證 `base_url` 完全相同。
 4. **標題前綴**：非 dry-run 時前綴不可為空字串（預設 `__test_360_`）。
 5. **張數上限**：預設且硬上限為 `100` 張（以待處理張數計），超過必須以 `--limit N`（`1 <= N <= 100`）限制。
@@ -110,14 +110,14 @@ $env:PANO_STATE_DIR = "F:\pano_prep\upload_state"
 | `PANO_TITLE_PREFIX` | `pano.title_prefix` | `"__test_360_"` | 序列標題前綴 |
 | `PANO_MAX_CONCURRENT` | `pano.max_concurrent` | `1` | 上傳並發數（硬上限 `2`） |
 | `PANO_MAX_PICTURES_PER_RUN` | `pano.max_pictures_per_run` | `100` | 單次張數上限（硬上限 `100`，以待處理張數計） |
-| `PANO_ALLOWED_PORTS` | `pano.allowed_ports` | `(13000,)` | 允許目標埠白名單（無 env 覆蓋） |
-| `PANO_BLOCKED_PORTS` | `pano.blocked_ports` | `(3000, 5000, 5001, 5446)` | 禁用目標埠黑名單（無 env 覆蓋） |
+| `PANO_ALLOWED_PORTS` | `pano.allowed_ports` | `(3000,)` | 允許目標埠白名單（無 env 覆蓋；正式機 `:3000` 為日常目標，舊測試環境 `:13000` 已不存在） |
+| `PANO_BLOCKED_PORTS` | `pano.blocked_ports` | `(5000, 5001, 5446)` | 禁用目標埠黑名單（無 env 覆蓋，第二層防護） |
 | `PANO_SEND_GPANO_OVERRIDES` | `pano.send_gpano_overrides` | `False` | 表單是否附送 `override_Xmp.GPano.*`（實測檔內 XMP 即足夠，預設關閉） |
 | `PANO_SEND_HEADING_OVERRIDE` | `pano.send_heading_override` | `True` | 表單是否附送分數字串 `override_Exif.GPSInfo.GPSImgDirection`（`<整數>/10`）與 `Ref=T`（P6c 實測定案，預設開啟） |
 | `PANO_IS_BLURRED` | `pano.is_blurred` | `True` | 表單 `isBlurred`（暫定值） |
 | `PANO_WRITE_ANNOTATIONS` | `pano.write_annotations` | `True` | 照片 `ready` 後是否寫入辨識框 (`annotations`) |
 | `PANO_MAX_ANNOTATIONS_PER_PICTURE` | `pano.max_annotations_per_picture` | `100` | 單張照片最多寫入的辨識框數量上限（超過只寫前 N 個並記警告） |
-| `PANO_HIDE_NEW_SEQUENCES` | `pano.hide_new_sequences` | `True` | 新建立序列於上傳任何照片前先以 `PATCH {"visible": "false"}` 設為隱藏並以 `GET` 確認 `geovisio:visibility == "owner-only"`（失敗則中止該序列並回報序列 ID；續傳既有序列或重用註冊表空隱藏序列皆絕不變更可見度） |
+| `PANO_HIDE_NEW_SEQUENCES` | `pano.hide_new_sequences` | `False` | 新建立序列於上傳任何照片前是否先以 `PATCH {"visible": "false"}` 設為隱藏並以 `GET` 確認 `geovisio:visibility == "owner-only"`；預設 `False` 直接公開（與平面上傳一致），設為 `true` 時先隱藏再上傳，續傳既有序列或重用註冊表空隱藏序列皆絕不變更可見度 |
 | `PANO_PROTECTED_COLLECTION_IDS` | `pano.protected_collection_ids` | 兩個永久公開序列 ID | 受保護序列 ID 清單（與內建預設取聯集，無覆蓋旗標；任何模式命中立即中止） |
 | `PANO_INTER_PICTURE_DELAY_SEC` | `pano.inter_picture_delay_sec` | `0.0` | 每張上傳完成後等待秒數（`0.0` 不等待） |
 | `PANO_PAUSE_EVERY_N` | `pano.pause_every_n` | `0` | 每處理 N 張定期暫停一次（`0` 關閉） |

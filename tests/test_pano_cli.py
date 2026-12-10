@@ -126,13 +126,16 @@ class TestPanoCliAndTightenedUploader(unittest.TestCase):
             self.assertNotIn("override_Xmp.GPano.FullPanoWidthPixels", out)
             self.assertIn("override_Exif.GPSInfo.GPSImgDirection = 904/10", out)
             self.assertIn("override_Exif.GPSInfo.GPSImgDirectionRef = T", out)
+            # 第九批預設 hide_new_sequences=False，dry-run 必須明確顯示並加公開提示
+            self.assertIn("hide_new_sequences          : False", out)
+            self.assertIn("新序列建立後將直接公開", out)
 
     def test_non_dry_run_blocked_without_confirm_target_makes_zero_network_calls(self):
         with tempfile.TemporaryDirectory() as tmp:
             jsonl_path, images_dir = _write_sample_dataset(Path(tmp), count=3)
             stderr_buf = io.StringIO()
 
-            with patch.object(Settings, "TMS_GEOVISIO_URL", "http://192.168.61.1:13000"), \
+            with patch.object(Settings, "TMS_GEOVISIO_URL", "http://192.168.61.1:3000"), \
                  patch.object(Settings, "PANO_STATE_DIR", str(Path(tmp) / "state")), \
                  patch("src.pano.__main__.aiohttp.ClientSession") as mock_session_cls, \
                  patch("src.pano.uploader.GeoVisioAPIClient") as mock_api_cls, \
@@ -149,7 +152,7 @@ class TestPanoCliAndTightenedUploader(unittest.TestCase):
             jsonl_path, images_dir = _write_sample_dataset(Path(tmp), count=3)
             stderr_buf = io.StringIO()
 
-            with patch.object(Settings, "TMS_GEOVISIO_URL", "http://192.168.61.1:13000"), \
+            with patch.object(Settings, "TMS_GEOVISIO_URL", "http://192.168.61.1:3000"), \
                  patch.object(Settings, "PANO_STATE_DIR", str(Path(tmp) / "state")), \
                  patch("src.pano.__main__.aiohttp.ClientSession") as mock_session_cls, \
                  patch("src.pano.uploader.GeoVisioAPIClient") as mock_api_cls, \
@@ -163,7 +166,7 @@ class TestPanoCliAndTightenedUploader(unittest.TestCase):
                         "--limit",
                         "3",
                         "--confirm-target",
-                        "http://wrong.example:13000",
+                        "http://wrong.example:3000",
                     ]
                 )
 
@@ -172,12 +175,12 @@ class TestPanoCliAndTightenedUploader(unittest.TestCase):
             mock_session_cls.assert_not_called()
             mock_api_cls.assert_not_called()
 
-    def test_non_dry_run_blocked_on_port_3000_before_reading_or_session(self):
+    def test_non_dry_run_blocked_on_blocked_port_before_reading_or_session(self):
         with tempfile.TemporaryDirectory() as tmp:
             jsonl_path, images_dir = _write_sample_dataset(Path(tmp), count=2)
             stderr_buf = io.StringIO()
 
-            with patch.object(Settings, "TMS_GEOVISIO_URL", "http://192.168.61.1:3000"), \
+            with patch.object(Settings, "TMS_GEOVISIO_URL", "http://192.168.61.1:5000"), \
                  patch("src.pano.__main__.aiohttp.ClientSession") as mock_session_cls, \
                  patch("src.pano.__main__.StandardSchemaAdapter") as mock_adapter_cls, \
                  contextlib.redirect_stderr(stderr_buf):
@@ -190,7 +193,7 @@ class TestPanoCliAndTightenedUploader(unittest.TestCase):
                         "--limit",
                         "2",
                         "--confirm-target",
-                        "http://192.168.61.1:3000",
+                        "http://192.168.61.1:5000",
                     ]
                 )
 
@@ -251,12 +254,12 @@ class TestPanoCliAndTightenedUploader(unittest.TestCase):
             session_cm.__aenter__ = AsyncMock(return_value=mock_session)
             session_cm.__aexit__ = AsyncMock(return_value=None)
 
-            mock_api = MagicMock(base_url="http://192.168.61.1:13000", auth_config=None)
+            mock_api = MagicMock(base_url="http://192.168.61.1:3000", auth_config=None)
             mock_api.create_collection = AsyncMock(return_value="col-mock-1")
             mock_api.wait_item_ready = AsyncMock(return_value=True)
             mock_api.update_item_metadata = AsyncMock(return_value=True)
 
-            with patch.object(Settings, "TMS_GEOVISIO_URL", "http://192.168.61.1:13000/"), \
+            with patch.object(Settings, "TMS_GEOVISIO_URL", "http://192.168.61.1:3000/"), \
                  patch.object(Settings, "ENABLE_AUTH", False), \
                  patch.object(Settings, "PANO_STATE_DIR", str(state_dir)), \
                  patch("src.pano.__main__.aiohttp.TCPConnector", return_value=MagicMock()), \
@@ -272,7 +275,7 @@ class TestPanoCliAndTightenedUploader(unittest.TestCase):
                         "--limit",
                         "2",
                         "--confirm-target",
-                        "http://192.168.61.1:13000",
+                        "http://192.168.61.1:3000",
                     ]
                 )
 
@@ -280,7 +283,7 @@ class TestPanoCliAndTightenedUploader(unittest.TestCase):
             mock_sess_cls.assert_called_once()
             # 確認傳入去尾端 / 之已驗證 base_url 且 dry_run=False
             mock_api_cls.assert_called_once_with(
-                base_url="http://192.168.61.1:13000",
+                base_url="http://192.168.61.1:3000",
                 session=mock_session,
                 auth_config=None,
                 dry_run=False,
@@ -288,7 +291,7 @@ class TestPanoCliAndTightenedUploader(unittest.TestCase):
             self.assertEqual(mock_session.post.call_count, 2)
             self.assertEqual(
                 mock_session.post.call_args.args[0],
-                "http://192.168.61.1:13000/api/collections/col-mock-1/items",
+                "http://192.168.61.1:3000/api/collections/col-mock-1/items",
             )
             self.assertIn("成功=2", stdout_buf.getvalue())
 

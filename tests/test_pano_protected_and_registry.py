@@ -223,7 +223,7 @@ class TestPanoProtectedCollectionsAndRegistry(unittest.IsolatedAsyncioTestCase):
                             "--input",
                             str(jsonl_path),
                             "--confirm-target",
-                            "http://192.168.61.1:13000",
+                            "http://192.168.61.1:3000",
                             "--title-prefix",
                             "20250527_",
                         ]
@@ -231,7 +231,7 @@ class TestPanoProtectedCollectionsAndRegistry(unittest.IsolatedAsyncioTestCase):
                             argv.extend(["--images", str(images_dir)])
                         argv.extend(extra_args)
 
-                        with patch.object(Settings, "TMS_GEOVISIO_URL", "http://192.168.61.1:13000"), \
+                        with patch.object(Settings, "TMS_GEOVISIO_URL", "http://192.168.61.1:3000"), \
                              patch.object(Settings, "ENABLE_AUTH", False), \
                              patch.object(Settings, "PANO_STATE_DIR", str(state_dir)), \
                              patch("src.pano.__main__.aiohttp.ClientSession") as mock_sess_cls, \

@@ -560,10 +560,6 @@ class TestPanoIdempotentAnnotations(unittest.IsolatedAsyncioTestCase):
             )
             mock_sess.get = MagicMock(
                 side_effect=[
-                    _mock_http_response(
-                        200,
-                        {"id": "col-nr-1", "geovisio:status": "waiting-for-process", "geovisio:visibility": "owner-only"},
-                    ),
                     _mock_http_response(102, text_body="Processing"),
                     _mock_http_response(200, {"properties": {"geovisio:status": "ready", "annotations": []}}),
                 ]

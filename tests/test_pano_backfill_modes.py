@@ -120,21 +120,21 @@ class TestPanoBackfillModes(unittest.IsolatedAsyncioTestCase):
             _write_backfill_jsonl(jsonl_path, count=2)
             state_dir = root / "state"
 
-            # 1. 所有模式遇禁用埠 3000 均於護欄中止，不建立 ClientSession
+            # 1. 所有模式遇禁用埠 5000 均於護欄中止，不建立 ClientSession
             for extra_args in (
                 ["--mode", "annotate"],
                 ["--mode", "heading"],
                 ["--mode", "visibility", "--visible", "false"],
             ):
-                with self.subTest(guard="port_3000", args=extra_args):
+                with self.subTest(guard="port_5000", args=extra_args):
                     err = io.StringIO()
-                    with patch.object(Settings, "TMS_GEOVISIO_URL", "http://192.168.61.1:3000"), \
+                    with patch.object(Settings, "TMS_GEOVISIO_URL", "http://192.168.61.1:5000"), \
                          patch.object(Settings, "PANO_STATE_DIR", str(state_dir)), \
                          patch("src.pano.__main__.aiohttp.ClientSession") as mock_sess, \
                          contextlib.redirect_stderr(err):
                         rc = pano_main.main(
                             extra_args
-                            + ["--input", str(jsonl_path), "--confirm-target", "http://192.168.61.1:3000"]
+                            + ["--input", str(jsonl_path), "--confirm-target", "http://192.168.61.1:5000"]
                         )
                     self.assertEqual(rc, 2)
                     self.assertIn("禁用埠", err.getvalue())
@@ -148,7 +148,7 @@ class TestPanoBackfillModes(unittest.IsolatedAsyncioTestCase):
             ):
                 with self.subTest(guard="no_confirm_target", args=extra_args):
                     err = io.StringIO()
-                    with patch.object(Settings, "TMS_GEOVISIO_URL", "http://192.168.61.1:13000"), \
+                    with patch.object(Settings, "TMS_GEOVISIO_URL", "http://192.168.61.1:3000"), \
                          patch.object(Settings, "PANO_STATE_DIR", str(state_dir)), \
                          patch("src.pano.__main__.aiohttp.ClientSession") as mock_sess, \
                          contextlib.redirect_stderr(err):

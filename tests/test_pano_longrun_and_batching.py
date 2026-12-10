@@ -140,7 +140,7 @@ class TestPanoLongRunAndBatching(unittest.IsolatedAsyncioTestCase):
 
             # (A) 非 dry-run：被護欄擋下（exit 2），零 ClientSession
             err_live = io.StringIO()
-            with patch.object(Settings, "TMS_GEOVISIO_URL", "http://192.168.61.1:13000"), \
+            with patch.object(Settings, "TMS_GEOVISIO_URL", "http://192.168.61.1:3000"), \
                  patch.object(Settings, "ENABLE_AUTH", False), \
                  patch.object(Settings, "PANO_STATE_DIR", str(state_dir)), \
                  patch("src.pano.__main__.aiohttp.ClientSession") as mock_sess_cls, \
@@ -152,7 +152,7 @@ class TestPanoLongRunAndBatching(unittest.IsolatedAsyncioTestCase):
                         "--images",
                         str(images_dir),
                         "--confirm-target",
-                        "http://192.168.61.1:13000",
+                        "http://192.168.61.1:3000",
                     ]
                 )
             self.assertEqual(rc_live, 2)
@@ -162,7 +162,7 @@ class TestPanoLongRunAndBatching(unittest.IsolatedAsyncioTestCase):
 
             # (B) dry-run：護欄同樣顯示 [BLOCK] 單次張數上限（1255 > 100），零 ClientSession
             out_dry = io.StringIO()
-            with patch.object(Settings, "TMS_GEOVISIO_URL", "http://192.168.61.1:13000"), \
+            with patch.object(Settings, "TMS_GEOVISIO_URL", "http://192.168.61.1:3000"), \
                  patch.object(Settings, "PANO_STATE_DIR", str(state_dir)), \
                  patch("src.pano.__main__.aiohttp.ClientSession") as mock_sess_cls, \
                  contextlib.redirect_stdout(out_dry):
@@ -232,7 +232,7 @@ class TestPanoLongRunAndBatching(unittest.IsolatedAsyncioTestCase):
                 cm.__aexit__ = AsyncMock(return_value=None)
                 return cm
 
-            mock_api = MagicMock(base_url="http://192.168.61.1:13000", auth_config=None)
+            mock_api = MagicMock(base_url="http://192.168.61.1:3000", auth_config=None)
             mock_api.create_collection = AsyncMock(return_value="col-advance-1")
             mock_api.wait_item_ready = AsyncMock(return_value=True)
             mock_api.update_item_metadata = AsyncMock(return_value=True)
@@ -243,12 +243,12 @@ class TestPanoLongRunAndBatching(unittest.IsolatedAsyncioTestCase):
                 "--images",
                 str(images_dir),
                 "--confirm-target",
-                "http://192.168.61.1:13000",
+                "http://192.168.61.1:3000",
             ]
 
             def _run_once(extra_args):
                 out = io.StringIO()
-                with patch.object(Settings, "TMS_GEOVISIO_URL", "http://192.168.61.1:13000"), \
+                with patch.object(Settings, "TMS_GEOVISIO_URL", "http://192.168.61.1:3000"), \
                      patch.object(Settings, "ENABLE_AUTH", False), \
                      patch.object(Settings, "PANO_STATE_DIR", str(state_dir)), \
                      patch("src.pano.__main__.aiohttp.TCPConnector", return_value=MagicMock()), \
@@ -276,7 +276,7 @@ class TestPanoLongRunAndBatching(unittest.IsolatedAsyncioTestCase):
 
             # 第 4 輪全部已完成：不建 ClientSession 直接結束
             out4 = io.StringIO()
-            with patch.object(Settings, "TMS_GEOVISIO_URL", "http://192.168.61.1:13000"), \
+            with patch.object(Settings, "TMS_GEOVISIO_URL", "http://192.168.61.1:3000"), \
                  patch.object(Settings, "ENABLE_AUTH", False), \
                  patch.object(Settings, "PANO_STATE_DIR", str(state_dir)), \
                  patch("src.pano.__main__.aiohttp.ClientSession") as mock_sess_cls, \
@@ -296,7 +296,7 @@ class TestPanoLongRunAndBatching(unittest.IsolatedAsyncioTestCase):
                 st.record_uploaded(keyname=kn, collection_id="col-120", picture_id=f"p-{idx}", sequence_id="pano_batch_seq")
 
             out_dry = io.StringIO()
-            with patch.object(Settings, "TMS_GEOVISIO_URL", "http://192.168.61.1:13000"), \
+            with patch.object(Settings, "TMS_GEOVISIO_URL", "http://192.168.61.1:3000"), \
                  patch.object(Settings, "PANO_STATE_DIR", str(state_dir)), \
                  contextlib.redirect_stdout(out_dry):
                 rc = main(["--input", str(jsonl_path), "--images", str(images_dir), "--dry-run"])

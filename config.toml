@@ -194,14 +194,14 @@ mandatory_exclusion_sec = 0.5        # 一般候選影格與必留影格時間�
 title_prefix = "__test_360_"              # 序列標題前綴（非 dry-run 不可為空）
 max_concurrent = 1                        # 上傳最大並發數（預設 1，硬上限 2）
 max_pictures_per_run = 100                # 單次執行張數上限（硬上限 100）
-allowed_ports = [13000]                   # 允許上傳的目標埠白名單（fail-closed，無覆蓋旗標）
-blocked_ports = [3000, 5000, 5001, 5446]  # 禁止上傳的目標埠黑名單（第二層防護，無覆蓋旗標）
+allowed_ports = [3000]                    # 允許上傳的目標埠白名單（fail-closed，無覆蓋旗標；正式機 :3000 為日常目標）
+blocked_ports = [5000, 5001, 5446]        # 禁止上傳的目標埠黑名單（第二層防護，無覆蓋旗標）
 send_gpano_overrides = false              # 是否於上傳表單送出 override_Xmp.GPano.*（P6a 實測檔內 XMP 即足夠，預設關閉）
 send_heading_override = true              # 是否於上傳表單送出 override_Exif.GPSInfo.GPSImgDirection 分數格式（P6c 實測採用 <整數>/10 + Ref=T，預設開啟）
 is_blurred = true                         # 上傳表單 isBlurred（暫定 true）
 write_annotations = true                  # 上傳且 ready 後是否寫入辨識框 (annotations)
 max_annotations_per_picture = 100         # 單張照片最多寫入的辨識框數量上限
-hide_new_sequences = true                 # 新建立序列於上傳任何照片前是否先設為隱藏（visible="false"）
+hide_new_sequences = false                # 新建立序列於上傳任何照片前是否先設為隱藏（預設 false 直接公開，與平面上傳一致）
 protected_collection_ids = ["a581d3fe-7656-4dd9-a6e7-7ce04d7d2b2d", "f5b47c7f-93c8-47cc-b156-be79e661e10c"]  # 受保護永久公開序列 ID，任何模式禁止修改（fail-closed，無覆蓋旗標）
 inter_picture_delay_sec = 0.0             # 每張上傳完成後等待秒數（0.0 為不等待）
 pause_every_n = 0                         # 每完成 N 張暫停一次（0 代表關閉）

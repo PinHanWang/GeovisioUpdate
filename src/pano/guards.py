@@ -1,11 +1,11 @@
 """
 360 全景上傳防呆護欄模組（第三批 Task 1 / P5）
 
-所有護欄皆採 fail-closed 設計，防止誤寫正式環境（port 3000 / 5000 / 5001 / 5446 或經由
+所有護欄皆採 fail-closed 設計，防止誤寫未授權埠（port 5000 / 5001 / 5446 或經由
 Nginx 80 / 443 轉發）：
-1. 埠白名單（第一層，預設只允許 13000）：空網址、無 scheme、缺主機、無埠號、埠號解析失敗、
+1. 埠白名單（第一層，預設僅允許正式機 3000）：空網址、無 scheme、缺主機、無埠號、埠號解析失敗、
    不在白名單一律中止。
-2. 禁用埠黑名單（第二層，預設 3000 / 5000 / 5001 / 5446）：即使被誤加入白名單亦一律中止。
+2. 禁用埠黑名單（第二層，預設 5000 / 5001 / 5446）：即使被誤加入白名單亦一律中止。
 3. 同一個值原則：`validate_target_url` 通過後回傳去掉尾端 `/` 的已驗證 `base_url`，後續所有
    請求一律使用此回傳值。
 4. `--confirm-target` 精確比對、非空標題前綴、單次張數上限（≤ 100）、並發上限（≤ 2）與
@@ -23,8 +23,8 @@ from src.config.settings import Settings
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 
-DEFAULT_ALLOWED_PORTS: tuple[int, ...] = (13000,)
-DEFAULT_BLOCKED_PORTS: tuple[int, ...] = (3000, 5000, 5001, 5446)
+DEFAULT_ALLOWED_PORTS: tuple[int, ...] = (3000,)
+DEFAULT_BLOCKED_PORTS: tuple[int, ...] = (5000, 5001, 5446)
 DEFAULT_PROTECTED_COLLECTION_IDS: tuple[str, ...] = (
     "a581d3fe-7656-4dd9-a6e7-7ce04d7d2b2d",
     "f5b47c7f-93c8-47cc-b156-be79e661e10c",
@@ -85,9 +85,9 @@ def _resolve_port_tuple(
     settings_attr: str,
     default_ports: tuple[int, ...],
 ) -> tuple[int, ...]:
-    """解析埠清單（若傳入或 Settings 讀值為 None 時，fail-closed 退回預設清單）。"""
+    """解析埠清單（若傳入或 Settings 讀值為 None 或空清單時，fail-closed 退回預設清單）。"""
     raw = explicit if explicit is not None else getattr(Settings, settings_attr, None)
-    if raw is None:
+    if not raw:
         return default_ports
     return tuple(int(p) for p in raw)
 
@@ -105,7 +105,7 @@ def validate_target_url(
     1. 網址非空、scheme 為 http/https、具主機名稱
     2. 明確指定合法整數埠號（無埠號、解析失敗一律中止）
     3. 埠號不得落於禁用清單 `blocked_ports`（第二層，優先擋下）
-    4. 埠號必須存在於白名單 `allowed_ports`（第一層，預設僅 13000）
+    4. 埠號必須存在於白名單 `allowed_ports`（第一層，預設僅 3000）
     """
     if not isinstance(raw_url, str) or not raw_url.strip():
         raise TargetUrlGuardError("目標 GeoVisio URL 不可為空（請設定 TMS_GEOVISIO_URL）")

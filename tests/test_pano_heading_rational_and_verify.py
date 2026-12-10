@@ -218,13 +218,13 @@ class TestPanoHeadingRationalAndVerify(unittest.IsolatedAsyncioTestCase):
             sess_cm.__aenter__ = AsyncMock(return_value=mock_sess)
             sess_cm.__aexit__ = AsyncMock(return_value=None)
 
-            mock_api = MagicMock(base_url="http://192.168.61.1:13000", auth_config=None)
+            mock_api = MagicMock(base_url="http://192.168.61.1:3000", auth_config=None)
             mock_api.create_collection = AsyncMock(return_value="col-ver-1")
             mock_api.wait_item_ready = AsyncMock(return_value=True)
             mock_api.update_item_metadata = AsyncMock(return_value=True)
 
             out_buf = io.StringIO()
-            with patch.object(Settings, "TMS_GEOVISIO_URL", "http://192.168.61.1:13000"), \
+            with patch.object(Settings, "TMS_GEOVISIO_URL", "http://192.168.61.1:3000"), \
                  patch.object(Settings, "ENABLE_AUTH", False), \
                  patch.object(Settings, "PANO_STATE_DIR", str(state_dir)), \
                  patch.object(Settings, "PANO_VERIFY_HEADING_AT_END", True), \
@@ -241,7 +241,7 @@ class TestPanoHeadingRationalAndVerify(unittest.IsolatedAsyncioTestCase):
                         "--images",
                         str(images_dir),
                         "--confirm-target",
-                        "http://192.168.61.1:13000",
+                        "http://192.168.61.1:3000",
                     ]
                 )
 
@@ -249,8 +249,8 @@ class TestPanoHeadingRationalAndVerify(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(rc, 0)
             # 確認共用 backfill.circular_heading_diff_deg（4 張各呼 1 次）
             self.assertEqual(spy_diff.call_count, 4)
-            # 只讀驗證絕不送任何 heading PATCH（session.patch 僅開頭隱藏序列 1 次；update_item_metadata 未曾傳 heading）
-            self.assertEqual(mock_sess.patch.call_count, 1)
+            # 只讀驗證絕不送任何 PATCH（預設 hide_new_sequences=False 亦不送隱藏 PATCH，session.patch 為 0 次）
+            self.assertEqual(mock_sess.patch.call_count, 0)
             for call in mock_api.update_item_metadata.await_args_list:
                 self.assertNotIn("heading", call.kwargs)
 

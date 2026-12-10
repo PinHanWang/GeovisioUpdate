@@ -46,6 +46,7 @@ _PANO_ENV_KEYS = (
     "PANO_IS_BLURRED",
     "PANO_WRITE_ANNOTATIONS",
     "PANO_MAX_ANNOTATIONS_PER_PICTURE",
+    "PANO_HIDE_NEW_SEQUENCES",
 )
 
 
@@ -91,33 +92,43 @@ class TestPanoSettingsAndGuards(unittest.TestCase):
         self.assertEqual(isolated.PANO_TITLE_PREFIX, "__test_360_")
         self.assertEqual(isolated.PANO_MAX_CONCURRENT, 1)
         self.assertEqual(isolated.PANO_MAX_PICTURES_PER_RUN, 100)
-        self.assertEqual(isolated.PANO_ALLOWED_PORTS, (13000,))
-        self.assertEqual(isolated.PANO_BLOCKED_PORTS, (3000, 5000, 5001, 5446))
+        self.assertEqual(isolated.PANO_ALLOWED_PORTS, (3000,))
+        self.assertEqual(isolated.PANO_BLOCKED_PORTS, (5000, 5001, 5446))
         self.assertIs(isolated.PANO_SEND_GPANO_OVERRIDES, False)
         self.assertIs(isolated.PANO_SEND_HEADING_OVERRIDE, True)
         self.assertIs(isolated.PANO_IS_BLURRED, True)
         self.assertIs(isolated.PANO_WRITE_ANNOTATIONS, True)
         self.assertEqual(isolated.PANO_MAX_ANNOTATIONS_PER_PICTURE, 100)
+        self.assertIs(isolated.PANO_HIDE_NEW_SEQUENCES, False)
 
-        # 即使 _cfg_get 回 None，用該預設清單仍擋住 3000、無埠號，只放行 13000
+        # 即使 _cfg_get 回 None，用該預設清單仍只放行 3000，擋住 13000、5000 與無埠號
         self.assertEqual(
             validate_target_url(
-                "http://192.168.61.1:13000/",
+                "http://192.168.61.1:3000/",
                 allowed_ports=isolated.PANO_ALLOWED_PORTS,
                 blocked_ports=isolated.PANO_BLOCKED_PORTS,
             ),
-            "http://192.168.61.1:13000",
+            "http://192.168.61.1:3000",
         )
-        with self.assertRaises(TargetUrlGuardError):
-            validate_target_url(
-                "http://192.168.61.1:3000",
-                allowed_ports=isolated.PANO_ALLOWED_PORTS,
-                blocked_ports=isolated.PANO_BLOCKED_PORTS,
-            )
+        for bad_url in ("http://192.168.61.1:13000", "http://192.168.61.1:5000", "http://192.168.61.1"):
+            with self.assertRaises(TargetUrlGuardError):
+                validate_target_url(
+                    bad_url,
+                    allowed_ports=isolated.PANO_ALLOWED_PORTS,
+                    blocked_ports=isolated.PANO_BLOCKED_PORTS,
+                )
+
+    def test_pano_settings_empty_port_lists_in_toml_fall_back_to_defaults(self):
+        isolated_empty = _load_isolated_settings(
+            toml_text="[pano]\nallowed_ports = []\nblocked_ports = []\n",
+            env_text=None,
+        )
+        self.assertEqual(isolated_empty.PANO_ALLOWED_PORTS, (3000,))
+        self.assertEqual(isolated_empty.PANO_BLOCKED_PORTS, (5000, 5001, 5446))
 
     def test_pano_settings_live_attributes_present(self):
-        self.assertEqual(Settings.PANO_ALLOWED_PORTS, (13000,))
-        self.assertEqual(Settings.PANO_BLOCKED_PORTS, (3000, 5000, 5001, 5446))
+        self.assertEqual(Settings.PANO_ALLOWED_PORTS, (3000,))
+        self.assertEqual(Settings.PANO_BLOCKED_PORTS, (5000, 5001, 5446))
         self.assertEqual(Settings.PANO_TITLE_PREFIX, "__test_360_")
         self.assertEqual(Settings.PANO_MAX_CONCURRENT, 1)
         self.assertEqual(Settings.PANO_MAX_PICTURES_PER_RUN, 100)
@@ -126,25 +137,32 @@ class TestPanoSettingsAndGuards(unittest.TestCase):
         self.assertIs(Settings.PANO_IS_BLURRED, True)
         self.assertIs(Settings.PANO_WRITE_ANNOTATIONS, True)
         self.assertEqual(Settings.PANO_MAX_ANNOTATIONS_PER_PICTURE, 100)
+        self.assertIs(Settings.PANO_HIDE_NEW_SEQUENCES, False)
 
-    def test_guard_falls_back_to_safe_defaults_if_settings_ports_are_none(self):
-        with patch.object(Settings, "PANO_ALLOWED_PORTS", None), patch.object(Settings, "PANO_BLOCKED_PORTS", None):
-            self.assertEqual(validate_target_url("http://192.168.61.1:13000"), "http://192.168.61.1:13000")
-            with self.assertRaises(TargetUrlGuardError):
-                validate_target_url("http://192.168.61.1:3000")
-            with self.assertRaises(TargetUrlGuardError):
-                validate_target_url("http://192.168.61.1:80")
+    def test_guard_falls_back_to_safe_defaults_if_settings_ports_are_none_or_empty(self):
+        for fake_allowed, fake_blocked in ((None, None), ((), ()), ([], [])):
+            with self.subTest(allowed=fake_allowed, blocked=fake_blocked):
+                with patch.object(Settings, "PANO_ALLOWED_PORTS", fake_allowed), \
+                     patch.object(Settings, "PANO_BLOCKED_PORTS", fake_blocked):
+                    self.assertEqual(validate_target_url("http://192.168.61.1:3000"), "http://192.168.61.1:3000")
+                    for blocked_or_disallowed in (
+                        "http://192.168.61.1:13000",
+                        "http://192.168.61.1:5000",
+                        "http://192.168.61.1:80",
+                    ):
+                        with self.assertRaises(TargetUrlGuardError):
+                            validate_target_url(blocked_or_disallowed)
 
     # ------------------------------------------------------------------
     # 2. 目標 URL 與埠白名單 / 黑名單（fail-closed）
     # ------------------------------------------------------------------
-    def test_only_port_13000_passes_and_strips_trailing_slash(self):
-        self.assertEqual(validate_target_url("http://192.168.61.1:13000"), "http://192.168.61.1:13000")
-        self.assertEqual(validate_target_url("http://192.168.61.1:13000/"), "http://192.168.61.1:13000")
-        self.assertEqual(validate_target_url("https://test.local:13000///"), "https://test.local:13000")
+    def test_only_port_3000_passes_and_strips_trailing_slash(self):
+        self.assertEqual(validate_target_url("http://192.168.61.1:3000"), "http://192.168.61.1:3000")
+        self.assertEqual(validate_target_url("http://192.168.61.1:3000/"), "http://192.168.61.1:3000")
+        self.assertEqual(validate_target_url("https://prod.local:3000///"), "https://prod.local:3000")
 
     def test_disallowed_and_blocked_ports_are_rejected(self):
-        for port in (3000, 5000, 5001, 5446, 15446, 80, 443):
+        for port in (13000, 5000, 5001, 5446, 15446, 80, 443):
             with self.subTest(port=port):
                 with self.assertRaises(TargetUrlGuardError):
                     validate_target_url(f"http://192.168.61.1:{port}")
@@ -160,20 +178,37 @@ class TestPanoSettingsAndGuards(unittest.TestCase):
             "",
             "   ",
             None,
-            "http://:13000",
-            "192.168.61.1:13000",
-            "ftp://192.168.61.1:13000",
+            "http://:3000",
+            "192.168.61.1:3000",
+            "ftp://192.168.61.1:3000",
         ]
         for url in bad_urls:
             with self.subTest(url=url):
                 with self.assertRaises(TargetUrlGuardError):
                     validate_target_url(url)
 
+    def test_userinfo_spoofed_urls_evaluated_by_actual_host_port(self):
+        # 實際主機埠為 5000（禁用且不在白名單）→ 必須中止
+        for spoof_bad in ("http://h:3000@x:5000", "http://192.168.61.1:3000@x:5000"):
+            with self.subTest(url=spoof_bad):
+                with self.assertRaises(TargetUrlGuardError):
+                    validate_target_url(spoof_bad)
+        # 實際主機埠為 3000（在白名單且非禁用）→ 依實際主機埠號通過
+        self.assertEqual(validate_target_url("http://h:5000@x:3000/"), "http://h:5000@x:3000")
+
     def test_blocked_port_rejected_even_if_misconfigured_into_allowed_ports(self):
+        # 5000 被誤放進 allowed_ports 仍被第二層 blocked_ports 擋下
+        with self.assertRaises(TargetUrlGuardError):
+            validate_target_url(
+                "http://192.168.61.1:5000",
+                allowed_ports=(3000, 5000),
+                blocked_ports=(5000, 5001, 5446),
+            )
+        # 3000 被誤放進 blocked_ports 時同樣仍被第二層擋下
         with self.assertRaises(TargetUrlGuardError):
             validate_target_url(
                 "http://192.168.61.1:3000",
-                allowed_ports=(3000, 13000),
+                allowed_ports=(3000,),
                 blocked_ports=(3000, 5000, 5001, 5446),
             )
 
@@ -181,17 +216,17 @@ class TestPanoSettingsAndGuards(unittest.TestCase):
     # 3. confirm-target、標題前綴、張數上限、並發上限與狀態檔資料夾
     # ------------------------------------------------------------------
     def test_confirm_target_matching_with_and_without_trailing_slash(self):
-        verified = validate_target_url("http://192.168.61.1:13000/")
-        self.assertEqual(verified, "http://192.168.61.1:13000")
-        self.assertEqual(validate_confirm_target(verified, "http://192.168.61.1:13000"), "http://192.168.61.1:13000")
-        self.assertEqual(validate_confirm_target(verified, "http://192.168.61.1:13000/"), "http://192.168.61.1:13000")
+        verified = validate_target_url("http://192.168.61.1:3000/")
+        self.assertEqual(verified, "http://192.168.61.1:3000")
+        self.assertEqual(validate_confirm_target(verified, "http://192.168.61.1:3000"), "http://192.168.61.1:3000")
+        self.assertEqual(validate_confirm_target(verified, "http://192.168.61.1:3000/"), "http://192.168.61.1:3000")
 
         with self.assertRaises(ConfirmTargetGuardError):
             validate_confirm_target(verified, None)
         with self.assertRaises(ConfirmTargetGuardError):
             validate_confirm_target(verified, "")
         with self.assertRaises(ConfirmTargetGuardError):
-            validate_confirm_target(verified, "http://192.168.61.1:3000")
+            validate_confirm_target(verified, "http://192.168.61.1:5000")
 
     def test_title_prefix_guard(self):
         self.assertEqual(validate_title_prefix("__test_360_", dry_run=False), "__test_360_")

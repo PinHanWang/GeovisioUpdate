@@ -319,7 +319,7 @@ def _render_dry_run_summary(
     is_blurred: bool,
     write_annotations: bool = True,
     max_annotations_per_picture: int = 100,
-    hide_new_sequences: bool = True,
+    hide_new_sequences: bool = False,
     verify_heading_at_end: bool = True,
     heading_tolerance_deg: float = DEFAULT_HEADING_TOLERANCE_DEG,
     total_pictures: int,
@@ -358,6 +358,8 @@ def _render_dry_run_summary(
     lines.append(f"write_annotations           : {write_annotations}")
     lines.append(f"max_annotations_per_picture : {max_annotations_per_picture}")
     lines.append(f"hide_new_sequences          : {hide_new_sequences}")
+    if not hide_new_sequences:
+        lines.append("                              提示：新序列建立後將直接公開")
     lines.append(f"verify_heading_at_end       : {verify_heading_at_end} (容差={heading_tolerance_deg}°)")
     lines.append(f"受保護序列清單 (前8碼)      : {format_protected_collection_ids()}")
     lines.append(f"上傳前中繼資料檢查          : 通過 {pf_passed} 張 / 拒絕 {pf_failed} 張")
@@ -690,7 +692,7 @@ async def _run_live_upload(
     is_blurred: bool,
     write_annotations: bool,
     max_annotations_per_picture: int,
-    hide_new_sequences: bool = True,
+    hide_new_sequences: bool = False,
     verify_heading_at_end: Optional[bool] = None,
     heading_tolerance_deg: Optional[float] = None,
     inter_picture_delay_sec: Optional[float] = None,

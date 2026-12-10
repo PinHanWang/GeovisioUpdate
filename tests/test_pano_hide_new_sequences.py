@@ -123,10 +123,60 @@ class TestPanoHideNewSequences(unittest.IsolatedAsyncioTestCase):
         self._pf_patch.stop()
         self._img_patch.stop()
 
-    def test_settings_default_hide_new_sequences_is_true(self):
-        self.assertIs(Settings.PANO_HIDE_NEW_SEQUENCES, True)
+    def test_settings_default_hide_new_sequences_is_false(self):
+        self.assertIs(Settings.PANO_HIDE_NEW_SEQUENCES, False)
 
-    async def test_default_hides_new_sequence_before_any_photo_upload_and_sends_string_false(self):
+    async def test_default_hide_new_sequences_false_uploads_directly_without_hide_patch(self):
+        """第九批 Task 1：不指定 hide_new_sequences 時預設為 False，新建序列直接公開、不送隱藏 PATCH"""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            images_dir = root / "images"
+            state_dir = root / "state"
+            images_dir.mkdir()
+
+            rec1 = _make_record("20250527025015000_000000001", seq=1)
+            (images_dir / f"{rec1.keyname}.jpg").write_bytes(_minimal_jpeg(7680, 3840))
+
+            batch = SequenceBatch(
+                sequence_id="pano_default_public_seq",
+                collection_date=datetime.date(2025, 5, 27),
+                title="DefaultPublicSeq",
+                project_name="StandardUpload",
+                records=[rec1],
+            )
+
+            mock_api = MagicMock(base_url="http://192.168.61.1:3000", auth_config=None)
+            mock_api.create_collection = AsyncMock(return_value="col-pub-default-1")
+            mock_api.wait_item_ready = AsyncMock(return_value=True)
+            mock_api.update_item_metadata = AsyncMock(return_value=True)
+
+            mock_session = MagicMock()
+            mock_session.patch = MagicMock(side_effect=AssertionError("預設 hide_new_sequences=False 不應送隱藏 PATCH"))
+            mock_session.get = MagicMock(side_effect=AssertionError("預設 hide_new_sequences=False 不應送隱藏 GET"))
+            mock_session.post = MagicMock(return_value=_mock_http_response(201, {"id": "pic-1"}))
+
+            uploader = PanoImageUploader(mock_api, mock_session, verified_base_url="http://192.168.61.1:3000")
+            store = PanoUploadStateStore(state_dir)
+            # 不傳 hide_new_sequences，驗證預設值讀取 Settings.PANO_HIDE_NEW_SEQUENCES (False)
+            runner = PanoUploadRunner(
+                mock_api,
+                uploader,
+                store,
+                title_prefix="__test_360_",
+                max_concurrent=1,
+                verify_heading_at_end=False,
+            )
+            self.assertIs(runner.hide_new_sequences, False)
+
+            summary = await runner.run([batch], images_dir)
+            mock_session.patch.assert_not_called()
+            mock_session.get.assert_not_called()
+            self.assertEqual(summary.uploaded, 1)
+            self.assertEqual(summary.failed, 0)
+            self.assertEqual(summary.sequence_visibility[0].status, "skipped_disabled")
+            self.assertEqual(summary.sequence_visibility[0].collection_id, "col-pub-default-1")
+
+    async def test_hide_new_sequences_true_hides_before_any_photo_upload_and_sends_string_false(self):
         secret_token = "SECRET-HIDE-TOKEN-999"
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -192,7 +242,14 @@ class TestPanoHideNewSequences(unittest.IsolatedAsyncioTestCase):
 
             uploader = PanoImageUploader(mock_api, mock_session, verified_base_url="http://192.168.61.1:13000")
             store = PanoUploadStateStore(state_dir)
-            runner = PanoUploadRunner(mock_api, uploader, store, title_prefix="__test_360_", max_concurrent=1)
+            runner = PanoUploadRunner(
+                mock_api,
+                uploader,
+                store,
+                title_prefix="__test_360_",
+                max_concurrent=1,
+                hide_new_sequences=True,
+            )
 
             with self.assertLogs("src.pano.uploader", level=logging.DEBUG) as log_cap:
                 summary = await runner.run([batch], images_dir)
@@ -333,7 +390,14 @@ class TestPanoHideNewSequences(unittest.IsolatedAsyncioTestCase):
 
                     uploader = PanoImageUploader(mock_api, mock_session, verified_base_url="http://192.168.61.1:13000")
                     store = PanoUploadStateStore(state_dir)
-                    runner = PanoUploadRunner(mock_api, uploader, store, title_prefix="__test_360_", max_concurrent=1)
+                    runner = PanoUploadRunner(
+                        mock_api,
+                        uploader,
+                        store,
+                        title_prefix="__test_360_",
+                        max_concurrent=1,
+                        hide_new_sequences=True,
+                    )
 
                     summary = await runner.run([batch_fail], images_dir)
 
@@ -474,10 +538,10 @@ class TestPanoHideNewSequences(unittest.IsolatedAsyncioTestCase):
             session_cm.__aenter__ = AsyncMock(return_value=mock_session)
             session_cm.__aexit__ = AsyncMock(return_value=None)
 
-            mock_api = MagicMock(base_url="http://192.168.61.1:13000", auth_config=None)
+            mock_api = MagicMock(base_url="http://192.168.61.1:3000", auth_config=None)
             mock_api.create_collection = AsyncMock(return_value="col-orphan-cli-42")
 
-            with patch.object(Settings, "TMS_GEOVISIO_URL", "http://192.168.61.1:13000"), \
+            with patch.object(Settings, "TMS_GEOVISIO_URL", "http://192.168.61.1:3000"), \
                  patch.object(Settings, "ENABLE_AUTH", False), \
                  patch.object(Settings, "PANO_STATE_DIR", str(state_dir)), \
                  patch.object(Settings, "PANO_HIDE_NEW_SEQUENCES", True), \
@@ -495,7 +559,7 @@ class TestPanoHideNewSequences(unittest.IsolatedAsyncioTestCase):
                         "--limit",
                         "2",
                         "--confirm-target",
-                        "http://192.168.61.1:13000",
+                        "http://192.168.61.1:3000",
                     ]
                 )
 

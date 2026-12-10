@@ -273,6 +273,7 @@ class TestPanoRegistryReuse(unittest.IsolatedAsyncioTestCase):
                 store,
                 title_prefix="__test_360_",
                 max_concurrent=1,
+                hide_new_sequences=True,
                 collection_registry=PanoCollectionRegistry(state_dir),
             )
 
@@ -601,6 +602,7 @@ class TestPanoRegistryReuse(unittest.IsolatedAsyncioTestCase):
                 store,
                 title_prefix="__test_360_",
                 max_concurrent=1,
+                hide_new_sequences=True,
                 collection_registry=PanoCollectionRegistry(state_dir),
             )
 
@@ -706,10 +708,10 @@ class TestPanoRegistryReuse(unittest.IsolatedAsyncioTestCase):
             session_cm.__aenter__ = AsyncMock(return_value=mock_session)
             session_cm.__aexit__ = AsyncMock(return_value=None)
 
-            mock_api = MagicMock(base_url="http://192.168.61.1:13000", auth_config=None)
+            mock_api = MagicMock(base_url="http://192.168.61.1:3000", auth_config=None)
             mock_api.create_collection = AsyncMock(side_effect=AssertionError("絕不得建立新序列"))
 
-            with patch.object(Settings, "TMS_GEOVISIO_URL", "http://192.168.61.1:13000"), \
+            with patch.object(Settings, "TMS_GEOVISIO_URL", "http://192.168.61.1:3000"), \
                  patch.object(Settings, "ENABLE_AUTH", False), \
                  patch.object(Settings, "PANO_STATE_DIR", str(state_dir)), \
                  patch.object(Settings, "PANO_HIDE_NEW_SEQUENCES", True), \
@@ -727,7 +729,7 @@ class TestPanoRegistryReuse(unittest.IsolatedAsyncioTestCase):
                         "--limit",
                         "2",
                         "--confirm-target",
-                        "http://192.168.61.1:13000",
+                        "http://192.168.61.1:3000",
                     ]
                 )
 
