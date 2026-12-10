@@ -52,7 +52,7 @@ GeovisioUpdate/
 │   ├── video/               360：全景影片前處理（抽幀、對齊 GPS、寫入 EXIF／XMP、轉換辨識框），見 src/video/README.md
 │   └── pano/                360：獨立上傳程式（護欄、分批、續傳、後補模式），見 src/pano/README.md
 ├── tests/                   單元與整合測試（全部 mock，不連正式機）
-├── docs/                    指南（guides）、規劃（plans）、實測報告（reports）、範例（examples）、交接檔（gemini-handoff）
+├── docs/                    指南（guides）、流程圖（diagrams）、規劃（plans）、實測報告（reports）、範例（examples）、API 規格（api-specs）、交接檔（gemini-handoff）
 ├── scripts/                 實驗與對帳腳本（會對正式機寫入，使用前先讀說明）
 ├── config.toml              可調校參數（速度、批次、重試、[pano] 護欄）
 ├── .env                     環境特定值：網址、路徑、Token、資料庫（不進 git，範本見 .env.example）
