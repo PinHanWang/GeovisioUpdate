@@ -1,11 +1,23 @@
 # GeoVisio 影像上傳系統
 
-GeoVisio (Panoramax) 街景影像批次上傳系統，支援大量影像的自動化上傳、續傳、去重檢查與資源監控。
+## 專案目的
+
+把街景照片（含 GPS）大量上傳到自架的 GeoVisio (Panoramax) 2.16.0，並補寫照片屬性、辨識框與車頭方位角。上傳要能中斷續傳、不重複、不拖垮伺服器。三條路徑共用同一個 GeoVisio，但輸入與程式不同：
+
+1. **交工 CSV（平面）**：交工案 CSV ＋ 照片資料夾 → `python -m src.main`。
+2. **標準 JSONL（平面）**：AI 辨識輸出的 JSONL ＋ 照片資料夾 → `python -m src.main --adapter standard`。
+3. **360 全景**：Insta360 全景影片 → 前處理成全景 JPG 與 JSONL（`src/video`）→ `python -m src.pano`。
+
+一般平面上傳每次都做同一件事：**讀檔切成序列 → 去重 → 建序列 → 分批上傳 → 寫屬性與辨識框**。程式會先查資料庫，已經上傳的照片直接跳過，所以中斷後重跑同一個指令即可續傳。
+
+三種方式的差異與資料格式範例見 [三種上傳方式與資料格式](#三種上傳方式與資料格式)；各步驟的細節見 [docs/README.md](docs/README.md) 的索引。
 
 ## 目錄
 
+- [專案目的](#專案目的)
+- [專案結構](#專案結構)
+- [測試](#測試)
 - [功能特色](#功能特色)
-- [系統架構](#系統架構)
 - [安裝與設定](#安裝與設定)
 - [認證機制](#認證機制)
 - [快速開始](#快速開始)
@@ -18,6 +30,47 @@ GeoVisio (Panoramax) 街景影像批次上傳系統，支援大量影像的自�
 - [GeoVisio 伺服器端部署備註](#geovisio-伺服器端部署備註)
 - [常見問題](#常見問題)
 - [文件](#文件)
+
+---
+
+## 專案結構
+
+```
+GeovisioUpdate/
+├── src/
+│   ├── main.py              平面上傳入口：啟動 Docker 監控 ＋ 上傳流程（--mode upload|backfill、--adapter、--dry-run）
+│   ├── upload_pipeline.py   上傳流程主控：序列迴圈、續傳判斷、去重、分批上傳
+│   ├── adapters/            輸入轉接器：tms_csv（交工 CSV）、standard（標準 JSONL），欄位規格見 src/adapters/README.md
+│   ├── models/              標準資料結構（StandardImageRecord、SequenceBatch）
+│   ├── api/                 GeoVisio API 客戶端、串流上傳器（含指數退避重試）、自訂例外
+│   ├── config/              Settings（所有環境變數的唯一入口）、日誌設定
+│   ├── preprocessing/       CSV 編碼轉換、GPS 前處理與序列分割
+│   ├── optimization/        去重檢查、資源監控（Job Queue 節流）、序列批次處理
+│   ├── reporting/           失敗追蹤與報告
+│   ├── monitoring/          Docker 容器監控（Hawser、Discord 告警）
+│   ├── tools/               獨立工具：重複影像檢查與刪除、辨識結果轉標準 JSONL、補算方位角
+│   ├── video/               360：全景影片前處理（抽幀、對齊 GPS、寫入 EXIF／XMP、轉換辨識框），見 src/video/README.md
+│   └── pano/                360：獨立上傳程式（護欄、分批、續傳、後補模式），見 src/pano/README.md
+├── tests/                   單元與整合測試（全部 mock，不連正式機）
+├── docs/                    指南（guides）、規劃（plans）、實測報告（reports）、範例（examples）、交接檔（gemini-handoff）
+├── scripts/                 實驗與對帳腳本（會對正式機寫入，使用前先讀說明）
+├── config.toml              可調校參數（速度、批次、重試、[pano] 護欄）
+├── .env                     環境特定值：網址、路徑、Token、資料庫（不進 git，範本見 .env.example）
+├── CLAUDE.md                專案狀態與開發規範（給 Claude Code 與開發者）
+└── requirements.txt         Python 依賴套件
+```
+
+分工原則：**環境特定值放 `.env`，可調校參數放 `config.toml`，程式一律透過 `Settings` 讀取**，不自己呼叫 `os.getenv()`。
+
+## 測試
+
+```powershell
+.venv\Scripts\python.exe -m pytest -q
+```
+
+1. 測試全部用 mock，不連正式機、不寫資料庫。
+2. 目前結果：346 通過、4 個既有失敗（`test_semantics_scope_flags.py` 1 個、`test_standard_upload_and_backfill.py` 3 個），與 360 無關。
+3. 改 `src/pano` 時，另外確認平面相關檔案沒有差異：`git diff main --stat -- src/main.py src/upload_pipeline.py src/api src/adapters`。
 
 ---
 
@@ -38,54 +91,6 @@ GeoVisio (Panoramax) 街景影像批次上傳系統，支援大量影像的自�
 | **回填模式** | 替已上傳的照片補寫屬性、辨識框、方位角；智慧覆寫、重跑不重複，支援 `--dry-run` 預覽 |
 | **360 全景影像** | Insta360 全景影片前處理（`src/video`）與獨立上傳（`src/pano`）；平面與 360 兩支程式互不影響，詳見 [360 全景影像](#360-全景影像) |
 | **UploadSet 上傳模式（選用）** | 一階段上傳，請求數約降 74%；預設關閉，限制與適用情況見[上傳邏輯新舊對照](docs/guides/上傳邏輯新舊對照.md) |
-
----
-
-## 系統架構
-
-```
-GeovisioUpdate/
-├── src/
-│   ├── main.py                         # 主程式入口
-│   ├── upload_pipeline.py              # 上傳流程主控
-│   │
-│   ├── api/                            # API 層
-│   │   ├── geovisio_api_client.py      # GeoVisio API 客戶端 (認證 & 請求)
-│   │   ├── image_uploader.py           # 影像上傳管理器
-│   │   └── exceptions.py               # 自定義例外
-│   │
-│   ├── config/                         # 設定層
-│   │   ├── settings.py                 # 統一設定管理 (含認證設定)
-│   │   └── logging_config.py           # 日誌設定
-│   │
-│   ├── preprocessing/                  # 資料前處理
-│   │   ├── csv_encoding_converter.py   # CSV 編碼轉換
-│   │   └── gps_preprocessor.py         # GPS 資料前處理 & 序列分割
-│   │
-│   ├── optimization/                   # 效能優化
-│   │   ├── duplicate_checker.py        # 去重檢查器
-│   │   ├── resource_monitor.py         # 資源監控器 (Job Queue)
-│   │   └── sequence_batch_handler.py   # 序列批次處理器
-│   │
-│   ├── reporting/                      # 報告與追蹤
-│   │   └── failure_tracker.py          # 失敗追蹤器
-│   │
-│   ├── monitoring/                     # 監控
-│   │   └── docker_monitor.py           # Docker 容器監控 (Hawser)
-│   │
-│   ├── video/                          # 360 全景影片前處理（Insta360 → 全景 JPG ＋ 標準 JSONL）
-│   ├── pano/                           # 360 全景獨立上傳（護欄、分批、續傳、後補模式）
-│   │
-│   └── tools/                          # 工具程式
-│       ├── check_duplicates.py         # 重複影像檢查
-│       └── delete_all_duplicates.py    # 重複影像刪除
-│
-├── data/                               # 輸入資料 (CSV)
-├── logs/                               # 執行日誌 & 報告輸出
-├── .env                                # 環境變數 (認證 token、路徑、參數)
-├── requirements.txt                    # Python 依賴套件
-└── README.md                           # 本文件
-```
 
 ---
 
