@@ -170,3 +170,42 @@ default_project_name = "StandardUpload"
 auto_heading = true                  # 缺 heading 時是否依前後 GPS 自動計算
 timezone = "Asia/Taipei"             # 日期分組與標題所用時區
 # fallback_image_size = [1920, 1080] # 缺圖檔/DB寬高時的回退尺寸（未設定時不回退且略過 bbox_norm）
+
+# ============================================================
+# 360 影片前處理 (src/video/) 設定
+# ============================================================
+[video_prep]
+extract_interval_sec = 1.0           # 抽幀間隔（秒）
+heading_window_sec = 3.0             # 計算方位角的前後視窗（秒）
+heading_offset_deg = 0.0             # 方位角偏移量（度）
+heading_min_speed_kmh = 2.0          # 低於此速度（km/h）視為停車並沿用有效方位角
+frame_rate_num = 30000               # 預期影格率分子（29.97 fps = 30000/1001）
+frame_rate_den = 1001                # 預期影格率分母
+expected_width = 7680                # 預期全景影像寬度（像素）
+expected_height = 3840               # 預期全景影像高度（像素）
+expected_timecode_check = true       # 抽幀前是否檢查起始 timecode
+min_move_m = 2.0                     # 跳過靜止影格最小移動距離（公尺），低於此值跳過
+mandatory_exclusion_sec = 0.5        # 一般候選影格與必留影格時間差小於此值（秒）時丟棄
+
+# ============================================================
+# 360 全景上傳 (src/pano/) 設定
+# ============================================================
+[pano]
+title_prefix = "__test_360_"              # 序列標題前綴（非 dry-run 不可為空）
+max_concurrent = 1                        # 上傳最大並發數（預設 1，硬上限 2）
+max_pictures_per_run = 100                # 單次執行張數上限（硬上限 100）
+allowed_ports = [3000]                    # 允許上傳的目標埠白名單（fail-closed，無覆蓋旗標；正式機 :3000 為日常目標）
+blocked_ports = [5000, 5001, 5446]        # 禁止上傳的目標埠黑名單（第二層防護，無覆蓋旗標）
+send_gpano_overrides = false              # 是否於上傳表單送出 override_Xmp.GPano.*（P6a 實測檔內 XMP 即足夠，預設關閉）
+send_heading_override = true              # 是否於上傳表單送出 override_Exif.GPSInfo.GPSImgDirection 分數格式（P6c 實測採用 <整數>/10 + Ref=T，預設開啟）
+is_blurred = true                         # 上傳表單 isBlurred（暫定 true）
+write_annotations = true                  # 上傳且 ready 後是否寫入辨識框 (annotations)
+max_annotations_per_picture = 100         # 單張照片最多寫入的辨識框數量上限
+hide_new_sequences = false                # 新建立序列於上傳任何照片前是否先設為隱藏（預設 false 直接公開，與平面上傳一致）
+protected_collection_ids = ["a581d3fe-7656-4dd9-a6e7-7ce04d7d2b2d", "f5b47c7f-93c8-47cc-b156-be79e661e10c"]  # 受保護永久公開序列 ID，任何模式禁止修改（fail-closed，無覆蓋旗標）
+inter_picture_delay_sec = 0.0             # 每張上傳完成後等待秒數（0.0 為不等待）
+pause_every_n = 0                         # 每完成 N 張暫停一次（0 代表關閉）
+pause_sec = 0.0                           # 定期暫停秒數
+max_consecutive_failures = 5              # 連續上傳失敗達此次數立即停止整批執行
+verify_heading_at_end = true              # 序列最後一批結束時是否只讀查詢驗證全部照片方位角（只報告不 PATCH）
+heading_tolerance_deg = 1.0               # 方位角圓周差容差（度），用於序列結束驗證與 --mode heading

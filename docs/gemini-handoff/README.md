@@ -1,6 +1,6 @@
 # Gemini 交接文件總覽（GeoVisio 升級專案）
 
-> 最後更新：2026-10-27。這份是一頁式地圖，用來避免搞混。詳細內容看各階段的文件。
+> 最後更新：2026-12-09。這份是一頁式地圖，用來避免搞混。詳細內容看各階段的文件。
 
 ## 三個根本需求，對應哪些工作
 
@@ -34,6 +34,14 @@
 | B2 拆分 | ✅ 完成並**已合併進 `upgrade/geovisio-2.15`**（含啟動失敗的修正 `a7dbeeb`）| — |
 | B1 回填 Part 1 | ✅ 完成（dry-run、照片上傳防護、限制僅回填模式），**已同步主線**，32 個測試通過 | — |
 | B1 回填 Part 2 | ⏸ 未開始 | **你**：準備兩組已上傳過的 CSV（小：≤30 張含一張多辨識框；中型：500~1,000 張）並說明 CAR 或 MOTORCYCLE，再說「可以開始 Part 2」|
+| 360 影像第一批（P0～P2） | 📄 **交接文件已備（2026-12-09）**：骨架與設定、insv 內嵌 GPS 讀取、從 Studio 匯出的 mp4 抽前 60 張；本批不上傳。依據 `docs/plans/360影像上傳與影片前處理規劃.md`。文件：`2026-12-09-360-pano-batch1-p0-p2.md` | **Gemini**：依文件實作（分支 `feature/360-pano-upload`）；完成後由 Claude 審查，通過才開第二批 |
+| 360 影像第二批（P3～P4） | ✅ **完成並審查通過（2026-12-09，最後 commit `02bbe54`）**：做 GPS 內插與方位角、方向驗證素材、寫入 EXIF 與 XMP GPano、輸出標準 JSONL 與 360 範本；本批仍不上傳。文件：`2026-12-09-360-pano-batch2-p3-p4.md` | —（方向驗證 Claude 已看一組，Peter 可再看 `F:\pano_prep\geo\direction_check\`） |
+| 360 影像第三批（P5） | ✅ **完成並審查通過（2026-12-09，最後 commit `cc4274e`）**：`src/pano/` 獨立 360 上傳程式與防呆護欄（禁用埠、標題前綴、張數上限、確認目標、dry-run 不連線）；**只寫程式與 mock 測試，不做真實上傳**。文件：`2026-12-09-360-pano-batch3-p5.md` | — |
+| 360 影像第四批 | ✅ **Task 0～6 完成並審查通過（2026-12-09，最後 commit `da9c65b`）**：`extract.py` 指定影格模式、跳過靜止影格、辨識結果（detections.jsonl）轉標準 JSONL 的 annotations、產生 57 格測試資料集、`src/pano` 寫入辨識框；**仍不做真實上傳**。文件：`2026-12-09-360-pano-batch4-annotations.md` | —（P6b 辨識框寫入驗證由 **Peter 與 Claude** 執行，需 Peter 先同意） |
+| 360 影像第五批 | ✅ **Task 0～6 完成並審查通過（2026-12-10，最後程式 commit `c25e3fc`）**：辨識框冪等寫入、後補模式 `--mode annotate/heading/visibility`、受保護序列與註冊表、新序列預設隱藏、長時間執行保護與單次上限 100、方位角分數格式覆寫與序列結束唯讀驗證、必留影格；整段資料已在本機準備好並凍結（1276 張，`F:\pano_prep\full\`，SHA-256 見 `F:\pano_prep\full_freeze\`）。文件：`2026-12-09-360-pano-batch5-resume-backfill-p7prep.md` | —（P7 整段真實上傳由 **Peter 與 road-inspection-app 的 Claude** 執行，需 Peter 授權與親自修改護欄） |
+| 360 影像第六批 | ✅ **Task 0～2 完成並審查通過（2026-12-10，最後 commit `177e142`）**：P7 第 1 批發現的兩個修正：隱藏確認改以 `geovisio:visibility == "owner-only"` 判斷、重跑時重用註冊表內已建立的序列；仍不做真實上傳。文件：`2026-12-10-360-pano-batch6-p7-fixes.md` | —（整段上傳 P7 由 **Peter 與 road-inspection-app 的 Claude** 重新執行） |
+| 360 影像第七批 | ✅ **完成並審查通過（2026-12-10，commit `ee63485`）**：P7 發現約 1% 照片以檔案物件串流送出必失敗（`WinError 64`），改為從記憶體 bytes 送出；只改 `_post_picture_once`；仍不做真實上傳。文件：`2026-12-10-360-pano-batch7-upload-body-from-memory.md` | —（補傳由 **road-inspection-app 的 Claude** 執行） |
+| 360 影像第八批 | ✅ **完成並審查通過（2026-12-10，commit `f5aeff4`）**：P7 發現每種傳送方式約 1～2% 的照片會被連線中斷且失敗照片互不相同；連線層錯誤時重試在記憶體 bytes 與檔案串流之間輪流；只改 `_post_picture_once` 與重試迴圈；仍不做真實上傳。文件：`2026-12-10-360-pano-batch8-upload-method-fallback.md` | —（補傳由 **road-inspection-app 的 Claude** 執行） |
 
 ## 執行順序（一條線）
 
@@ -52,6 +60,7 @@
 | `D:\MyProject\GeovisioUpdate` | `upgrade/geovisio-2.15` | 主目錄：文件、P1b、P2、P3 |
 | `D:\MyProject\GeovisioUpdate-b1` | `upgrade/geovisio-2.15-b1-backfill` | B1，刻意沒有 `.env` |
 | `D:\MyProject\GeovisioUpdate-b2` | `upgrade/geovisio-2.15-b2-adapter` | B2，刻意沒有 `.env` |
+| `D:\MyProject\GeovisioUpdate` | `feature/360-pano-upload`（從 `main` 開出） | 360 影像前處理與上傳，第一至三批已完成，第一至六批已完成，P7 重新執行中 |
 
 啟動 Gemini 前先 `cd` 到對應資料夾。
 
