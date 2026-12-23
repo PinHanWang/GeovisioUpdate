@@ -29,8 +29,14 @@ python -m src.tools.delete_all_duplicates -i keyname_duplicates.csv
 # 前處理（src/video，指令與參數見 src/video/README.md）
 python -m src.video.telemetry | select_frames | extract | geo_align | embed_metadata | convert_detections
 
+# 一鍵前處理（依序呼叫上面各模組；geo_align 之後預設停下，確認方向後加 --direction-confirmed 續跑）
+python -m src.video.prepare --insv <A.insv> --mp4 <X.mp4> --out <F 槽資料夾> --sequence-id <ID> --sequence-title "<標題>" --dry-run
+
 # 上傳（只能先 --dry-run 預覽；正式上傳需 --confirm-target 與 --title-prefix）
 python -m src.pano --input <JSONL> --images <資料夾> --dry-run --limit 100 --title-prefix "<前綴>"
+
+# 上傳後逐張驗證（只發 GET，不寫任何資料）
+python -m src.tools.verify_pano_sequence --collection-id <序列 ID> --jsonl <records.jsonl>
 ```
 完整步驟見 `docs/guides/360影像上傳操作手冊.md`。
 
@@ -70,7 +76,7 @@ src/
 │   └── failure_tracker.py      # 失敗追蹤與報告
 ├── monitoring/
 │   └── docker_monitor.py       # 背景任務：透過 Hawser 監控 GeoVisio 容器，Discord 告警
-├── video/                      # 360 全景影片前處理（telemetry、select_frames、extract、geo_align、embed_metadata、convert_detections）
+├── video/                      # 360 全景影片前處理（telemetry、select_frames、extract、geo_align、embed_metadata、convert_detections；prepare 為一鍵串接）
 ├── pano/                       # 360 全景獨立上傳（guards、uploader、backfill、registry），見 src/pano/README.md
 ├── adapters/                   # 輸入轉接器：tms_csv（交工 CSV）、standard（標準 JSONL），見 src/adapters/README.md
 ├── models/
@@ -79,7 +85,8 @@ src/
     ├── check_duplicates.py     # 獨立執行的重複影像報告產生器
     ├── delete_all_duplicates.py # 獨立執行的重複影像刪除工具
     ├── broken_marking_to_standard.py # 破損標線辨識結果 → 標準 JSONL（回填辨識框用）
-    └── fill_missing_heading.py # 補算資料庫中空白的方位角（唯讀，輸出標準 JSONL 與備份）
+    ├── fill_missing_heading.py # 補算資料庫中空白的方位角（唯讀，輸出標準 JSONL 與備份）
+    └── verify_pano_sequence.py # 360 序列逐張驗證（只發 GET；比對伺服器上的照片與標準 JSONL）
 ```
 
 ### 執行模式
@@ -138,7 +145,7 @@ GeoVisio 使用**內部 HS256 JWT token**（非 Keycloak OAuth）。Token 需在
 - **已完成**：批次上傳、斷點續傳、去重（KeyName + MD5）、資源監控（Job Queue 節流）、多 CSV 匯入、Docker 容器監控、設定分層（`.env` 僅保留環境特定值，可調校參數移至 `config.toml`）、Adapter 拆分（`tms_csv`／`standard`）、回填模式與 `--dry-run`、續傳前內容檢查（不重用混有別批資料的 Collection）
 - **正式環境**：61.1 已升級到 GeoVisio 2.16.0（tag `V2.16.1`）；第 6 期已上傳；破損標線辨識框、`keyname`／`speed`／`heading` 已回填（見 `docs/reports/正式環境*報告.md`、`docs/reports/破損標線辨識框回填評估.md`）
 - **360 全景影像（V2.17.0，已併入 `main`）**：前處理與獨立上傳已完成，整段 `005_006(1).mp4` 共 1276 張已上傳並通過逐張驗證；待辦（辨識結果的正式模型名稱與其餘辨識框、Insta360 SDK）見 `docs/guides/360影像上傳操作手冊.md` 第八節；`V2.18.0` 已新增逐張驗證腳本 `src.tools.verify_pano_sequence` 與一鍵前處理 `src.video.prepare`
-- **UploadSet 已併入 main**（`9c07981`，旗標 `USE_UPLOAD_SET_API` 預設 `false`）：正式機實測請求數降約 74%、時間縮短一成多到近四成。新舊對照見 `docs/guides/上傳邏輯新舊對照.md`、實驗見 `docs/reports/UploadSet正式機實驗報告.md`、程式審查見 `docs/reports/UploadSet程式審查報告.md`（目前在未合併的 `feature/broken-eval-sampling` 分支；1 項中風險：輪詢逾時後重跑可能重複，待測試環境驗證）
+- **UploadSet 已併入 main**（`9c07981`，旗標 `USE_UPLOAD_SET_API` 預設 `false`）：正式機實測請求數降約 74%、時間縮短一成多到近四成。新舊對照見 `docs/guides/上傳邏輯新舊對照.md`、實驗見 `docs/reports/UploadSet正式機實驗報告.md`、程式審查見 `docs/reports/UploadSet程式審查報告.md`（目前在未合併的 `feature/broken-eval-sampling` 分支；無高風險；輪詢逾時後重跑會重傳一次，伺服器依檔案內容判重（回 409），不會產生重複照片，只可能殘留空的 UploadSet，見 `docs/guides/上傳邏輯新舊對照.md` 第 11 項）
 - **待合併分支（2026-12-23）**：`feature/broken-eval-sampling`（破損標線實驗工具，手冊 `docs/guides/破損標線辨識實驗流程.md`），等新模型評估後合併。合併後把工具補進上方「工具程式」與模組結構
 - **未做**：UploadSet 預設啟用（半成品退回舊流程、超過 73 張、JSONL 上傳模式皆未在正式機實測）；`/api/pictures/{id}` 直達路由與 `/api/jobs/stats`（收益未驗證，決定不做）；依決定未回填的欄位（原始辨識框、AI 信心度、項次、舊序列的序列屬性）
 - **已知問題**：2.16.0 逐筆寫入約 0.2% 會 `Server disconnected`（重跑補上）；標題 `{專案} Date: {日期}; Sequence ID: {n}` 不保證唯一，同日多檔會重複，續傳靠內容檢查；713 張 CSV 照片不在正式庫

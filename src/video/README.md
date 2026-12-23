@@ -16,10 +16,10 @@
 
 - `track.csv`：由 `.insv` 讀取並以時間去重後的內嵌 GPS 軌跡。
 - `track_report.md`：軌跡品質檢查報告（時間單調性、空洞、跳點、多檔銜接、選用 GPX 比對、陀螺儀統計）。
-- `start_time.json`：影片 `creation_time` 與第一筆內嵌 GPS UTC 之差值紀錄。
+- `start_time.json`：影片 `creation_time` 與第一筆內嵌 GPS UTC 時間的差值紀錄。
 - `frames/pano_{序號:06d}.jpg` 與 `frames/manifest.csv`：抽幀產出的全景影像與含影格時間／起點來源的清單。
 - `geo/geo.csv`、`geo/geo_report.md` 與 `geo/direction_check/`：位置內插與前進方位角計算結果、航向比對報告與高速影格方向驗證裁切／縮圖。
-- `pano_out/{keyname}.jpg` 與 `pano_out/records.jsonl`：寫入 UTC EXIF／GPS／方位角／XMP `GPano` 並通過讀回驗證之全景複本與標準公定格式 JSONL。
+- `pano_out/{keyname}.jpg` 與 `pano_out/records.jsonl`：寫入 UTC EXIF／GPS／方位角／XMP `GPano` 並通過讀回驗證的全景複本，以及標準格式 JSONL。
 
 ## 使用範例
 
@@ -84,7 +84,7 @@ $env:VIDEO_PREP_OUTPUT_DIR = "F:\pano_prep"
 
 ### 寫入 EXIF／XMP-GPano 與輸出標準 JSONL（`embed_metadata.py`）
 
-用途：複製唯讀 `--frames` 原圖至 `--out` 並改名為 `{keyname}.jpg`（`YYYYMMDDHHMMSSMMM_NNNNNNNNN`，UTC 毫秒 + 9 位補零序號），以 `exiftool` argfile 批次寫入 UTC 時間、GPS、方位角（空值不寫）與 `XMP-GPano`（`ProjectionType=equirectangular`、`FullPanoWidthPixels`、`FullPanoHeightPixels`），寫入後全數讀回比對並確認未重壓縮，最後產出可由 `StandardSchemaAdapter` 直接驗證載入的公定格式 `records.jsonl`。
+用途：複製唯讀 `--frames` 原圖至 `--out` 並改名為 `{keyname}.jpg`（`YYYYMMDDHHMMSSMMM_NNNNNNNNN`，UTC 毫秒 + 9 位補零序號），以 `exiftool` argfile 批次寫入 UTC 時間、GPS、方位角（空值不寫）與 `XMP-GPano`（`ProjectionType=equirectangular`、`FullPanoWidthPixels`、`FullPanoHeightPixels`），寫入後全數讀回比對並確認未重壓縮，最後產出可由 `StandardSchemaAdapter` 直接驗證載入的標準格式 `records.jsonl`。
 
 ```powershell
 .\.venv\Scripts\python.exe -m src.video.embed_metadata `

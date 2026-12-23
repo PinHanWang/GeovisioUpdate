@@ -1,5 +1,7 @@
 # GeoVisio / Panoramax 平台能力調查
 
+> **時點提醒（2026-12-23）：** 本文是 2026-10 的調查。文中自架實例的位址（`192.168.61.1:5001`、`:5000`）與版本（2.9.0）是當時的狀態；正式機現已升級到 GeoVisio 2.16.0，上傳目標是 `:3000`，見 `CLAUDE.md` 的環境資訊。
+
 > [!NOTE]
 > **資料來源**：公開實例 `panoramax.openstreetmap.fr` 的 OpenAPI 規格（**GeoVisio 2.15.1**）、官方文件 docs.panoramax.fr、web-viewer 的 GitLab 原始碼和文件、npm registry（`@panoramax/web-viewer` **5.3.1**）。
 >

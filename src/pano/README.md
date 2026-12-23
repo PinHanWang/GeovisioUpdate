@@ -5,7 +5,7 @@
 
 ## 用途
 
-讀取前處理模組（`src/video/`）產出的標準公定格式 `records.jsonl` 與帶 EXIF／XMP-GPano 的 2:1 全景 JPG，將 360 影像上傳至 GeoVisio（Collection ＋ Items 舊流程），並記錄本機續傳狀態檔與寫入照片語意標籤。
+讀取前處理模組（`src/video/`）產出的標準格式 `records.jsonl` 與帶 EXIF／XMP-GPano 的 2:1 全景 JPG，將 360 影像上傳至 GeoVisio（Collection ＋ Items 舊流程），並記錄本機續傳狀態檔與寫入照片語意標籤。
 
 ## 與平面上傳程式（`src/main.py`）的差異
 
@@ -52,7 +52,7 @@ $env:PANO_STATE_DIR = "F:\pano_prep\upload_state"
 - `--input`（必填）：標準格式 `records.jsonl`（或含辨識框的 `records_annotated.jsonl`）路徑。
 - `--images`（`upload` 必填、後補模式選填）：360 全景 `.jpg` 所在資料夾。
   - **註**：呼叫 `StandardSchemaAdapter().load_batches(Path)` 前，`src.pano` 會在程式執行期暫時將 `Settings.IMAGE_BASE_PATH` 設為 `--images`（執行完畢還原），不需修改 `.env`。
-- `--collection-id <UUID>`（選填）：後補模式於狀態檔找不到照片或序列時使用之備援序列 ID（仍須通過完整預期標題比對）。
+- `--collection-id <UUID>`（選填）：後補模式於狀態檔找不到照片或序列時使用的備援序列 ID（仍須通過完整預期標題比對）。
 - `--visible {true,false}` 與 `--confirm-publish`：`--mode visibility` 專用；公開序列（`--visible true`）未帶 `--confirm-publish` 一律中止。
 - `--dry-run`：預覽目標 URL、前綴後完整標題、護欄狀態、前 3 張完整表單欄位、實際尺寸 2:1 檢查、上傳前中繼資料（EXIF／XMP `GPano`）檢查結果、辨識框或後補動作預覽，不建立 `ClientSession` 亦不發出任何網路請求。
 - **非 `upload` 模式序列與照片保護（fail-closed）**：寫入任何資料前，自組 `GET /api/collections/{cid}` 驗證伺服器標題必須與「完整預期標題（`--title-prefix`＋`sequence_title` 或預設 `batch.title`）」完全相等（不接受僅前綴相符），否則整批中止；寫入單張照片前亦驗證照片 `keyname` 語意與 JSONL 一致，不符即略過。

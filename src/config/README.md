@@ -26,7 +26,7 @@
 ### `config.toml` 設定區段
 
 - `[upload]`: 上傳核心參數 (`pipeline_mode`, `input_adapter`, `max_concurrent`, `timeout`, `sequence_delay`, `batch_delay`)
-- `[connection]`: aiohttp 連線池與超時設定
+- `[connection]`: aiohttp 連線池與逾時設定
 - `[retry]`: tenacity 重試設定
 - `[batch]`: 動態序列批次大小策略
 - `[monitor]`: Job Queue 資源監控門檻
