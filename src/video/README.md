@@ -127,3 +127,28 @@ $env:VIDEO_PREP_OUTPUT_DIR = "F:\pano_prep"
   --model-name "YoloTraffic-test" `
   --out "F:\pano_prep\ann_test\pano_out\records_annotated.jsonl"
 ```
+
+
+## 一鍵前處理（`src/video/prepare.py`）
+
+把上面六個模組依序串起來，只需給一次參數。它只負責「依序呼叫並接好輸入輸出」，不改變各模組的行為。Studio 匯出仍需手動。
+
+```powershell
+.\.venv\Scripts\python.exe -m src.video.prepare `
+  --insv "<A.insv>" --insv "<B.insv>" --mp4 "<Studio 匯出的 mp4>" --out "F:\pano_prep\<專案名>" `
+  --sequence-id "pano_<專案名>" --sequence-title "<標題>" [--gpx "<x.gpx>"] [--dry-run]
+```
+
+| 重點 | 說明 |
+|---|---|
+| 方向確認閘門 | `geo_align` 之後預設停下來（結束碼 3）。打開 `geo\direction_check\` 的圖，確認「畫面中央是車頭」。確認後加 `--direction-confirmed` 用同一組參數續跑。方向不對通常是 Studio 匯出時開了方向鎖定，要重匯出，不可繼續 |
+| 可續跑 | 每步成功後在 `<out>\.prepare_done\` 留標記，重跑會跳過已完成的步驟（讀 insv 與抽幀都很耗時）。失敗的步驟不留標記，下次重做。`--force` 全部重做 |
+| 事前檢查 | 輸出位置（不得在專案資料夾或 D 槽）、輸入檔是否存在、`ffmpeg`／`ffprobe`／`exiftool` 是否在 PATH，不合格就在開始前失敗 |
+| 辨識結果（選用） | `--detections`、`--class-map`、`--frame-offset`、`--model-name` 必須四個一起給，會多執行 `convert_detections`。請用正式模型名稱 |
+| 凍結 | 全部完成後把 `pano_out` 內 JSONL 與 JPG 的 SHA-256 寫入 `<out>\SHA256SUMS.txt`。開始上傳後不得再重產 |
+| 紀錄 | `<out>\prepare_log.json` 記錄每步的指令、結束碼與耗時 |
+| 結束碼 | 0 全部完成；1 某步驟失敗；2 參數或事前檢查失敗；3 停在方向確認閘門 |
+
+選填參數：`--interval-sec`（預設 1.0）、`--min-move-m`、`--mandatory-frames-file`、`--seq-start`（分段抽幀時讓檔名序號連續）。
+
+測試見 `tests/test_video_prepare.py`，其中有契約測試：組出的每個旗標都必須存在於對應模組的 `--help`，模組改參數時會先失敗。
