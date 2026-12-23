@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from src.adapters.standard_adapter import StandardSchemaAdapter
 from src.adapters.tms_csv_adapter import TmsLegacyCsvAdapter, get_upload_adapter
@@ -99,6 +99,32 @@ class TestApiClientUsesInjectedConfig(unittest.TestCase):
 
         cfg = _config(features={"backfill_dry_run": True})
         self.assertFalse(GeoVisioAPIClient("http://x:3000", object(), dry_run=False, config=cfg).dry_run)
+
+
+class TestImageUploaderUsesInjectedConfig(unittest.TestCase):
+    def test_injected_values_win_and_are_read_at_construction(self):
+        from src.api.image_uploader import ImageUploader
+
+        cfg = _config(
+            retry={"attempts": 9},
+            upload={"max_concurrent_uploads": 3, "upload_timeout": 5},
+            features={"enable_deduplication": False},
+        )
+        with patch.object(Settings, "RETRY_ATTEMPTS", 1), \
+             patch.object(Settings, "MAX_CONCURRENT_UPLOADS", 10):
+            uploader = ImageUploader(api_client=MagicMock(), config=cfg)
+        self.assertEqual(uploader.retry_attempts, 9)
+        self.assertEqual(uploader.max_concurrent, 3)
+        self.assertEqual(uploader.upload_timeout, 5)
+        self.assertFalse(uploader.enable_deduplication)
+
+    def test_without_config_reads_settings_at_construction(self):
+        from src.api.image_uploader import ImageUploader
+
+        with patch.object(Settings, "RETRY_ATTEMPTS", 4):
+            uploader = ImageUploader(api_client=MagicMock())
+        with patch.object(Settings, "RETRY_ATTEMPTS", 8):
+            self.assertEqual(uploader.retry_attempts, 4)
 
 
 if __name__ == "__main__":
