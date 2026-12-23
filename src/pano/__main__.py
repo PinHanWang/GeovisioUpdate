@@ -6,7 +6,7 @@
 
 嚴格順序：
 1. 防呆護欄檢查（埠白名單 fail-closed、禁用埠、confirm-target、標題前綴、並發、state_dir、認證）
-2. 讀取 JSONL（`StandardSchemaAdapter().load_batches`，執行期暫設 `Settings.IMAGE_BASE_PATH` 為 `--images`）
+2. 讀取 JSONL（`StandardSchemaAdapter().load_batches`，影像根目錄以參數傳入轉接器，不改寫全域設定）
 3. 依 `--limit` 與張數上限截取待上傳記錄
 4. `--dry-run`：絕不建立 `ClientSession` 與 `GeoVisioAPIClient`，僅輸出摘要、前 3 張表單欄位、實際尺寸與 2:1 檢查結果與護欄狀態
    非 dry-run：建立 `ClientSession` 與 `GeoVisioAPIClient(dry_run=False)` 並執行上傳（本程式在 P6 前僅允許 dry-run）
