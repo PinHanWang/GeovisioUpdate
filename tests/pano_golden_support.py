@@ -138,7 +138,19 @@ def run_pano_upload(config: Optional[AppConfig] = None, settings_overrides: Opti
 
         argv = ["--input", str(jsonl_path), "--images", str(images_dir), "--limit", "2",
                 "--confirm-target", VERIFIED_URL]
-        rc = main(argv, config=config) if config is not None else main(argv)
+        if config is not None:
+            # 確保注入設定也使用本測試沙盒的暫存狀態資料夾與假環境值，不碰本機 .env 或 F 槽
+            effective_config = config.with_overrides(
+                environment={
+                    "image_base_path": None,
+                    "geovisio_url": VERIFIED_URL + "/",
+                    "enable_auth": False,
+                },
+                pano={"state_dir": str(state_dir)},
+            )
+            rc = main(argv, config=effective_config)
+        else:
+            rc = main(argv)
 
         return {
             "rc": rc,

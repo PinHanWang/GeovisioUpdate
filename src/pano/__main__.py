@@ -25,7 +25,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 import aiohttp
 
 from src.adapters.standard_adapter import StandardSchemaAdapter
-from src.config.settings import Settings
+from src.config.app_config import AppConfig
 from src.models.schema import SequenceBatch, StandardImageRecord
 from src.pano.backfill import (
     BackfillAnnotateSummary,
@@ -68,19 +68,14 @@ from src.pano.uploader import (
 logger = logging.getLogger(__name__)
 
 
-def _load_batches_with_images_dir(input_path: Path, images_dir: Optional[Path]) -> List[SequenceBatch]:
-    """
-    呼叫既有 `StandardSchemaAdapter().load_batches(Path)` 載入 JSONL。
-
-    呼叫前暫時將 `Settings.IMAGE_BASE_PATH` 設為 `--images`（未提供時為 None），
-    結束後於 finally 還原。
-    """
-    prev_base = Settings.IMAGE_BASE_PATH
-    try:
-        Settings.IMAGE_BASE_PATH = str(images_dir) if images_dir is not None else None
-        date_batches = StandardSchemaAdapter().load_batches(input_path)
-    finally:
-        Settings.IMAGE_BASE_PATH = prev_base
+def _load_batches_with_images_dir(
+    input_path: Path, images_dir: Optional[Path], config: Optional[AppConfig] = None
+) -> List[SequenceBatch]:
+    """讀取 JSONL；影像根目錄以參數傳入轉接器，不再暫時改寫全域的 Settings。"""
+    cfg = (config or AppConfig.default()).with_overrides(
+        environment={"image_base_path": str(images_dir) if images_dir is not None else None}
+    )
+    date_batches = StandardSchemaAdapter(config=cfg).load_batches(input_path)
     return [batch for _, batches in date_batches for batch in batches]
 
 
@@ -155,16 +150,17 @@ def _verify_upload_protected_collections(
     batches: Sequence[SequenceBatch],
     state_store: PanoUploadStateStore,
     collection_registry: PanoCollectionRegistry,
+    config: Optional[AppConfig] = None,
 ) -> Dict[str, Optional[str]]:
     """upload 模式連線前受保護序列檢查（fail-closed，零網路請求）。"""
     resolved_by_seq: Dict[str, Optional[str]] = {}
     for batch in batches:
         seq_key = batch.sequence_id
         state_cid = state_store.get_collection_id(seq_key)
-        validate_not_protected_collection(state_cid, mode="upload", sequence_id=seq_key)
+        validate_not_protected_collection(state_cid, mode="upload", sequence_id=seq_key, config=config)
         reg_cids = collection_registry.get_all_collection_ids_for_sequence(seq_key)
         for rc in reg_cids:
-            validate_not_protected_collection(rc, mode="upload", sequence_id=seq_key)
+            validate_not_protected_collection(rc, mode="upload", sequence_id=seq_key, config=config)
         for rec in batch.records:
             entry = state_store.get_entry(rec.keyname)
             if entry:
@@ -172,6 +168,7 @@ def _verify_upload_protected_collections(
                     str(entry.get("collection_id") or "").strip() or None,
                     mode="upload",
                     sequence_id=seq_key,
+                    config=config,
                 )
         if seq_key not in resolved_by_seq:
             resolved_by_seq[seq_key] = state_cid or (reg_cids[-1] if reg_cids else None)
@@ -192,13 +189,14 @@ def _evaluate_guards_for_dry_run(
     state_store: Optional[PanoUploadStateStore] = None,
     collection_registry: Optional[PanoCollectionRegistry] = None,
     fallback_collection_id: Optional[str] = None,
+    config: Optional[AppConfig] = None,
 ) -> List[Tuple[str, bool, str]]:
     """逐項評估非 dry-run 護欄狀態，供 dry-run 報告清楚列出（不中止 dry-run）。"""
     checks: List[Tuple[str, bool, str]] = []
 
     verified_url: Optional[str] = None
     try:
-        verified_url = validate_target_url(raw_url)
+        verified_url = validate_target_url(raw_url, config=config)
         checks.append(("目標 URL 與埠白名單／禁用埠", True, f"通過 ({verified_url})"))
     except PanoGuardError as exc:
         checks.append(("目標 URL 與埠白名單／禁用埠", False, str(exc)))
@@ -219,19 +217,19 @@ def _evaluate_guards_for_dry_run(
         checks.append(("序列標題前綴", False, str(exc)))
 
     try:
-        cap = get_effective_picture_limit()
+        cap = get_effective_picture_limit(config=config)
         if total_pictures == 0:
             if limit is not None:
-                validate_picture_count(limit, limit=limit)
+                validate_picture_count(limit, limit=limit, config=config)
             checks.append(("單次張數上限", True, f"通過（待處理 0 張，均已完成，上限 {cap}）"))
         else:
-            eff = validate_picture_count(total_pictures, limit=limit)
+            eff = validate_picture_count(total_pictures, limit=limit, config=config)
             checks.append(("單次張數上限", True, f"通過（本次 {eff} 張 / 待處理共 {total_pictures} 張，上限 {cap}）"))
     except PanoGuardError as exc:
         checks.append(("單次張數上限", False, str(exc)))
 
     try:
-        c = validate_concurrency(concurrency)
+        c = validate_concurrency(concurrency, config=config)
         checks.append(("並發數上限", True, f"通過 ({c})"))
     except PanoGuardError as exc:
         checks.append(("並發數上限", False, str(exc)))
@@ -243,11 +241,11 @@ def _evaluate_guards_for_dry_run(
         checks.append(("續傳狀態檔資料夾 (PANO_STATE_DIR)", False, str(exc)))
 
     # 受保護序列清單（只顯示前 8 碼）、本次處理序列 ID 與註冊表命中狀態
-    protected_preview = format_protected_collection_ids()
+    protected_preview = format_protected_collection_ids(config=config)
     if state_store is not None and collection_registry is not None:
         try:
             if mode == "upload":
-                resolved = _verify_upload_protected_collections(batches, state_store, collection_registry)
+                resolved = _verify_upload_protected_collections(batches, state_store, collection_registry, config=config)
             else:
                 pred = (
                     (lambda r: bool(r.annotations))
@@ -261,6 +259,7 @@ def _evaluate_guards_for_dry_run(
                     collection_registry=collection_registry,
                     fallback_collection_id=fallback_collection_id,
                     record_predicate=pred,
+                    config=config,
                 )
             seq_desc_parts: List[str] = []
             for seq_id, cid in resolved.items():
@@ -289,7 +288,7 @@ def _evaluate_guards_for_dry_run(
         # 尚未載入 state_dir 時，若提供 --collection-id 仍檢查是否落於受保護清單
         try:
             if fallback_collection_id:
-                validate_not_protected_collection(fallback_collection_id, mode=mode)
+                validate_not_protected_collection(fallback_collection_id, mode=mode, config=config)
             checks.append(
                 (
                     "受保護序列與序列註冊表",
@@ -331,10 +330,12 @@ def _render_dry_run_summary(
     preflight_results: Optional[Dict[str, PreflightCheckResult]] = None,
     state_store: Optional[PanoUploadStateStore] = None,
     collection_registry: Optional[PanoCollectionRegistry] = None,
+    config: Optional[AppConfig] = None,
 ) -> str:
     """產出 dry-run 完整摘要文字（不含檔案二進位內容、絕不含 token）。"""
+    cfg = config or AppConfig.default()
     target_display = raw_url.strip().rstrip("/") if (raw_url and raw_url.strip()) else "(未設定 TMS_GEOVISIO_URL，dry-run 占位)"
-    token_status = "已設定（已隱藏，dry-run 不使用）" if Settings.GEOVISIO_API_TOKEN else "(未設定，dry-run 不需 token)"
+    token_status = "已設定（已隱藏，dry-run 不使用）" if cfg.environment.api_token else "(未設定，dry-run 不需 token)"
     selected_count = sum(len(b.records) for b in sliced_batches)
     selected_records: List[StandardImageRecord] = [rec for b in sliced_batches for rec in b.records]
     total_selected_anns = sum(len(rec.annotations) for rec in selected_records)
@@ -361,7 +362,7 @@ def _render_dry_run_summary(
     if not hide_new_sequences:
         lines.append("                              提示：新序列建立後將直接公開")
     lines.append(f"verify_heading_at_end       : {verify_heading_at_end} (容差={heading_tolerance_deg}°)")
-    lines.append(f"受保護序列清單 (前8碼)      : {format_protected_collection_ids()}")
+    lines.append(f"受保護序列清單 (前8碼)      : {format_protected_collection_ids(config=config)}")
     lines.append(f"上傳前中繼資料檢查          : 通過 {pf_passed} 張 / 拒絕 {pf_failed} 張")
     lines.append(f"標題前綴                    : {title_prefix!r}")
     lines.append("-" * 80)
@@ -393,7 +394,7 @@ def _render_dry_run_summary(
                 reg_prefix8 = reg_cid[:8]
                 protected_err: Optional[str] = None
                 try:
-                    validate_not_protected_collection(reg_cid, mode="upload", sequence_id=b.sequence_id)
+                    validate_not_protected_collection(reg_cid, mode="upload", sequence_id=b.sequence_id, config=config)
                 except PanoGuardError as exc:
                     protected_err = str(exc)
 
@@ -507,10 +508,12 @@ def _render_backfill_dry_run_summary(
     fallback_collection_id: Optional[str] = None,
     visible_value: Optional[str] = None,
     confirm_publish: bool = False,
+    config: Optional[AppConfig] = None,
 ) -> str:
     """產出後補模式（annotate / heading / visibility）之 dry-run 預覽（零網路請求、不建 ClientSession）。"""
+    cfg = config or AppConfig.default()
     target_display = raw_url.strip().rstrip("/") if (raw_url and raw_url.strip()) else "(未設定 TMS_GEOVISIO_URL，dry-run 占位)"
-    token_status = "已設定（已隱藏，dry-run 不使用）" if Settings.GEOVISIO_API_TOKEN else "(未設定，dry-run 不需 token)"
+    token_status = "已設定（已隱藏，dry-run 不使用）" if cfg.environment.api_token else "(未設定，dry-run 不需 token)"
     state_status = str(state_store.state_file) if state_store is not None else "(未載入 PANO_STATE_DIR)"
 
     lines: List[str] = []
@@ -523,7 +526,7 @@ def _render_backfill_dry_run_summary(
     lines.append(f"狀態檔                      : {state_status}")
     reg_status = str(collection_registry.registry_file) if collection_registry is not None else "(未載入 PANO_STATE_DIR)"
     lines.append(f"序列註冊表                  : {reg_status}")
-    lines.append(f"受保護序列清單 (前8碼)      : {format_protected_collection_ids()}")
+    lines.append(f"受保護序列清單 (前8碼)      : {format_protected_collection_ids(config=config)}")
     lines.append(f"輸入 JSONL 總張數           : {total_input_records}")
     lines.append(f"並發數                      : {concurrency}")
     lines.append(f"標題前綴                    : {title_prefix!r}")
@@ -592,7 +595,7 @@ def _render_backfill_dry_run_summary(
                     f"state.annotations_done={ann_done_flag}"
                 )
             elif mode == "heading":
-                tol = Settings.PANO_HEADING_TOLERANCE_DEG
+                tol = cfg.pano.heading_tolerance_deg
                 lines.append(
                     f"  [{idx}] keyname={r.keyname} | {loc_str} | 目標 heading={r.normalized_heading} "
                     f"(原始={r.heading}, 容差={tol}°)"
@@ -618,14 +621,17 @@ async def _run_live_backfill(
     fallback_collection_id: Optional[str],
     visible_value: Optional[str],
     auth_config: Optional[Dict[str, Any]],
+    config: Optional[AppConfig] = None,
 ) -> Any:
     """非 dry-run 後補模式入口（使用唯一 ClientSession 與驗證過的 verified_base_url）。"""
-    connector = aiohttp.TCPConnector(limit=Settings.MAX_POOL_SIZE)
+    cfg = config or AppConfig.default()
+    connector = aiohttp.TCPConnector(limit=cfg.connection.max_pool_size)
     async with aiohttp.ClientSession(connector=connector) as session:
         api_client = create_pano_api_client(
             verified_base_url=verified_base_url,
             session=session,
             auth_config=auth_config,
+            config=config,
         )
         state_store = PanoUploadStateStore(verified_state_dir)
         collection_registry = PanoCollectionRegistry(verified_state_dir)
@@ -636,6 +642,7 @@ async def _run_live_backfill(
                 verified_base_url=verified_base_url,
                 write_annotations=write_annotations,
                 max_annotations_per_picture=max_annotations_per_picture,
+                config=config,
             )
             return await run_backfill_annotate(
                 batches=target_batches,
@@ -649,6 +656,7 @@ async def _run_live_backfill(
                 fallback_collection_id=fallback_collection_id,
                 collection_registry=collection_registry,
                 max_concurrent=concurrency,
+                config=config,
             )
         if mode == "heading":
             return await run_backfill_heading(
@@ -660,8 +668,9 @@ async def _run_live_backfill(
                 title_prefix=title_prefix,
                 fallback_collection_id=fallback_collection_id,
                 collection_registry=collection_registry,
-                tolerance_deg=Settings.PANO_HEADING_TOLERANCE_DEG,
+                tolerance_deg=cfg.pano.heading_tolerance_deg,
                 max_concurrent=concurrency,
+                config=config,
             )
         if mode == "visibility":
             return await run_backfill_visibility(
@@ -674,6 +683,7 @@ async def _run_live_backfill(
                 visible=(visible_value == "true"),
                 fallback_collection_id=fallback_collection_id,
                 collection_registry=collection_registry,
+                config=config,
             )
         raise ValueError(f"不支援的後補模式: {mode}")
 
@@ -700,18 +710,21 @@ async def _run_live_upload(
     pause_sec: Optional[float] = None,
     max_consecutive_failures: Optional[int] = None,
     auth_config: Optional[Dict[str, Any]],
+    config: Optional[AppConfig] = None,
 ) -> PanoUploadSummary:
     """
     非 dry-run 真實上傳路徑（由入口建立唯一 ClientSession 並注入）。
 
     注意：僅在所有護欄通過後才可進入此函式；本批測試僅以 mock 驗證，不得對真實伺服器執行。
     """
-    connector = aiohttp.TCPConnector(limit=Settings.MAX_POOL_SIZE)
+    cfg = config or AppConfig.default()
+    connector = aiohttp.TCPConnector(limit=cfg.connection.max_pool_size)
     async with aiohttp.ClientSession(connector=connector) as session:
         api_client = create_pano_api_client(
             verified_base_url=verified_base_url,
             session=session,
             auth_config=auth_config,
+            config=config,
         )
         uploader = PanoImageUploader(
             api_client=api_client,
@@ -722,6 +735,7 @@ async def _run_live_upload(
             is_blurred=is_blurred,
             write_annotations=write_annotations,
             max_annotations_per_picture=max_annotations_per_picture,
+            config=config,
         )
         state_store = PanoUploadStateStore(verified_state_dir)
         collection_registry = PanoCollectionRegistry(verified_state_dir)
@@ -740,11 +754,12 @@ async def _run_live_upload(
             verify_heading_at_end=verify_heading_at_end,
             heading_tolerance_deg=heading_tolerance_deg,
             progress_callback=print,
+            config=config,
         )
         return await runner.run(sliced_batches, images_dir, full_batches=full_batches)
 
 
-def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
+def parse_args(argv: Optional[Sequence[str]] = None, config: Optional[AppConfig] = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="python -m src.pano",
         description="360 全景照片獨立上傳與後補程式（非 dry-run 受嚴格防呆護欄保護）",
@@ -779,7 +794,7 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         help="預覽模式：絕不連線、不建立 ClientSession／GeoVisioAPIClient、不需要目標網址與 token",
     )
     try:
-        effective_limit_hint = get_effective_picture_limit()
+        effective_limit_hint = get_effective_picture_limit(config=config)
     except PanoGuardError:
         effective_limit_hint = HARD_MAX_PICTURES_PER_RUN
     parser.add_argument(
@@ -807,22 +822,23 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
-    args = parse_args(argv)
+def main(argv: Optional[Sequence[str]] = None, config: Optional[AppConfig] = None) -> int:
+    cfg = config or AppConfig.default()
+    args = parse_args(argv, config=config)
 
     mode = args.mode
     input_path = Path(args.input)
     images_dir = Path(args.images) if args.images else None
-    title_prefix = Settings.PANO_TITLE_PREFIX if args.title_prefix is None else args.title_prefix
-    concurrency_raw = Settings.PANO_MAX_CONCURRENT if args.concurrency is None else args.concurrency
-    send_gpano = Settings.PANO_SEND_GPANO_OVERRIDES
-    send_heading = Settings.PANO_SEND_HEADING_OVERRIDE
-    is_blurred = Settings.PANO_IS_BLURRED
-    write_annotations = Settings.PANO_WRITE_ANNOTATIONS
-    max_annotations_per_picture = Settings.PANO_MAX_ANNOTATIONS_PER_PICTURE
-    hide_new_sequences = Settings.PANO_HIDE_NEW_SEQUENCES
-    verify_heading_at_end = Settings.PANO_VERIFY_HEADING_AT_END
-    heading_tolerance_deg = Settings.PANO_HEADING_TOLERANCE_DEG
+    title_prefix = cfg.pano.title_prefix if args.title_prefix is None else args.title_prefix
+    concurrency_raw = cfg.pano.max_concurrent if args.concurrency is None else args.concurrency
+    send_gpano = cfg.pano.send_gpano_overrides
+    send_heading = cfg.pano.send_heading_override
+    is_blurred = cfg.pano.is_blurred
+    write_annotations = cfg.pano.write_annotations
+    max_annotations_per_picture = cfg.pano.max_annotations_per_picture
+    hide_new_sequences = cfg.pano.hide_new_sequences
+    verify_heading_at_end = cfg.pano.verify_heading_at_end
+    heading_tolerance_deg = cfg.pano.heading_tolerance_deg
 
     # ================================================================
     # 步驟 1：防呆護欄檢查（所有模式走同一組護欄，在讀檔與建立任何連線物件之前）
@@ -843,11 +859,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             return 2
 
     try:
-        concurrency = validate_concurrency(concurrency_raw)
+        concurrency = validate_concurrency(concurrency_raw, config=config)
         title_prefix = validate_title_prefix(title_prefix, dry_run=args.dry_run)
         if args.limit is not None:
             # 預先驗證 --limit 合法性（1 <= limit <= cap），超過上限或 <= 0 立刻中止
-            validate_picture_count(args.limit, limit=args.limit)
+            validate_picture_count(args.limit, limit=args.limit, config=config)
     except PanoGuardError as exc:
         print(f"護欄中止: {exc}", file=sys.stderr)
         return 2
@@ -858,15 +874,15 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     if not args.dry_run:
         try:
-            verified_base_url = validate_target_url(Settings.TMS_GEOVISIO_URL)
+            verified_base_url = validate_target_url(cfg.environment.geovisio_url, config=config)
             validate_confirm_target(verified_base_url, args.confirm_target)
-            verified_state_dir = validate_state_dir(Settings.PANO_STATE_DIR)
+            verified_state_dir = validate_state_dir(cfg.pano.state_dir)
         except PanoGuardError as exc:
             print(f"護欄中止: {exc}", file=sys.stderr)
             return 2
 
-        if Settings.ENABLE_AUTH:
-            auth_config = Settings.get_auth_config()
+        if cfg.environment.enable_auth:
+            auth_config = cfg.get_auth_config()
             if not auth_config:
                 print("護欄中止: ENABLE_AUTH=true 但未設定 GEOVISIO_API_TOKEN，禁止執行非 dry-run 上傳", file=sys.stderr)
                 return 2
@@ -882,7 +898,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 1
 
     try:
-        batches = _load_batches_with_images_dir(input_path, images_dir)
+        batches = _load_batches_with_images_dir(input_path, images_dir, config=config)
     except Exception as exc:
         print(f"錯誤: 載入 JSONL 失敗: {exc}", file=sys.stderr)
         return 1
@@ -906,9 +922,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         if args.dry_run:
             dry_state_store: Optional[PanoUploadStateStore] = None
             dry_registry: Optional[PanoCollectionRegistry] = None
-            if Settings.PANO_STATE_DIR:
+            if cfg.pano.state_dir:
                 try:
-                    sd = validate_state_dir(Settings.PANO_STATE_DIR)
+                    sd = validate_state_dir(cfg.pano.state_dir)
                     dry_state_store = PanoUploadStateStore(sd)
                     dry_registry = PanoCollectionRegistry(sd)
                 except Exception:
@@ -916,7 +932,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     dry_registry = None
 
             if mode in ("annotate", "heading"):
-                cap = get_effective_picture_limit()
+                cap = get_effective_picture_limit(config=config)
                 eff_count = (
                     min(work_count, args.limit)
                     if args.limit is not None
@@ -927,24 +943,25 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 target_batches = filtered_batches
 
             guard_checks = _evaluate_guards_for_dry_run(
-                raw_url=Settings.TMS_GEOVISIO_URL,
+                raw_url=cfg.environment.geovisio_url,
                 confirm_target=args.confirm_target,
                 title_prefix=title_prefix,
                 total_pictures=work_count,
                 limit=args.limit,
                 concurrency=concurrency,
-                state_dir=Settings.PANO_STATE_DIR,
+                state_dir=cfg.pano.state_dir,
                 mode=mode,
                 batches=target_batches,
                 state_store=dry_state_store,
                 collection_registry=dry_registry,
                 fallback_collection_id=args.collection_id,
+                config=config,
             )
 
             print(
                 _render_backfill_dry_run_summary(
                     mode=mode,
-                    raw_url=Settings.TMS_GEOVISIO_URL,
+                    raw_url=cfg.environment.geovisio_url,
                     title_prefix=title_prefix,
                     concurrency=concurrency,
                     total_input_records=total_pictures,
@@ -955,6 +972,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     fallback_collection_id=args.collection_id,
                     visible_value=args.visible,
                     confirm_publish=bool(args.confirm_publish),
+                    config=config,
                 )
             )
             return 0
@@ -964,7 +982,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             return 0
 
         try:
-            eff_count = validate_picture_count(work_count, limit=args.limit)
+            eff_count = validate_picture_count(work_count, limit=args.limit, config=config)
         except PanoGuardError as exc:
             print(f"護欄中止: {exc}", file=sys.stderr)
             return 2
@@ -988,6 +1006,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 collection_registry=pre_registry,
                 fallback_collection_id=args.collection_id,
                 record_predicate=pred,
+                config=config,
             )
         except PanoGuardError as exc:
             print(f"護欄中止: {exc}", file=sys.stderr)
@@ -1008,6 +1027,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     fallback_collection_id=args.collection_id,
                     visible_value=args.visible,
                     auth_config=auth_config,
+                    config=config,
                 )
             )
         except (PanoGuardError, SequenceTitleMismatchError, CollectionOperationError) as exc:
@@ -1053,9 +1073,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         assert images_dir is not None
         dry_state_store: Optional[PanoUploadStateStore] = None
         dry_registry: Optional[PanoCollectionRegistry] = None
-        if Settings.PANO_STATE_DIR:
+        if cfg.pano.state_dir:
             try:
-                sd = validate_state_dir(Settings.PANO_STATE_DIR)
+                sd = validate_state_dir(cfg.pano.state_dir)
                 dry_state_store = PanoUploadStateStore(sd)
                 dry_registry = PanoCollectionRegistry(sd)
             except Exception:
@@ -1073,7 +1093,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         pending_count = sum(len(b.records) for b in pending_batches)
         completed_count = total_pictures - pending_count
         try:
-            cap = get_effective_picture_limit()
+            cap = get_effective_picture_limit(config=config)
         except PanoGuardError:
             cap = HARD_MAX_PICTURES_PER_RUN
         eff_preview_count = (
@@ -1081,23 +1101,32 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         )
         sliced_batches = _slice_batches(pending_batches, eff_preview_count) if eff_preview_count > 0 else []
         guard_checks = _evaluate_guards_for_dry_run(
-            raw_url=Settings.TMS_GEOVISIO_URL,
+            raw_url=cfg.environment.geovisio_url,
             confirm_target=args.confirm_target,
             title_prefix=title_prefix,
             total_pictures=pending_count,
             limit=args.limit,
             concurrency=concurrency,
-            state_dir=Settings.PANO_STATE_DIR,
+            state_dir=cfg.pano.state_dir,
             mode="upload",
             batches=batches,
             state_store=dry_state_store,
             collection_registry=dry_registry,
+            config=config,
         )
         selected_records = [rec for b in sliced_batches for rec in b.records]
-        preflight_results = asyncio.run(preflight_check_images(selected_records, images_dir)) if selected_records else {}
+        preflight_results = (
+            asyncio.run(
+                preflight_check_images(selected_records, images_dir, config=config)
+                if config is not None
+                else preflight_check_images(selected_records, images_dir)
+            )
+            if selected_records
+            else {}
+        )
         print(
             _render_dry_run_summary(
-                raw_url=Settings.TMS_GEOVISIO_URL,
+                raw_url=cfg.environment.geovisio_url,
                 title_prefix=title_prefix,
                 concurrency=concurrency,
                 send_gpano_overrides=send_gpano,
@@ -1117,6 +1146,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 preflight_results=preflight_results,
                 state_store=dry_state_store,
                 collection_registry=dry_registry,
+                config=config,
             )
         )
         return 0
@@ -1128,7 +1158,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     try:
         pre_state_store = PanoUploadStateStore(verified_state_dir)
         pre_registry = PanoCollectionRegistry(verified_state_dir)
-        _verify_upload_protected_collections(batches, pre_state_store, pre_registry)
+        _verify_upload_protected_collections(batches, pre_state_store, pre_registry, config=config)
     except PanoGuardError as exc:
         print(f"護欄中止: {exc}", file=sys.stderr)
         return 2
@@ -1148,7 +1178,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 0
 
     try:
-        eff_count = validate_picture_count(pending_count, limit=args.limit)
+        eff_count = validate_picture_count(pending_count, limit=args.limit, config=config)
     except PanoGuardError as exc:
         print(f"護欄中止: {exc}", file=sys.stderr)
         return 2
@@ -1174,6 +1204,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 verify_heading_at_end=verify_heading_at_end,
                 heading_tolerance_deg=heading_tolerance_deg,
                 auth_config=auth_config,
+                config=config,
             )
         )
     except PanoGuardError as exc:
