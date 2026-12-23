@@ -83,7 +83,7 @@ GeovisioUpdate/
 | **去重檢查** | 支援 KeyName 和 MD5 雙重去重，避免重複上傳 |
 | **資源監控** | 基於 Job Queue 的動態資源監控與調整 |
 | **指數退避重試** | 網路錯誤時自動重試，採用指數退避策略 |
-| **記憶體優化** | 流式上傳、LRU 快取、智慧 GC 回收 |
+| **記憶體優化** | 串流上傳、LRU 快取、智慧 GC 回收 |
 | **日期過濾** | 支援指定日期或截止日期過濾 |
 | **Docker 監控** | 背景監控 GeoVisio 容器資源使用狀態 |
 | **兩種輸入格式** | 交工 CSV（`tms_csv`，預設）與標準 JSONL（`standard`），由轉接器（Adapter）讀入後統一處理 |
@@ -511,7 +511,7 @@ Studio 匯出全景 mp4 ＋ 原始 .insv
 | 參數 | 預設值 | 說明 |
 |------|--------|------|
 | `MAX_CONCURRENT_UPLOADS` | 10 | 最大並發上傳數 |
-| `UPLOAD_TIMEOUT` | 60 | 單張圖片上傳超時 (秒) |
+| `UPLOAD_TIMEOUT` | 60 | 單張圖片上傳逾時 (秒) |
 | `SEQUENCE_DELAY` | 2 | 序列間延遲 (秒)，Job Queue 安全時自動跳過 |
 | `BATCH_DELAY` | 120 | 日期組間 / CSV 檔案間延遲 (秒)，Job Queue 安全時自動跳過 |
 | `MAX_POOL_SIZE` | 20 | HTTP 連線池大小（同時也是同主機連線上限） |
@@ -521,9 +521,9 @@ Studio 匯出全景 mp4 ＋ 原始 .insv
 | 參數 | 預設值 | 說明 |
 |------|--------|------|
 | `DNS_CACHE_TTL` | 300 | DNS 快取時間 (秒) |
-| `CONNECT_TIMEOUT` | 10 | 連線建立超時 (秒) |
-| `READ_TIMEOUT` | 60 | 讀取回應超時 (秒) |
-| `KEEPALIVE_TIMEOUT` | 30 | Keep-Alive 超時 (秒) |
+| `CONNECT_TIMEOUT` | 10 | 連線建立逾時 (秒) |
+| `READ_TIMEOUT` | 60 | 讀取回應逾時 (秒) |
+| `KEEPALIVE_TIMEOUT` | 30 | Keep-Alive 逾時 (秒) |
 | `RETRY_ATTEMPTS` | 3 | 最大重試次數（僅網路類錯誤會重試，程式邏輯錯誤不重試） |
 | `RETRY_MIN_WAIT` | 1 | 重試最小等待時間 (秒，指數退避) |
 | `RETRY_MAX_WAIT` | 30 | 重試最大等待時間 (秒，指數退避上限) |
@@ -613,7 +613,7 @@ Studio 匯出全景 mp4 ＋ 原始 .insv
 
 **ImageUploader** — 影像上傳管理
 
-- 流式上傳（不預載入記憶體）
+- 串流上傳（不預載入記憶體）
 - 指數退避重試（tenacity）
 - 去重檢查整合
 - 批次處理與並發控制

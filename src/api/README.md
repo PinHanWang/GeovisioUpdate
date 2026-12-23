@@ -18,7 +18,7 @@ GeoVisio API 的所有對外請求與影像上傳邏輯。
 
 ### `image_uploader.py` — `ImageUploader` / `ImageRecord`
 
-影像上傳的核心邏輯：流式上傳、去重整合、重試、資源監控整合、記憶體管理（`MemoryAwareGC`）。
+影像上傳的核心邏輯：串流上傳、去重整合、重試、資源監控整合、記憶體管理（`MemoryAwareGC`）。
 
 - `ImageRecord`：dataclass，封裝單張影像的上傳資訊（`keyname`/`gps_time`/`gps_x`/`gps_y`/`speed`/`img_url`/`seq`），取代逐一展開傳遞的位置參數。`ImageRecord.from_row(row, seq)` 從 DataFrame row 建立。
 - `upload_sequence(df, collection_id)` — 上傳完整序列，依 `Settings.BATCH_TIERS` 分批、批次前用 `DuplicateChecker.preload_keynames()` 預熱去重快取、批次前用 `ResourceMonitor` 檢查資源
