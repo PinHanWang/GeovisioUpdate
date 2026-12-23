@@ -34,7 +34,7 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional
 
 import aiohttp
 
-from src.config.settings import Settings
+from src.config.app_config import AppConfig
 
 EXPECTED_FOV = 360
 EXPECTED_SIZE = [7680, 3840]
@@ -201,18 +201,19 @@ def summarize(result: Dict[str, Any], tiles: Dict[str, int], server_stats_count:
     }
 
 
-async def run(args: argparse.Namespace) -> int:
+async def run(args: argparse.Namespace, config: Optional[AppConfig] = None) -> int:
+    cfg = config or AppConfig.default()
     try:
         expected = load_expected(Path(args.jsonl))
     except (OSError, ValueError, KeyError, json.JSONDecodeError) as exc:
         print(f"讀取 JSONL 失敗: {exc}", file=sys.stderr)
         return 2
 
-    base = Settings.TMS_GEOVISIO_URL.rstrip("/")
+    base = cfg.environment.geovisio_url.rstrip("/")
     print(f"驗證目標：{base}（序列 {args.collection_id}）；JSONL {len(expected)} 筆")
     headers = (
-        {"Authorization": f"Bearer {Settings.GEOVISIO_API_TOKEN}"}
-        if Settings.ENABLE_AUTH and Settings.GEOVISIO_API_TOKEN
+        {"Authorization": f"Bearer {cfg.environment.api_token}"}
+        if cfg.environment.enable_auth and cfg.environment.api_token
         else {}
     )
     timeout = aiohttp.ClientTimeout(total=120)
@@ -256,7 +257,7 @@ async def run(args: argparse.Namespace) -> int:
     return 0 if report["passed"] else 1
 
 
-def main() -> int:
+def main(config: Optional[AppConfig] = None) -> int:
     ap = argparse.ArgumentParser(description="360 全景序列驗證工具（只發 GET）")
     ap.add_argument("--collection-id", required=True, help="伺服器上的序列 ID")
     ap.add_argument("--jsonl", required=True, help="上傳用的標準 JSONL（含 keyname、heading、annotations）")
@@ -265,7 +266,7 @@ def main() -> int:
     ap.add_argument("--seed", type=int, default=42, help="切片抽樣的亂數種子")
     ap.add_argument("--concurrency", type=int, default=2, help="切片查詢並發數，預設 2")
     ap.add_argument("--report", help="另存 JSON 報告的路徑")
-    return asyncio.run(run(ap.parse_args()))
+    return asyncio.run(run(ap.parse_args(), config=config))
 
 
 if __name__ == "__main__":

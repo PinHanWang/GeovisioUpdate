@@ -27,10 +27,12 @@ import aiohttp
 from aiohttp import ClientTimeout
 
 from src.api.geovisio_api_client import GeoVisioAPIClient
+from src.config.app_config import AppConfig
 from src.config.settings import Settings
 from src.models.schema import SequenceBatch, StandardImageRecord
 from src.pano.guards import (
     CollectionRegistryGuardError,
+    get_protected_collection_ids,
     validate_not_protected_collection,
 )
 from src.pano.jpeg_size import InvalidJpegError, read_jpeg_dimensions
@@ -100,16 +102,18 @@ async def fetch_collection_info(
     *,
     api_client: Optional[GeoVisioAPIClient] = None,
     timeout_sec: Optional[int] = None,
+    config: Optional[AppConfig] = None,
 ) -> Dict[str, Any]:
     """
     自組 `GET {verified_base_url}/api/collections/{collection_id}` 讀取序列中繼資料。
 
     不使用 `GeoVisioAPIClient.get_collection_by_id`（避免寫入 `output/geovisio`）。
     """
+    cfg = config or AppConfig.default()
     base = verified_base_url.strip().rstrip("/")
     url = f"{base}/api/collections/{collection_id}"
     headers = await _build_auth_headers(api_client)
-    timeout = ClientTimeout(total=timeout_sec if timeout_sec is not None else Settings.UPLOAD_TIMEOUT)
+    timeout = ClientTimeout(total=timeout_sec if timeout_sec is not None else cfg.upload.upload_timeout)
 
     try:
         async with session.get(url, headers=headers, timeout=timeout) as resp:
@@ -147,6 +151,7 @@ async def verify_collections_full_titles(
     *,
     api_client: Optional[GeoVisioAPIClient] = None,
     timeout_sec: Optional[int] = None,
+    config: Optional[AppConfig] = None,
 ) -> Dict[str, Dict[str, Any]]:
     """
     序列保護（fail-closed）：對每個待處理序列 `GET /api/collections/{cid}`，
@@ -170,6 +175,7 @@ async def verify_collections_full_titles(
             collection_id=cid,
             api_client=api_client,
             timeout_sec=timeout_sec,
+            config=config,
         )
         checked[cid] = info
         actual_title = str(info.get("title") or "")
@@ -195,15 +201,17 @@ async def fetch_collection_keyname_map(
     timeout_sec: Optional[int] = None,
     page_limit: int = 1000,
     max_pages: int = 200,
+    config: Optional[AppConfig] = None,
 ) -> Dict[str, str]:
     """
     分頁走完 `GET {verified_base_url}/api/collections/{cid}/items`，
     建立「照片 `keyname` 語意 -> `picture_id`」對照表。
     """
+    cfg = config or AppConfig.default()
     base = verified_base_url.strip().rstrip("/")
     items_url = f"{base}/api/collections/{collection_id}/items"
     headers = await _build_auth_headers(api_client)
-    timeout = ClientTimeout(total=timeout_sec if timeout_sec is not None else Settings.UPLOAD_TIMEOUT)
+    timeout = ClientTimeout(total=timeout_sec if timeout_sec is not None else cfg.upload.upload_timeout)
 
     params: Dict[str, str] = {"limit": str(page_limit)}
     seen_param_sigs: set[Tuple[Tuple[str, str], ...]] = set()
@@ -292,18 +300,20 @@ async def patch_collection_visibility(
     visible: bool,
     api_client: Optional[GeoVisioAPIClient] = None,
     timeout_sec: Optional[int] = None,
+    config: Optional[AppConfig] = None,
 ) -> Tuple[bool, str]:
     """
     送出 `PATCH /api/collections/{cid}` 設定可見度（body 必為字串 `"true"` / `"false"`），
     並於送出後以 `GET /api/collections/{cid}` 讀回確認。
     """
+    cfg = config or AppConfig.default()
     base = verified_base_url.strip().rstrip("/")
     url = f"{base}/api/collections/{collection_id}"
     headers = await _build_auth_headers(api_client)
     headers["Content-Type"] = "application/json"
     visible_str = "true" if visible else "false"
     payload = {"visible": visible_str}
-    timeout = ClientTimeout(total=timeout_sec if timeout_sec is not None else Settings.UPLOAD_TIMEOUT)
+    timeout = ClientTimeout(total=timeout_sec if timeout_sec is not None else cfg.upload.upload_timeout)
 
     try:
         async with session.patch(url, json=payload, headers=headers, timeout=timeout) as resp:
@@ -325,6 +335,7 @@ async def patch_collection_visibility(
             collection_id=collection_id,
             api_client=api_client,
             timeout_sec=timeout_sec,
+            config=config,
         )
     except CollectionOperationError as exc:
         return False, f"PATCH 後 GET 確認失敗: {exc}"
@@ -444,6 +455,7 @@ def verify_backfill_collection_protection(
     collection_registry: PanoCollectionRegistry,
     fallback_collection_id: Optional[str] = None,
     record_predicate=None,
+    config: Optional[AppConfig] = None,
 ) -> Dict[str, Optional[str]]:
     """
     後補模式本機保護檢查（Task 2b，fail-closed，零網路請求）：
@@ -460,9 +472,12 @@ def verify_backfill_collection_protection(
     """
     fallback_cid = (fallback_collection_id or "").strip() or None
     if fallback_cid:
+        fallback_kwargs: Dict[str, Any] = {"mode": mode}
+        if config is not None:
+            fallback_kwargs["protected_ids"] = get_protected_collection_ids(config=config)
         collection_registry.validate_fallback_collection_id(
             fallback_cid,
-            mode=mode,
+            **fallback_kwargs,
         )
 
     resolved_by_seq: Dict[str, Optional[str]] = {}
@@ -478,9 +493,9 @@ def verify_backfill_collection_protection(
         state_seq_cid = state_store.get_collection_id(seq_id)
         reg_seq_cid = collection_registry.get_collection_id_for_sequence(seq_id)
 
-        validate_not_protected_collection(state_seq_cid, mode=mode, sequence_id=seq_id)
+        validate_not_protected_collection(state_seq_cid, mode=mode, sequence_id=seq_id, config=config)
         for all_reg_cid in collection_registry.get_all_collection_ids_for_sequence(seq_id):
-            validate_not_protected_collection(all_reg_cid, mode=mode, sequence_id=seq_id)
+            validate_not_protected_collection(all_reg_cid, mode=mode, sequence_id=seq_id, config=config)
 
         if state_seq_cid and reg_seq_cid and state_seq_cid.strip().lower() != reg_seq_cid.strip().lower():
             raise CollectionRegistryGuardError(
@@ -508,7 +523,7 @@ def verify_backfill_collection_protection(
                     candidate_cids.append(fallback_cid)
 
         for target_cid in candidate_cids:
-            validate_not_protected_collection(target_cid, mode=mode, sequence_id=seq_id)
+            validate_not_protected_collection(target_cid, mode=mode, sequence_id=seq_id, config=config)
             norm_target = target_cid.strip().lower()
 
             if state_seq_cid and state_seq_cid.strip().lower() != norm_target:
@@ -554,6 +569,7 @@ async def _locate_records_for_backfill(
     title_prefix: str,
     fallback_collection_id: Optional[str],
     record_predicate,
+    config: Optional[AppConfig] = None,
 ) -> Tuple[List[Tuple[SequenceBatch, StandardImageRecord, str, str]], int]:
     """
     為後補模式定位照片並完成寫入前的多層序列保護（受保護清單、註冊表、sequence_id 一致性、完整標題）。
@@ -571,6 +587,7 @@ async def _locate_records_for_backfill(
         collection_registry=collection_registry,
         fallback_collection_id=fallback_collection_id,
         record_predicate=record_predicate,
+        config=config,
     )
 
     selected: List[Tuple[SequenceBatch, StandardImageRecord]] = [
@@ -613,6 +630,7 @@ async def _locate_records_for_backfill(
             verified_base_url=verified_base_url,
             collection_expected_titles=precheck_pairs,
             api_client=api_client,
+            config=config,
         )
 
     if need_fallback and fallback_cid:
@@ -621,6 +639,7 @@ async def _locate_records_for_backfill(
             verified_base_url=verified_base_url,
             collection_id=fallback_cid,
             api_client=api_client,
+            config=config,
         )
 
     for b, rec in selected:
@@ -650,6 +669,7 @@ async def run_backfill_annotate(
     fallback_collection_id: Optional[str] = None,
     collection_registry: Optional[PanoCollectionRegistry] = None,
     max_concurrent: int = 1,
+    config: Optional[AppConfig] = None,
 ) -> BackfillAnnotateSummary:
     """執行 `--mode annotate`：不重傳照片，對已存在伺服器上的照片進行辨識框冪等補寫。"""
     registry = collection_registry if collection_registry is not None else PanoCollectionRegistry(state_store.state_dir)
@@ -660,6 +680,7 @@ async def run_backfill_annotate(
         collection_registry=registry,
         fallback_collection_id=fallback_collection_id,
         record_predicate=lambda r: bool(r.annotations),
+        config=config,
     )
 
     summary = BackfillAnnotateSummary()
@@ -678,6 +699,7 @@ async def run_backfill_annotate(
         title_prefix=title_prefix,
         fallback_collection_id=fallback_collection_id,
         record_predicate=lambda r: bool(r.annotations),
+        config=config,
     )
     summary.not_found = not_found
     sem = asyncio.Semaphore(max(1, max_concurrent))
@@ -768,8 +790,10 @@ async def run_backfill_heading(
     max_concurrent: int = 1,
     item_ready_timeout: Optional[int] = None,
     upload_timeout: Optional[int] = None,
+    config: Optional[AppConfig] = None,
 ) -> BackfillHeadingSummary:
     """執行 `--mode heading`：不重傳照片，對圓周差超過容差之照片送 PATCH heading 修正。"""
+    cfg = config or AppConfig.default()
     registry = collection_registry if collection_registry is not None else PanoCollectionRegistry(state_store.state_dir)
     verify_backfill_collection_protection(
         mode="heading",
@@ -778,6 +802,7 @@ async def run_backfill_heading(
         collection_registry=registry,
         fallback_collection_id=fallback_collection_id,
         record_predicate=lambda r: r.normalized_heading is not None,
+        config=config,
     )
 
     summary = BackfillHeadingSummary()
@@ -798,11 +823,12 @@ async def run_backfill_heading(
         title_prefix=title_prefix,
         fallback_collection_id=fallback_collection_id,
         record_predicate=lambda r: r.normalized_heading is not None,
+        config=config,
     )
     summary.not_found = not_found
     sem = asyncio.Semaphore(max(1, max_concurrent))
-    ready_to = Settings.ITEM_READY_TIMEOUT if item_ready_timeout is None else item_ready_timeout
-    req_to = Settings.UPLOAD_TIMEOUT if upload_timeout is None else upload_timeout
+    ready_to = cfg.upload.item_ready_timeout if item_ready_timeout is None else item_ready_timeout
+    req_to = cfg.upload.upload_timeout if upload_timeout is None else upload_timeout
 
     async def _process_one(_batch: SequenceBatch, rec: StandardImageRecord, cid: str, pid: str) -> None:
         async with sem:
@@ -875,6 +901,7 @@ async def run_backfill_visibility(
     visible: bool,
     fallback_collection_id: Optional[str] = None,
     collection_registry: Optional[PanoCollectionRegistry] = None,
+    config: Optional[AppConfig] = None,
 ) -> BackfillVisibilitySummary:
     """執行 `--mode visibility`：經受保護清單、註冊表、sequence_id 與完整標題保護後以字串送出 PATCH visible 並 GET 確認。"""
     registry = collection_registry if collection_registry is not None else PanoCollectionRegistry(state_store.state_dir)
@@ -884,6 +911,7 @@ async def run_backfill_visibility(
         state_store=state_store,
         collection_registry=registry,
         fallback_collection_id=fallback_collection_id,
+        config=config,
     )
 
     summary = BackfillVisibilitySummary(target_visible=visible)
@@ -925,6 +953,7 @@ async def run_backfill_visibility(
         verified_base_url=verified_base_url,
         collection_expected_titles=[(cid, expected_title) for _b, cid, expected_title in targets],
         api_client=api_client,
+        config=config,
     )
 
     for b, cid, expected_title in targets:
@@ -934,6 +963,7 @@ async def run_backfill_visibility(
             collection_id=cid,
             visible=visible,
             api_client=api_client,
+            config=config,
         )
         if ok:
             summary.succeeded += 1
