@@ -23,7 +23,7 @@
 
 ## 使用範例
 
-### Task 2（P1）：從 `.insv` 讀取內嵌 GPS 與遙測品質報告
+### 從 `.insv` 讀取內嵌 GPS 與遙測品質報告（`telemetry.py`）
 
 執行前請以臨時環境變數設定 `VIDEO_PREP_OUTPUT_DIR` 指向 F 槽資料夾（不要修改 `.env`，輸出不得寫進 repo 或 D 槽）：
 
@@ -42,9 +42,9 @@ $env:VIDEO_PREP_OUTPUT_DIR = "F:\pano_prep"
 - `--out`：輸出資料夾（省略時採用 `Settings.VIDEO_PREP_OUTPUT_DIR`）。
 - `--timeout`：單檔 `exiftool` 執行逾時秒數（預設 `900` 秒 = 15 分鐘）。
 
-### Task 3（P2）：從全景 `.mp4` 抽幀
+### 從全景 `.mp4` 抽幀（`extract.py`）
 
-需先完成 Task 2 產出 `start_time.json`，抽幀前會強制檢查解析度、影格率（`30000/1001`）、總長度與起始 timecode，任一不符即中止報錯：
+需先執行 `telemetry` 產出 `start_time.json`，抽幀前會強制檢查解析度、影格率（`30000/1001`）、總長度與起始 timecode，任一不符即中止報錯：
 
 ```powershell
 $env:VIDEO_PREP_OUTPUT_DIR = "F:\pano_prep"
@@ -57,7 +57,7 @@ $env:VIDEO_PREP_OUTPUT_DIR = "F:\pano_prep"
 
 參數說明：
 - `--mp4`：Studio 匯出的全景 `.mp4` 檔案路徑。
-- `--start-json`：Task 2 產出的 `start_time.json`（使用其 `creation_time`，不做起點校正）。
+- `--start-json`：`telemetry` 產出的 `start_time.json`（使用其 `creation_time`，不做起點校正）。
 - `--out`：輸出資料夾（省略時預設 `Settings.VIDEO_PREP_OUTPUT_DIR/frames`，不得位於 repo 內或 D 槽）。
 - `--count`：抽取張數（預設 `60`，與 `--frame-numbers-file` 互斥）。
 - `--frame-numbers-file`：指定新 `.mp4` 影格編號檔（每行一個整數，忽略空行與 `#` 註解；與 `--count` 互斥，超出總影格數中止報錯）。
@@ -66,7 +66,7 @@ $env:VIDEO_PREP_OUTPUT_DIR = "F:\pano_prep"
 - `--per-frame-timeout`：單張 `ffmpeg` 抽取逾時上限（預設 `60` 秒）。
 - `--seq-start`：選填起始序號（預設 `1`），供分段抽幀讓檔名 `pano_{seq:06d}.jpg` 與 `manifest.csv` 的 `seq` 連續不覆蓋。
 
-### P3：位置內插、前進方位角與方向驗證素材（`geo_align.py`）
+### 位置內插、前進方位角與方向驗證素材（`geo_align.py`）
 
 用途：依 `manifest.csv` 的影格 UTC 時間，於 `track.csv` 相鄰點間線性內插經緯度、高度與速度（嚴禁外插），以 `±Settings.VIDEO_PREP_HEADING_WINDOW_SEC`（預設 ±3 秒）視窗計算車頭前進方位角並處理低速停車沿用（`Settings.VIDEO_PREP_HEADING_MIN_SPEED_KMH`），同時挑出速度最高 3 組相隔 3 秒的影格產出中央裁切與縮圖供目視方向驗證。
 
@@ -82,7 +82,7 @@ $env:VIDEO_PREP_OUTPUT_DIR = "F:\pano_prep"
 - `geo_report.md`：與 `track.csv` 原生航向之圓周差統計、大角度轉向清單、`held` 張數與方向驗證 6 張原圖索引。
 - `direction_check/`：`pair{1..3}_{a,b}_front.jpg`（中央 1/4 寬、全高）與 `pair{1..3}_{a,b}_full.jpg`（1920×960）。
 
-### P4：寫入 EXIF／XMP-GPano 與輸出標準 JSONL（`embed_metadata.py`）
+### 寫入 EXIF／XMP-GPano 與輸出標準 JSONL（`embed_metadata.py`）
 
 用途：複製唯讀 `--frames` 原圖至 `--out` 並改名為 `{keyname}.jpg`（`YYYYMMDDHHMMSSMMM_NNNNNNNNN`，UTC 毫秒 + 9 位補零序號），以 `exiftool` argfile 批次寫入 UTC 時間、GPS、方位角（空值不寫）與 `XMP-GPano`（`ProjectionType=equirectangular`、`FullPanoWidthPixels`、`FullPanoHeightPixels`），寫入後全數讀回比對並確認未重壓縮，最後產出可由 `StandardSchemaAdapter` 直接驗證載入的公定格式 `records.jsonl`。
 
@@ -94,7 +94,7 @@ $env:VIDEO_PREP_OUTPUT_DIR = "F:\pano_prep"
 ```
 
 參數與輸出說明：
-- `--geo`：P3 產出的 `geo.csv`。
+- `--geo`：`geo_align` 產出的 `geo.csv`。
 - `--frames`：唯讀原始抽幀資料夾（絕不修改原檔）。
 - `--out`：輸出資料夾（重跑時清除舊輸出不累積，不得位於 repo 內或 D 槽）。
 - `--sequence-id`：選用覆蓋預設 `sequence_id`（預設 `pano_{起始日期}_{insv 檔名時間}`）。
