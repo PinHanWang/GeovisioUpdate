@@ -29,8 +29,14 @@ python -m src.tools.delete_all_duplicates -i keyname_duplicates.csv
 # 前處理（src/video，指令與參數見 src/video/README.md）
 python -m src.video.telemetry | select_frames | extract | geo_align | embed_metadata | convert_detections
 
+# 一鍵前處理（依序呼叫上面各模組；geo_align 之後預設停下，確認方向後加 --direction-confirmed 續跑）
+python -m src.video.prepare --insv <A.insv> --mp4 <X.mp4> --out <F 槽資料夾> --sequence-id <ID> --sequence-title "<標題>" --dry-run
+
 # 上傳（只能先 --dry-run 預覽；正式上傳需 --confirm-target 與 --title-prefix）
 python -m src.pano --input <JSONL> --images <資料夾> --dry-run --limit 100 --title-prefix "<前綴>"
+
+# 上傳後逐張驗證（只發 GET，不寫任何資料）
+python -m src.tools.verify_pano_sequence --collection-id <序列 ID> --jsonl <records.jsonl>
 ```
 完整步驟見 `docs/guides/360影像上傳操作手冊.md`。
 
@@ -70,7 +76,7 @@ src/
 │   └── failure_tracker.py      # 失敗追蹤與報告
 ├── monitoring/
 │   └── docker_monitor.py       # 背景任務：透過 Hawser 監控 GeoVisio 容器，Discord 告警
-├── video/                      # 360 全景影片前處理（telemetry、select_frames、extract、geo_align、embed_metadata、convert_detections）
+├── video/                      # 360 全景影片前處理（telemetry、select_frames、extract、geo_align、embed_metadata、convert_detections；prepare 為一鍵串接）
 ├── pano/                       # 360 全景獨立上傳（guards、uploader、backfill、registry），見 src/pano/README.md
 ├── adapters/                   # 輸入轉接器：tms_csv（交工 CSV）、standard（標準 JSONL），見 src/adapters/README.md
 ├── models/
@@ -79,7 +85,8 @@ src/
     ├── check_duplicates.py     # 獨立執行的重複影像報告產生器
     ├── delete_all_duplicates.py # 獨立執行的重複影像刪除工具
     ├── broken_marking_to_standard.py # 破損標線辨識結果 → 標準 JSONL（回填辨識框用）
-    └── fill_missing_heading.py # 補算資料庫中空白的方位角（唯讀，輸出標準 JSONL 與備份）
+    ├── fill_missing_heading.py # 補算資料庫中空白的方位角（唯讀，輸出標準 JSONL 與備份）
+    └── verify_pano_sequence.py # 360 序列逐張驗證（只發 GET；比對伺服器上的照片與標準 JSONL）
 ```
 
 ### 執行模式
