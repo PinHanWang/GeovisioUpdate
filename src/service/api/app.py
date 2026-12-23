@@ -13,7 +13,7 @@ from typing import Optional
 from fastapi import FastAPI
 
 from src.service.api.errors import register_error_handlers
-from src.service.api.routers import jobs, system
+from src.service.api.routers import batches, flat, jobs, pano, system
 from src.service.api.state import API_PREFIX, Probe, ServiceState
 from src.service.jobs.executors import build_executors
 from src.service.jobs.manager import Executor, JobManager
@@ -79,5 +79,8 @@ def create_app(
     register_error_handlers(app)
     app.include_router(system.public_router, prefix=API_PREFIX)
     app.include_router(system.router, prefix=API_PREFIX)
+    app.include_router(batches.router, prefix=API_PREFIX)
+    app.include_router(flat.router, prefix=API_PREFIX)
+    app.include_router(pano.router, prefix=API_PREFIX)
     app.include_router(jobs.router, prefix=API_PREFIX)
     return app

@@ -209,6 +209,26 @@ class VolumeLayout:
             images_dir = self._resolve_images(kind, images_ref)
         return ResolvedBatch(kind=kind, batch=batch, input_path=input_path, images_dir=images_dir)
 
+    def find_input(self, kind: str, name: str) -> Optional[Path]:
+        """依名稱找輸入；找不到回 None（同名多個仍會拋 AMBIGUOUS_NAME）。"""
+        self._check_kind(kind)
+        try:
+            return self._resolve_input(kind, name)
+        except ServiceError as exc:
+            if exc.code == BATCH_NOT_FOUND:
+                return None
+            raise
+
+    def find_images(self, kind: str, name: str) -> Optional[Path]:
+        """依名稱找影像資料夾；找不到回 None。"""
+        self._check_kind(kind)
+        try:
+            return self._resolve_images(kind, name)
+        except ServiceError as exc:
+            if exc.code == BATCH_NOT_FOUND:
+                return None
+            raise
+
     # ---- 內部 ----
 
     @staticmethod

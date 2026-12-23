@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Optional
 
 from src.service.errors import FILES_CHANGING, VALIDATION_ERROR, WRONG_FILE_TYPE
-from src.service.volume import ALL_DATA_EXTENSIONS, DATA_EXTENSIONS, ResolvedBatch
+from src.service.volume import ALL_DATA_EXTENSIONS, DATA_EXTENSIONS, ResolvedBatch, VolumeLayout
 
 IMAGE_EXTENSIONS = (".jpg", ".jpeg")
 MAX_LISTED = 20  # 錯誤訊息中最多列出幾個檔名
@@ -112,6 +112,53 @@ def _snapshot(files: list[Path], images_dir: Optional[Path]) -> dict:
         images = [p for p in images_dir.iterdir() if p.is_file()]
         snap["<images>"] = (len(images), sum(p.stat().st_size for p in images))
     return snap
+
+
+def _iso(timestamp: float) -> str:
+    from datetime import datetime, timezone
+
+    return datetime.fromtimestamp(timestamp, timezone.utc).isoformat(timespec="seconds")
+
+
+def summarize_batch(volume: VolumeLayout, kind: str, name: str) -> dict:
+    """單一批次的摘要：有無輸入檔、影像張數、總大小、最後修改時間。"""
+    input_path = volume.find_input(kind, name)
+    images_dir = volume.find_images(kind, name)
+    files: list[Path] = []
+    if input_path is not None:
+        files = [input_path] if input_path.is_file() else sorted(p for p in input_path.iterdir() if p.is_file())
+    data_files = [f for f in files if f.suffix.lower() in ALL_DATA_EXTENSIONS]
+    images = (
+        [p for p in images_dir.iterdir() if p.is_file() and p.suffix.lower() in IMAGE_EXTENSIONS]
+        if images_dir is not None else []
+    )
+    measured = data_files + images
+    return {
+        "kind": kind,
+        "name": name,
+        "has_input": input_path is not None and bool(data_files),
+        "input_files": [f.name for f in data_files],
+        "has_images": images_dir is not None,
+        "image_count": len(images),
+        "size_bytes": sum(f.stat().st_size for f in measured),
+        "modified": _iso(max(f.stat().st_mtime for f in measured)) if measured else None,
+    }
+
+
+def list_directory(path: Path, limit: int = 1000) -> dict:
+    """唯讀列出一個資料夾（不遞迴）。"""
+    entries = []
+    for entry in sorted(path.iterdir(), key=lambda p: (not p.is_dir(), p.name.casefold())):
+        stat = entry.stat()
+        entries.append({
+            "name": entry.name,
+            "type": "dir" if entry.is_dir() else "file",
+            "size": None if entry.is_dir() else stat.st_size,
+            "modified": _iso(stat.st_mtime),
+        })
+        if len(entries) >= limit:
+            break
+    return {"entries": entries, "truncated": len(entries) >= limit}
 
 
 async def validate_batch(

@@ -110,13 +110,13 @@ class TestBuildFlatConfig(VolumeCase):
     def test_optional_params_and_validation(self):
         resolved = {"input": str(self.root), "images": None}
         cfg = build_flat_config(self.job(
-            "standard_upload", resolved, dates=["2026-01-02", "2026-01-01"], cutoff_date="2026-02-01",
-            use_upload_set_api=True,
+            "standard_upload", resolved, specified_dates=["2026-01-02", "2026-01-01"], cutoff_date="2026-02-01",
+            use_upload_set=True,
         ))
         self.assertEqual(cfg.upload.specified_dates, "2026-01-02,2026-01-01")
         self.assertEqual(cfg.upload.cutoff_date, "2026-02-01")
         self.assertTrue(cfg.features.use_upload_set_api)
-        for bad in ({"dates": ["01/02/2026"]}, {"cutoff_date": "tomorrow"}, {"nope": 1}):
+        for bad in ({"specified_dates": ["01/02/2026"]}, {"cutoff_date": "tomorrow"}, {"nope": 1}):
             with self.subTest(bad=bad):
                 with self.assertRaises(ServiceError) as ctx:
                     build_flat_config(self.job("standard_upload", resolved, **bad))
@@ -175,14 +175,14 @@ class TestFlatExecutor(VolumeCase):
         self.assertEqual(result["stats"]["successful_sequences"], 1)
 
     def test_use_upload_set_param_switches_flow(self):
-        job = self.job("standard_upload", self.standard_batch(), dry_run=False, use_upload_set_api=True)
+        job = self.job("standard_upload", self.standard_batch(), dry_run=False, use_upload_set=True)
         with self.fake_server() as fake:
             asyncio.run(make_flat_executor("standard_upload")(job, NullSink()))
         self.assertIn(("POST", "/api/upload_sets"), [(c["method"], c["path"]) for c in fake.calls])
 
     def test_settings_are_not_mutated_by_a_job(self):
         before = (Settings.CSV_FOLDER_PATH, Settings.IMAGE_BASE_PATH, Settings.PIPELINE_MODE, Settings.USE_UPLOAD_SET_API)
-        job = self.job("standard_upload", self.standard_batch(), dry_run=False, use_upload_set_api=True)
+        job = self.job("standard_upload", self.standard_batch(), dry_run=False, use_upload_set=True)
         with self.fake_server():
             asyncio.run(make_flat_executor("standard_upload")(job, NullSink()))
             during_after = (Settings.CSV_FOLDER_PATH, Settings.IMAGE_BASE_PATH, Settings.PIPELINE_MODE)

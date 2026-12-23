@@ -63,4 +63,5 @@
 | [2026-12-23-階段2-平面路徑注入AppConfig實作計畫.md](plans/2026-12-23-階段2-平面路徑注入AppConfig實作計畫.md) | 上傳 API 的階段 2：平面上傳路徑可注入 `AppConfig`，沒注入時行為不變 | 已完成（`refactor/flat-config`） |
 | [2026-12-23-階段3-360路徑注入AppConfig實作計畫.md](plans/2026-12-23-階段3-360路徑注入AppConfig實作計畫.md) | 上傳 API 的階段 3：360 上傳路徑可注入 `AppConfig`、移除 IMAGE_BASE_PATH 暫時覆寫 | 已完成（`refactor/pano-config`） |
 | [2026-12-23-階段4-任務服務設計與計畫.md](plans/2026-12-23-階段4-任務服務設計與計畫.md) | 上傳 API 的階段 4：volume 路徑解析、批次預檢、任務儲存與排程、平面預演、360 護欄結構化；分三批 | 已完成（`feature/job-service`） |
+| [2026-12-23-階段5-HTTP-API設計與進度.md](plans/2026-12-23-階段5-HTTP-API設計與進度.md) | 上傳 API 的階段 5：FastAPI 27 個端點、X-API-Key、統一錯誤格式、360 護欄同步預檢；第一版不做 speed_preset | 已完成（`feature/upload-api`） |
 

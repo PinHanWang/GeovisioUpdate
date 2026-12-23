@@ -40,7 +40,17 @@ FLAT_TYPES: dict[str, tuple[str, str]] = {
     "standard_upload": ("standard", "upload"),
     "standard_backfill": ("standard", "backfill"),
 }
-FLAT_PARAMS = frozenset({"batch", "input", "images", "dry_run", "use_upload_set_api", "dates", "cutoff_date"})
+FLAT_PARAMS = frozenset({
+    "batch", "input", "images", "dry_run", "vehicle_type", "project_name",
+    "specified_dates", "cutoff_date", "use_upload_set", "features",
+})
+# `features` 只接受白名單內的布林（規格第九節）
+FEATURE_FLAGS = frozenset({
+    "enable_semantics_upload", "enable_annotations_upload", "enable_keyname_semantic",
+    "enable_ai_percentage_semantic", "enable_heading_calculation", "enable_collection_semantics_upload",
+    "overwrite_existing_semantics", "overwrite_existing_annotations",
+})
+VEHICLE_TYPES = ("CAR", "MOTORCYCLE")
 
 # 360 任務類型 → CLI 的 --mode
 PANO_MODES: dict[str, str] = {
@@ -96,7 +106,19 @@ def build_flat_config(job: Job, base: Optional[AppConfig] = None) -> AppConfig:
         "image_base_path": resolved.get("images"),
     }
     upload: dict[str, Any] = {"pipeline_mode": mode, "input_adapter": adapter}
-    dates = params.get("dates")
+    adapter_overrides: dict[str, Any] = {}
+    if params.get("vehicle_type") is not None:
+        if adapter != "tms_csv":
+            raise ServiceError(VALIDATION_ERROR, "vehicle_type 只適用於交工（tms）", http_status=422)
+        if params["vehicle_type"] not in VEHICLE_TYPES:
+            raise ServiceError(VALIDATION_ERROR, f"vehicle_type 必須是 {' 或 '.join(VEHICLE_TYPES)}", http_status=422)
+        upload["vehicle_type"] = params["vehicle_type"]
+    if params.get("project_name"):
+        if adapter == "tms_csv":
+            upload["project_name"] = str(params["project_name"])
+        else:
+            adapter_overrides["project_name"] = str(params["project_name"])
+    dates = params.get("specified_dates")
     if dates:
         bad = [d for d in dates if not _DATE.match(str(d))]
         if bad:
@@ -108,12 +130,17 @@ def build_flat_config(job: Job, base: Optional[AppConfig] = None) -> AppConfig:
             raise ServiceError(VALIDATION_ERROR, "cutoff_date 格式必須是 YYYY-MM-DD", http_status=422)
         upload["cutoff_date"] = str(cutoff)
     features: dict[str, Any] = {"backfill_dry_run": dry_run if mode == "backfill" else False}
-    if params.get("use_upload_set_api") is not None:
-        features["use_upload_set_api"] = bool(params["use_upload_set_api"])
+    if params.get("use_upload_set") is not None:
+        features["use_upload_set_api"] = bool(params["use_upload_set"])
+    for flag, value in (params.get("features") or {}).items():
+        if flag not in FEATURE_FLAGS or not isinstance(value, bool):
+            raise ServiceError(VALIDATION_ERROR, f"features.{flag} 不在白名單內或不是布林", http_status=422)
+        features[flag] = value
 
-    return (base or AppConfig.default()).with_overrides(
-        environment=environment, upload=upload, features=features
-    )
+    overrides: dict[str, Any] = {"environment": environment, "upload": upload, "features": features}
+    if adapter_overrides:
+        overrides["adapter"] = adapter_overrides
+    return (base or AppConfig.default()).with_overrides(**overrides)
 
 
 def make_flat_executor(job_type: str) -> Executor:
