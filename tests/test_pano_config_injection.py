@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from src.config.app_config import AppConfig
 from src.config.settings import Settings
 from src.pano import guards
+from src.pano.uploader import PanoImageUploader, create_pano_api_client
 
 
 def _config(**groups) -> AppConfig:
@@ -61,3 +62,54 @@ class TestGuardsUseInjectedConfig(unittest.TestCase):
             self.assertIn(default_id, ids)
         self.assertIn("extra-id", ids)
         self.assertNotIn("extra-id", guards.get_protected_collection_ids(None))
+
+
+class TestPanoUploaderUseInjectedConfig(unittest.TestCase):
+    def test_injected_retry_attempts_and_is_blurred_win_over_settings(self):
+        cfg = _config(retry={"attempts": 9}, pano={"is_blurred": False})
+        mock_session = MagicMock()
+        mock_api = MagicMock(base_url="http://192.168.61.1:13000", auth_config=None)
+        with patch.object(Settings, "RETRY_ATTEMPTS", 2), patch.object(Settings, "PANO_IS_BLURRED", True):
+            uploader = PanoImageUploader(
+                mock_api,
+                mock_session,
+                verified_base_url="http://192.168.61.1:13000",
+                config=cfg,
+            )
+        self.assertEqual(uploader.retry_attempts, 9)
+        self.assertIs(uploader.is_blurred, False)
+
+    def test_without_injection_construction_time_attributes_stay_fixed_after_patch(self):
+        mock_session = MagicMock()
+        mock_api = MagicMock(base_url="http://192.168.61.1:13000", auth_config=None)
+        with patch.object(Settings, "RETRY_ATTEMPTS", 4), patch.object(Settings, "PANO_IS_BLURRED", True):
+            uploader = PanoImageUploader(
+                mock_api,
+                mock_session,
+                verified_base_url="http://192.168.61.1:13000",
+            )
+        with patch.object(Settings, "RETRY_ATTEMPTS", 99), patch.object(Settings, "PANO_IS_BLURRED", False):
+            self.assertEqual(uploader.retry_attempts, 4)
+            self.assertIs(uploader.is_blurred, True)
+
+    def test_create_pano_api_client_passes_config_only_when_injected(self):
+        mock_session = MagicMock()
+        cfg = _config()
+        with patch("src.pano.uploader.GeoVisioAPIClient") as mock_cls:
+            create_pano_api_client("http://192.168.61.1:13000", mock_session, auth_config=None)
+            mock_cls.assert_called_once_with(
+                base_url="http://192.168.61.1:13000",
+                session=mock_session,
+                auth_config=None,
+                dry_run=False,
+            )
+        with patch("src.pano.uploader.GeoVisioAPIClient") as mock_cls:
+            create_pano_api_client("http://192.168.61.1:13000", mock_session, auth_config=None, config=cfg)
+            mock_cls.assert_called_once_with(
+                base_url="http://192.168.61.1:13000",
+                session=mock_session,
+                auth_config=None,
+                dry_run=False,
+                config=cfg,
+            )
+
