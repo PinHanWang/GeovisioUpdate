@@ -68,7 +68,7 @@ GeovisioUpdate/
 ```
 
 1. 測試全部用 mock，不連正式機、不寫資料庫。
-2. 目前結果：346 通過、4 個既有失敗（`test_semantics_scope_flags.py` 1 個、`test_standard_upload_and_backfill.py` 3 個），與 360 無關。
+2. 目前結果：`main` 共 389 個測試，385 通過、4 個既有失敗（`test_semantics_scope_flags.py` 1 個、`test_standard_upload_and_backfill.py` 3 個），與 360 無關。
 3. 改 `src/pano` 時，另外確認平面相關檔案沒有差異：`git diff main --stat -- src/main.py src/upload_pipeline.py src/api src/adapters`。
 
 ---
@@ -294,7 +294,7 @@ SPECIFIED_DATES=2026-07-21 python -m src.main
 python -m pytest -q
 ```
 
-目前已知有 4 個既有失敗的測試（`test_semantics_scope_flags` 1 個、`test_standard_upload_and_backfill` 3 個），尚未處理；新增程式碼時以「通過數不減少、不新增失敗」為準。
+目前已知有 4 個既有失敗的測試（`test_semantics_scope_flags` 1 個、`test_standard_upload_and_backfill` 3 個），尚未處理。原因是本機 `.env` 設了 `ENABLE_AI_PERCENTAGE_SEMANTIC=false`，與測試預期的預設值不符；沒有 `.env` 的乾淨環境全部通過。新增程式碼時以「通過數不減少、不新增失敗」為準。
 
 ### 回填模式（只補屬性，不上傳照片）
 
@@ -461,7 +461,7 @@ Studio 匯出全景 mp4 ＋ 原始 .insv
 3. 新序列預設直接公開（`hide_new_sequences = false`，與平面一致）。照片**未模糊**，公開前請自行確認。
 4. 前處理輸出與狀態檔一律放 F 槽；上傳開始後不得重產 JSONL 或 JPG。
 5. 其他模式：`--mode annotate|heading|visibility`（補辨識框、修方位角、公開或隱藏序列）。
-6. 已完成實測：整段 1276 張上傳並通過逐張驗證（標籤 `V2.17.0`）。
+6. 已完成實測：整段 1276 張上傳並通過逐張驗證（標籤 `V2.17.0`）。`V2.18.0` 新增一鍵前處理 `python -m src.video.prepare`（`geo_align` 之後預設停在方向確認閘門）與逐張驗證工具 `python -m src.tools.verify_pano_sequence`（只發 GET）。
 
 文件（本專案以 `docs/` 內的 Markdown 取代 wiki）：
 
