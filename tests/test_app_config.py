@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import dataclasses
+import datetime
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from src.config.app_config import (
@@ -12,6 +15,7 @@ from src.config.app_config import (
     SETTINGS_MAP,
     UNMAPPED_SETTINGS,
     AppConfig,
+    ConfigHolder,
 )
 from src.config.settings import Settings
 
@@ -147,6 +151,122 @@ class TestWithOverrides(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.base.with_overrides(retry={"attempts": 5}, pano={"allowed_ports": ()})
         self.assertEqual(self.base.retry.attempts, Settings.RETRY_ATTEMPTS)
+
+
+class TestConfigHolder(unittest.TestCase):
+    def test_returns_injected_config(self):
+        class Holder(ConfigHolder):
+            def __init__(self, config=None):
+                self._config = config
+
+        injected = AppConfig.from_settings().with_overrides(retry={"attempts": 11})
+        with patch.object(Settings, "RETRY_ATTEMPTS", 3):
+            self.assertIs(Holder(injected).config, injected)
+            self.assertEqual(Holder(injected).config.retry.attempts, 11)
+
+    def test_without_injection_reads_settings_at_access_time(self):
+        """沒注入時要即時讀 Settings：既有測試在建構物件之後才 patch Settings。"""
+        class Holder(ConfigHolder):
+            def __init__(self, config=None):
+                self._config = config
+
+        holder = Holder()
+        with patch.object(Settings, "RETRY_ATTEMPTS", 7):
+            self.assertEqual(holder.config.retry.attempts, 7)
+        with patch.object(Settings, "RETRY_ATTEMPTS", 9):
+            self.assertEqual(holder.config.retry.attempts, 9)
+
+    def test_works_even_if_init_never_ran(self):
+        """測試常用 __new__ 或 MagicMock 繞過 __init__；類別預設值要讓它仍可用。"""
+        class Holder(ConfigHolder):
+            pass
+
+        self.assertEqual(Holder().config.retry.attempts, Settings.RETRY_ATTEMPTS)
+
+
+class TestConfigMethodsMatchSettings(unittest.TestCase):
+    """AppConfig 的五個方法必須與 Settings 同名方法行為相同。"""
+
+    def test_get_batch_config_all_tiers(self):
+        config = AppConfig.from_settings()
+        for size in (0, 1, 499, 500, 1999, 2000, 99999):
+            with self.subTest(size=size):
+                self.assertEqual(config.get_batch_config(size), Settings.get_batch_config(size))
+
+    def test_get_auth_config(self):
+        for enable, token in ((False, None), (True, None), (True, "tok")):
+            with self.subTest(enable=enable, token=token):
+                with patch.object(Settings, "ENABLE_AUTH", enable), \
+                     patch.object(Settings, "GEOVISIO_API_TOKEN", token):
+                    self.assertEqual(AppConfig.from_settings().get_auth_config(), Settings.get_auth_config())
+
+    def test_get_specified_dates(self):
+        for raw in ("", "2026-10-22", "2026-10-23, 2026-10-22,,bad,2026-10-22"):
+            with self.subTest(raw=raw):
+                with patch.object(Settings, "SPECIFIED_DATES", raw):
+                    self.assertEqual(AppConfig.from_settings().get_specified_dates(), Settings.get_specified_dates())
+        with patch.object(Settings, "SPECIFIED_DATES", "2026-10-23,2026-10-22"):
+            self.assertEqual(
+                AppConfig.from_settings().get_specified_dates(),
+                [datetime.date(2026, 10, 22), datetime.date(2026, 10, 23)],
+            )
+
+    def test_validate(self):
+        cases = [
+            {},
+            {"TMS_GEOVISIO_URL": ""},
+            {"CSV_FOLDER_PATH": "", "CSV_FILE_PATH": ""},
+            {"PIPELINE_MODE": "upload", "IMAGE_BASE_PATH": ""},
+            {"PIPELINE_MODE": "backfill", "DATABASE_URL": ""},
+            {"ENABLE_AUTH": True, "GEOVISIO_API_TOKEN": None},
+            {"DEFAULT_VISIBILITY": "nobody"},
+            {"UPLOAD_SET_POLL_MIN_SECONDS": 0},
+            {"UPLOAD_SET_POLL_SECONDS_PER_PHOTO": -1.0},
+        ]
+        base = dict(
+            TMS_GEOVISIO_URL="http://x:3000", CSV_FOLDER_PATH="/in", CSV_FILE_PATH="", IMAGE_BASE_PATH="/img",
+            DATABASE_URL="postgresql://u:p@h/db", PIPELINE_MODE="upload", ENABLE_AUTH=False,
+            GEOVISIO_API_TOKEN=None, DEFAULT_VISIBILITY="anyone", UPLOAD_SET_POLL_MIN_SECONDS=600,
+            UPLOAD_SET_POLL_SECONDS_PER_PHOTO=2.0,
+        )
+        for override in cases:
+            with self.subTest(override=override):
+                values = {**base, **override}
+                patches = [patch.object(Settings, k, v) for k, v in values.items()]
+                for p in patches:
+                    p.start()
+                try:
+                    expected = Settings.validate()
+                    actual = AppConfig.from_settings().validate()
+                finally:
+                    for p in patches:
+                        p.stop()
+                self.assertEqual(actual, expected)
+
+    def test_get_csv_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            (folder / "b.csv").write_text("x", encoding="utf-8")
+            (folder / "a.CSV").write_text("x", encoding="utf-8")
+            (folder / "c.jsonl").write_text("x", encoding="utf-8")
+            single = folder / "single.dat"
+            single.write_text("x", encoding="utf-8")
+            scenarios = [
+                {"CSV_FOLDER_PATH": str(folder), "CSV_FILE_PATH": ""},
+                {"CSV_FOLDER_PATH": "", "CSV_FILE_PATH": str(single)},
+                {"CSV_FOLDER_PATH": "", "CSV_FILE_PATH": str(folder / "missing.csv")},
+                {"CSV_FOLDER_PATH": str(folder / "nope"), "CSV_FILE_PATH": ""},
+                {"CSV_FOLDER_PATH": "", "CSV_FILE_PATH": ""},
+            ]
+            for values in scenarios:
+                for extensions in ((".csv",), (".jsonl", ".json")):
+                    with self.subTest(values=values, extensions=extensions):
+                        with patch.object(Settings, "CSV_FOLDER_PATH", values["CSV_FOLDER_PATH"]), \
+                             patch.object(Settings, "CSV_FILE_PATH", values["CSV_FILE_PATH"]):
+                            self.assertEqual(
+                                AppConfig.from_settings().get_csv_files(extensions),
+                                Settings.get_csv_files(extensions),
+                            )
 
 
 if __name__ == "__main__":

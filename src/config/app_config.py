@@ -10,8 +10,10 @@
 from __future__ import annotations
 
 import dataclasses
+import datetime
 from dataclasses import dataclass
-from typing import Any, Optional
+from pathlib import Path
+from typing import Any, Optional, Sequence
 from urllib.parse import urlparse
 
 from src.config.settings import BatchTier, Settings
@@ -321,3 +323,129 @@ class AppConfig:
                 current, **{k: _freeze(v) for k, v in changes.items()}
             )
         return dataclasses.replace(self, **new_groups)
+
+    def get_specified_dates(self) -> list:
+        """解析 specified_dates 為 datetime.date 列表（排序、去重）。"""
+        if not self.upload.specified_dates:
+            return []
+
+        dates = []
+        for date_str in self.upload.specified_dates.split(","):
+            date_str = date_str.strip()
+            if date_str:
+                try:
+                    dates.append(datetime.datetime.strptime(date_str, "%Y-%m-%d").date())
+                except ValueError:
+                    print(f"警告: 日期格式錯誤: {date_str}")
+
+        return sorted(set(dates))
+
+    def get_csv_files(self, extensions: Sequence[str] = (".csv",)) -> list:
+        """取得要處理的輸入檔案列表。資料夾優先（不遞迴、不分大小寫、依檔名排序），其次單一檔案。"""
+        env = self.environment
+        if env.csv_folder_path:
+            folder = Path(env.csv_folder_path)
+            if not folder.exists():
+                print(f"錯誤: 輸入資料夾不存在: {folder}")
+                return []
+            wanted = {ext.lower() for ext in extensions}
+            csv_files = sorted(
+                (p for p in folder.iterdir() if p.is_file() and p.suffix.lower() in wanted),
+                key=lambda p: p.name,
+            )
+            if not csv_files:
+                print(f"警告: 輸入資料夾內無 {'、'.join(sorted(wanted))} 檔案: {folder}")
+            return csv_files
+
+        if env.csv_file_path:
+            p = Path(env.csv_file_path)
+            if p.exists():
+                return [p]
+            print(f"錯誤: CSV 檔案不存在: {p}")
+            return []
+
+        return []
+
+    def get_auth_config(self) -> Optional[dict]:
+        env = self.environment
+        if not env.enable_auth:
+            return None
+
+        if not env.api_token:
+            print("警告: ENABLE_AUTH=true 但 GEOVISIO_API_TOKEN 未設定")
+            return None
+
+        return {"static_token": env.api_token}
+
+    def validate(self) -> bool:
+        """驗證必要設定（規則與 Settings.validate 相同）。"""
+        env, up = self.environment, self.upload
+        errors = []
+
+        if not env.geovisio_url:
+            errors.append("TMS_GEOVISIO_URL 未設定")
+
+        if not env.csv_folder_path and not env.csv_file_path:
+            errors.append("CSV_FOLDER_PATH 或 CSV_FILE_PATH 至少需設定一個")
+
+        if up.pipeline_mode.lower() != "backfill" and not env.image_base_path:
+            errors.append("IMAGE_BASE_PATH 未設定")
+
+        if up.pipeline_mode.lower() == "backfill" and not env.database_url:
+            errors.append("PIPELINE_MODE=backfill 時必須設定 DATABASE_URL")
+
+        if env.enable_auth and not env.api_token:
+            errors.append("ENABLE_AUTH=true 但 GEOVISIO_API_TOKEN 未設定")
+
+        valid_visibilities = {"anyone", "logged-only", "owner-only"}
+        if up.default_visibility not in valid_visibilities:
+            errors.append(f"DEFAULT_VISIBILITY 必須為 {sorted(valid_visibilities)} 之一，目前為: {up.default_visibility}")
+
+        if up.upload_set_poll_min_seconds <= 0:
+            errors.append(f"UPLOAD_SET_POLL_MIN_SECONDS 必須大於 0，目前為: {up.upload_set_poll_min_seconds}")
+        if up.upload_set_poll_seconds_per_photo < 0:
+            errors.append(f"UPLOAD_SET_POLL_SECONDS_PER_PHOTO 不可為負數，目前為: {up.upload_set_poll_seconds_per_photo}")
+
+        if errors:
+            for error in errors:
+                print(f"設定錯誤: {error}")
+            return False
+
+        return True
+
+    def get_batch_config(self, size: int) -> dict:
+        """根據序列大小取得批次配置。"""
+        small, medium = self.batch.small_threshold, self.batch.medium_threshold
+        if size < small:
+            tier = self.batch.tiers[0]
+            description = f"{tier.name} (< {small} 張)"
+        elif size < medium:
+            tier = self.batch.tiers[1]
+            description = f"{tier.name} ({small}-{medium} 張)"
+        else:
+            tier = self.batch.tiers[2]
+            description = f"{tier.name} (> {medium} 張)"
+
+        return {
+            "batch_size": tier.batch_size,
+            "batch_delay": tier.batch_delay,
+            "max_concurrent": tier.max_concurrent,
+            "description": description,
+        }
+
+
+class ConfigHolder:
+    """給「要用設定的類別」繼承的基底：提供唯讀屬性 `config`。
+
+    子類別在 `__init__` 設 `self._config = config`（可為 None）。
+    - 有注入：一律回傳注入的設定，完全不讀 `Settings`。
+    - 沒注入：每次存取都即時呼叫 `AppConfig.default()`。既有測試在建構物件之後才 patch
+      `Settings`，即時讀取才能讓那些測試維持有效。
+    類別層級預設 `_config = None`，讓繞過 `__init__` 的測試（`__new__`、`MagicMock`）仍可用。
+    """
+
+    _config: Optional[AppConfig] = None
+
+    @property
+    def config(self) -> AppConfig:
+        return self._config if self._config is not None else AppConfig.default()
