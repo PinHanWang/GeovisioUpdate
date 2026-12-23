@@ -147,6 +147,37 @@ class VolumeLayout:
             )
         return resolved
 
+    def _locate(self, value: str, allowed_root: Path, kind_root: Path, *, must_be_dir: bool) -> Optional[Path]:
+        """解析路徑型的參數。
+
+        絕對路徑只試它自己；相對路徑依序試（1）相對於 volume 根目錄（例如 `input/tms/b1`）、
+        （2）相對於該種類的根目錄（例如 `b1/sub`，等同 `input/tms/b1/sub`），取第一個存在的。
+        回傳 None 表示路徑都在允許範圍內但不存在；所有候選都逃出允許範圍則拒絕。
+        """
+        raw = Path(value)
+        if ".." in raw.parts:
+            raise ServiceError(PATH_NOT_ALLOWED, f"路徑不可含 '..': {value}", http_status=403)
+        candidates = [raw] if raw.is_absolute() else [self.root / raw, kind_root / raw]
+        inside = [c.resolve() for c in candidates if _is_within(c.resolve(), allowed_root)]
+        if not inside:
+            raise ServiceError(
+                PATH_NOT_ALLOWED,
+                f"路徑必須在 {allowed_root.relative_to(self.root).as_posix()}/ 之下: {value}",
+                http_status=403,
+            )
+        for path in inside:
+            if (path.is_dir() if must_be_dir else path.exists()):
+                return path
+        # 允許範圍內都不存在，但路徑指向別處真實存在的東西（例如把影像資料夾填進 input）：
+        # 明確拒絕，比回「找不到」更能讓使用者發現放錯位置
+        if any(c.resolve().exists() and not _is_within(c.resolve(), allowed_root) for c in candidates):
+            raise ServiceError(
+                PATH_NOT_ALLOWED,
+                f"路徑必須在 {allowed_root.relative_to(self.root).as_posix()}/ 之下: {value}",
+                http_status=403,
+            )
+        return None
+
     # ---- 批次 ----
 
     def list_batches(self, kind: str) -> dict[str, list[str]]:
@@ -205,35 +236,42 @@ class VolumeLayout:
         return sorted(entry.name for entry in base.iterdir() if entry.is_dir())
 
     def _resolve_input(self, kind: str, ref: str) -> Path:
+        base = self.input_root / kind
         if not _is_name(ref):
-            path = self.resolve_path(ref, self.input_root)
-            if not path.exists():
-                raise ServiceError(BATCH_NOT_FOUND, f"找不到輸入: {ref}", http_status=404)
+            path = self._locate(ref, self.input_root, base, must_be_dir=False)
+            if path is None:
+                raise ServiceError(
+                    BATCH_NOT_FOUND, f"找不到輸入: {ref}", http_status=404,
+                    details={"available": self._input_names(kind)},
+                )
             return path
 
-        base = self.input_root / kind
         exts = DATA_EXTENSIONS[kind]
         entries = list(base.iterdir()) if base.is_dir() else []
-
-        # 候選：資料夾，或副檔名符合該種類的資料檔；比對名稱時資料夾用全名、檔案用不含副檔名的名稱
+        # 候選：資料夾，或副檔名符合該種類的資料檔
         candidates = [e for e in entries if e.is_dir() or (e.is_file() and e.suffix.lower() in exts)]
 
-        def name_of(entry: Path) -> str:
-            return entry.name if entry.is_dir() else entry.stem
+        def names_of(entry: Path) -> tuple[str, ...]:
+            """資料夾只用全名；檔案可用「不含副檔名」或「完整檔名」（b2 與 b2.csv 都找得到 b2.csv）。"""
+            return (entry.name,) if entry.is_dir() else (entry.stem, entry.name)
 
-        found = [e for e in candidates if name_of(e) == ref]
+        found = [e for e in candidates if ref in names_of(e)]
         if not found:
-            found = [e for e in candidates if name_of(e).casefold() == ref.casefold()]
+            folded = ref.casefold()
+            found = [e for e in candidates if any(n.casefold() == folded for n in names_of(e))]
         return self._pick_one(found, ref, self._input_names(kind), "輸入")
 
     def _resolve_images(self, kind: str, ref: str) -> Path:
+        base = self.images_root / kind
         if not _is_name(ref):
-            path = self.resolve_path(ref, self.images_root)
-            if not path.is_dir():
-                raise ServiceError(BATCH_NOT_FOUND, f"找不到影像資料夾: {ref}", http_status=404)
+            path = self._locate(ref, self.images_root, base, must_be_dir=True)
+            if path is None:
+                raise ServiceError(
+                    BATCH_NOT_FOUND, f"找不到影像資料夾: {ref}", http_status=404,
+                    details={"available": self._image_names(kind)},
+                )
             return path
 
-        base = self.images_root / kind
         dirs = [e for e in base.iterdir() if e.is_dir()] if base.is_dir() else []
         found = [d for d in dirs if d.name == ref]
         if not found:

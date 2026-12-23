@@ -166,6 +166,29 @@ class TestResolveBatchByName(VolumeTestCase):
         self.assertEqual(ctx.exception.http_status, 409)
         self.assertEqual(ctx.exception.details["candidates"], ["dup", "dup.jsonl"])
 
+    def test_file_name_with_extension_is_accepted(self):
+        """使用者常直接填完整檔名：b2.csv 與 b2 找到同一個檔案。"""
+        (self.root / "input" / "tms" / "b2.csv").write_text("KeyName\n", encoding="utf-8")
+        (self.root / "images" / "tms" / "b2").mkdir()
+        expected = (self.root / "input" / "tms" / "b2.csv").resolve()
+        self.assertEqual(self.volume.resolve_batch("tms", input="b2.csv", images="b2").input_path, expected)
+        self.assertEqual(self.volume.resolve_batch("tms", input="b2", images="b2").input_path, expected)
+
+    def test_full_file_name_still_respects_kind_extension(self):
+        (self.root / "input" / "tms" / "x.jsonl").write_text("{}", encoding="utf-8")
+        self.assertEqual(
+            self.code_of(self.volume.resolve_batch, "tms", input="x.jsonl", need_images=False), BATCH_NOT_FOUND
+        )
+
+    def test_folder_and_file_with_same_stem_still_ambiguous_for_stem_but_not_for_full_name(self):
+        (self.root / "input" / "standard" / "dup").mkdir()
+        (self.root / "input" / "standard" / "dup.jsonl").write_text("{}", encoding="utf-8")
+        self.assertEqual(
+            self.code_of(self.volume.resolve_batch, "standard", input="dup", need_images=False), AMBIGUOUS_NAME
+        )
+        resolved = self.volume.resolve_batch("standard", input="dup.jsonl", need_images=False)
+        self.assertEqual(resolved.input_path.name, "dup.jsonl")
+
     def test_not_found_lists_available_batches(self):
         (self.root / "input" / "tms" / "real").mkdir()
         with self.assertRaises(ServiceError) as ctx:
@@ -221,6 +244,32 @@ class TestResolveBatchByPath(VolumeTestCase):
             self.code_of(self.volume.resolve_batch, "tms", input="images/tms/p", images="images/tms/p"),
             PATH_NOT_ALLOWED,
         )
+
+    def test_relative_path_may_start_from_the_kind_folder(self):
+        """`b1/sub` 等同 `input/tms/b1/sub`；影像同理。"""
+        (self.root / "input" / "tms" / "b1" / "sub").mkdir(parents=True)
+        (self.root / "images" / "tms" / "b1" / "sub").mkdir(parents=True)
+        resolved = self.volume.resolve_batch("tms", input="b1/sub", images="b1/sub")
+        self.assertEqual(resolved.input_path, (self.root / "input" / "tms" / "b1" / "sub").resolve())
+        self.assertEqual(resolved.images_dir, (self.root / "images" / "tms" / "b1" / "sub").resolve())
+
+    def test_volume_relative_path_wins_when_both_forms_exist(self):
+        (self.root / "input" / "tms" / "input" / "tms" / "odd").mkdir(parents=True)
+        (self.root / "input" / "tms" / "odd").mkdir()
+        resolved = self.volume.resolve_batch("tms", input="input/tms/odd", need_images=False)
+        self.assertEqual(resolved.input_path, (self.root / "input" / "tms" / "odd").resolve())
+
+    def test_kind_relative_form_still_cannot_escape(self):
+        self.assertEqual(
+            self.code_of(self.volume.resolve_batch, "tms", input="b1/../../../etc", need_images=False), PATH_NOT_ALLOWED
+        )
+
+    def test_not_found_path_lists_available_batches(self):
+        (self.root / "input" / "tms" / "real").mkdir()
+        with self.assertRaises(ServiceError) as ctx:
+            self.volume.resolve_batch("tms", input="nope/sub", need_images=False)
+        self.assertEqual(ctx.exception.code, BATCH_NOT_FOUND)
+        self.assertEqual(ctx.exception.details["available"], ["real"])
 
     def test_missing_path_is_not_found(self):
         self.assertEqual(
