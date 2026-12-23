@@ -61,4 +61,5 @@
 | [2026-12-23-上傳API服務設計.md](plans/2026-12-23-上傳API服務設計.md) | 把上傳功能做成後端 API（FastAPI＋Swagger），以 Docker 容器部署；含設定重構、任務模型、volume、27 個端點（交工、標準、360 三種上傳分開）與六階段計畫 | 設計已核准；階段 1 計畫已寫，其餘階段待寫 |
 | [2026-12-23-階段1-AppConfig實作計畫.md](plans/2026-12-23-階段1-AppConfig實作計畫.md) | 上傳 API 的階段 1：新增 `AppConfig` 設定快照與平面上傳黃金測試 | 已完成（`refactor/app-config`） |
 | [2026-12-23-階段2-平面路徑注入AppConfig實作計畫.md](plans/2026-12-23-階段2-平面路徑注入AppConfig實作計畫.md) | 上傳 API 的階段 2：平面上傳路徑可注入 `AppConfig`，沒注入時行為不變 | 已完成（`refactor/flat-config`） |
+| [2026-12-23-階段3-360路徑注入AppConfig實作計畫.md](plans/2026-12-23-階段3-360路徑注入AppConfig實作計畫.md) | 上傳 API 的階段 3：360 上傳路徑可注入 `AppConfig`、移除 IMAGE_BASE_PATH 暫時覆寫 | 已完成（`refactor/pano-config`） |
 

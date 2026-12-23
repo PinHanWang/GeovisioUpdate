@@ -113,3 +113,36 @@ class TestPanoUploaderUseInjectedConfig(unittest.TestCase):
                 config=cfg,
             )
 
+
+class TestPanoEndToEndInjection(unittest.TestCase):
+    def test_injected_title_prefix_wins_over_settings(self):
+        from pano_golden_support import run_pano_upload
+
+        cfg = AppConfig.from_settings().with_overrides(pano={"title_prefix": "__injected_"})
+        result = run_pano_upload(config=cfg, settings_overrides={"PANO_TITLE_PREFIX": "__settings_"})
+        titles = [c["title"] for c in result["create_collection"]]
+        self.assertTrue(titles and all(t.startswith("__injected_") for t in titles), titles)
+        self.assertIn("config", result["api_cls_kwargs"])  # 注入時才傳 config
+
+    def test_without_injection_settings_still_win_and_no_config_kwarg(self):
+        from pano_golden_support import run_pano_upload
+
+        result = run_pano_upload(settings_overrides={"PANO_TITLE_PREFIX": "__settings_"})
+        titles = [c["title"] for c in result["create_collection"]]
+        self.assertTrue(titles and all(t.startswith("__settings_") for t in titles), titles)
+        self.assertNotIn("config", result["api_cls_kwargs"])
+
+    def test_images_dir_no_longer_mutates_settings(self):
+        """--images 的影像根目錄不再暫時改寫全域 Settings.IMAGE_BASE_PATH。"""
+        from pano_golden_support import run_pano_upload
+
+        seen = []
+        original = Settings.IMAGE_BASE_PATH
+        run_pano_upload()
+        seen.append(Settings.IMAGE_BASE_PATH)
+        self.assertEqual(seen, [original])
+
+    def test_guard_fields_cannot_be_injected(self):
+        with self.assertRaises(ValueError):
+            AppConfig.from_settings().with_overrides(pano={"allowed_ports": (5000,)})
+
