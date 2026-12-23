@@ -84,5 +84,22 @@ class TestDuplicateCheckerUsesInjectedConfig(unittest.TestCase):
         self.assertEqual(DuplicateChecker(db_url="postgresql://x/db", config=cfg).db_url, "postgresql://x/db")
 
 
+class TestApiClientUsesInjectedConfig(unittest.TestCase):
+    def test_dry_run_default_comes_from_injected_config(self):
+        from src.api.geovisio_api_client import GeoVisioAPIClient
+
+        cfg = _config(features={"backfill_dry_run": True})
+        with patch.object(Settings, "BACKFILL_DRY_RUN", False):
+            self.assertTrue(GeoVisioAPIClient("http://x:3000", object(), config=cfg).dry_run)
+            self.assertFalse(GeoVisioAPIClient("http://x:3000", object()).dry_run)
+
+    def test_explicit_dry_run_false_wins_over_config(self):
+        """360 上傳強制 dry_run=False；即使設定要求 dry-run 也不能被蓋掉。"""
+        from src.api.geovisio_api_client import GeoVisioAPIClient
+
+        cfg = _config(features={"backfill_dry_run": True})
+        self.assertFalse(GeoVisioAPIClient("http://x:3000", object(), dry_run=False, config=cfg).dry_run)
+
+
 if __name__ == "__main__":
     unittest.main()

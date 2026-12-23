@@ -21,9 +21,9 @@ from tenacity import AsyncRetrying, RetryError, retry_if_result, stop_after_dela
 
 # 從獨立模組導入異常類別
 try:
-    from src.config.settings import Settings
+    from src.config.app_config import AppConfig, ConfigHolder
 except ImportError:
-    from ..config.settings import Settings
+    from ..config.app_config import AppConfig, ConfigHolder
 
 try:
     from src.api.exceptions import (
@@ -38,7 +38,7 @@ logger = logging.getLogger(__name__)
 # ========================================
 # GeoVisio API 客戶端
 # ========================================
-class GeoVisioAPIClient:
+class GeoVisioAPIClient(ConfigHolder):
     """
     GeoVisio API 客戶端
     
@@ -47,7 +47,14 @@ class GeoVisioAPIClient:
         session: 外部傳入的 aiohttp.ClientSession 實例
     """
     
-    def __init__(self, base_url: str, session: aiohttp.ClientSession, auth_config: Optional[Dict] = None, dry_run: Optional[bool] = None):
+    def __init__(
+        self,
+        base_url: str,
+        session: aiohttp.ClientSession,
+        auth_config: Optional[Dict] = None,
+        dry_run: Optional[bool] = None,
+        config: Optional[AppConfig] = None,
+    ):
         """
         初始化 API 客戶端
         
@@ -55,11 +62,14 @@ class GeoVisioAPIClient:
             base_url: GeoVisio API 基礎 URL
             session: aiohttp 連線會話 (建議由 Pipeline 統一管理生命週期)
             auth_config: OAuth 認證配置，由 Settings.get_auth_config() 取得
+            dry_run: 是否啟用 dry-run（未指定時由設定決定）
+            config: 可選的 AppConfig 實例（未提供時即時讀取 Settings）
         """
+        self._config = config
         self.base_url = base_url.rstrip('/')
         self.session = session
         self.auth_config = auth_config
-        self.dry_run: bool = dry_run if dry_run is not None else Settings.BACKFILL_DRY_RUN
+        self.dry_run: bool = dry_run if dry_run is not None else self.config.features.backfill_dry_run
         
         # OAuth token 狀態
         self._access_token: Optional[str] = None
@@ -355,7 +365,7 @@ class GeoVisioAPIClient:
         if not collection_id or not item_id:
             return False
 
-        timeout = Settings.ITEM_READY_TIMEOUT if timeout is None else timeout
+        timeout = self.config.upload.item_ready_timeout if timeout is None else timeout
 
         async def _status() -> Optional[str]:
             data = await self._request(
@@ -759,7 +769,7 @@ async def _get_compat_client():
     """內部輔助：建立一個臨時的 Client"""
     session = aiohttp.ClientSession()
     client = GeoVisioAPIClient(
-        base_url=Settings.TMS_GEOVISIO_URL,  # 使用 Settings
+        base_url=AppConfig.default().environment.geovisio_url,
         session=session
     )
     return client, session
