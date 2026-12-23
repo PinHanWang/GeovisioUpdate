@@ -52,7 +52,7 @@ $env:PYTHONIOENCODING = "utf-8"
 |---|---|---|
 | 1 | `python -m pytest tests/test_flat_golden.py -q` | 5 passed（Task 1 之後） |
 | 2 | `python -m pytest tests/test_app_config.py -q` | Task 2 後 11 passed；Task 3 後 19 passed |
-| 3 | `python -m pytest tests -q` | 最終 `408 passed`、4 failed |
+| 3 | `python -m pytest tests -q` | 最終 `409 passed`、4 failed |
 | 4 | `git diff docs/upload-api-design --stat -- src` | 只有 `src/config/app_config.py` |
 
 那 4 個失敗是已知基準（本機 `.env` 造成）：`test_semantics_scope_flags` 1 個、`test_standard_upload_and_backfill` 3 個。出現其他失敗就停下來。
