@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 from src.config.app_config import (
     DERIVED_SETTINGS,
+    LOCKED_FIELDS,
     SETTINGS_MAP,
     UNMAPPED_SETTINGS,
     AppConfig,
@@ -93,6 +94,59 @@ class TestAppConfigSnapshot(unittest.TestCase):
             config.retry.attempts = 99  # type: ignore[misc]
         with self.assertRaises(dataclasses.FrozenInstanceError):
             config.retry = config.connection  # type: ignore[misc]
+
+
+class TestWithOverrides(unittest.TestCase):
+    def setUp(self):
+        self.base = AppConfig.from_settings()
+
+    def test_returns_new_copy_and_keeps_original(self):
+        changed = self.base.with_overrides(
+            upload={"pipeline_mode": "backfill"},
+            features={"use_upload_set_api": True},
+        )
+        self.assertEqual(changed.upload.pipeline_mode, "backfill")
+        self.assertTrue(changed.features.use_upload_set_api)
+        self.assertEqual(self.base.upload.pipeline_mode, Settings.PIPELINE_MODE)
+        self.assertEqual(self.base.features.use_upload_set_api, Settings.USE_UPLOAD_SET_API)
+
+    def test_untouched_groups_are_shared_not_copied(self):
+        changed = self.base.with_overrides(retry={"attempts": 5})
+        self.assertIs(changed.pano, self.base.pano)
+        self.assertIsNot(changed.retry, self.base.retry)
+        self.assertEqual(changed.retry.min_wait, self.base.retry.min_wait)
+
+    def test_no_arguments_returns_equal_config(self):
+        self.assertEqual(self.base.with_overrides(), self.base)
+
+    def test_lists_in_overrides_become_tuples(self):
+        changed = self.base.with_overrides(adapter={"fallback_image_size": [1280, 720]})
+        self.assertEqual(changed.adapter.fallback_image_size, (1280, 720))
+
+    def test_unknown_group_raises(self):
+        with self.assertRaisesRegex(ValueError, "未知的設定群組: nope"):
+            self.base.with_overrides(nope={"x": 1})
+
+    def test_unknown_field_raises_and_names_the_field(self):
+        with self.assertRaisesRegex(ValueError, "retry.nope"):
+            self.base.with_overrides(retry={"nope": 1})
+
+    def test_guard_fields_cannot_be_overridden(self):
+        """埠白名單、黑名單與受保護序列清單只能由使用者改設定檔，API 請求改不了。"""
+        self.assertEqual(
+            LOCKED_FIELDS,
+            {("pano", "allowed_ports"), ("pano", "blocked_ports"), ("pano", "protected_collection_ids")},
+        )
+        for group, field in LOCKED_FIELDS:
+            with self.subTest(field=f"{group}.{field}"):
+                with self.assertRaisesRegex(ValueError, f"{group}.{field}"):
+                    self.base.with_overrides(**{group: {field: ()}})
+
+    def test_partial_failure_changes_nothing(self):
+        """同一次呼叫中有一個欄位不合法時，整個呼叫失敗，不會回傳改到一半的設定。"""
+        with self.assertRaises(ValueError):
+            self.base.with_overrides(retry={"attempts": 5}, pano={"allowed_ports": ()})
+        self.assertEqual(self.base.retry.attempts, Settings.RETRY_ATTEMPTS)
 
 
 if __name__ == "__main__":

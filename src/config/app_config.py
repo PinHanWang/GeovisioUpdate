@@ -9,8 +9,9 @@
 
 from __future__ import annotations
 
+import dataclasses
 from dataclasses import dataclass
-from typing import Optional
+from typing import Any, Optional
 from urllib.parse import urlparse
 
 from src.config.settings import BatchTier, Settings
@@ -252,6 +253,14 @@ UNMAPPED_SETTINGS: frozenset[str] = frozenset({
     "VIDEO_PREP_MIN_MOVE_M", "VIDEO_PREP_MANDATORY_EXCLUSION_SEC",
 })
 
+# 護欄欄位：with_overrides 一律拒絕。這些值只能由使用者改設定檔（config.toml），
+# API 請求不能放寬（360 上傳規範第 2 條：護欄只能由使用者決定放寬）。
+LOCKED_FIELDS: frozenset[tuple[str, str]] = frozenset({
+    ("pano", "allowed_ports"),
+    ("pano", "blocked_ports"),
+    ("pano", "protected_collection_ids"),
+})
+
 
 def _freeze(value):
     """list 轉 tuple（遞迴），讓快照真正不可變。"""
@@ -290,3 +299,25 @@ class AppConfig:
         """模組的預設設定。每次呼叫都重新讀取，**不可快取**：
         既有測試靠 patch `Settings` 改變行為，快取會讓那些測試悄悄失效。"""
         return cls.from_settings()
+
+    def with_overrides(self, **groups: dict[str, Any]) -> "AppConfig":
+        """回傳只改指定欄位的新副本；原副本不變。
+
+        用法：`config.with_overrides(upload={"pipeline_mode": "backfill"}, retry={"attempts": 5})`。
+        群組或欄位不存在、或欄位屬於護欄（`LOCKED_FIELDS`）時拋 `ValueError`，且不會回傳部分結果。
+        """
+        new_groups = {}
+        for group_name, changes in groups.items():
+            if group_name not in _GROUP_TYPES:
+                raise ValueError(f"未知的設定群組: {group_name}")
+            current = getattr(self, group_name)
+            valid = {f.name for f in dataclasses.fields(current)}
+            for field_name in changes:
+                if field_name not in valid:
+                    raise ValueError(f"未知的設定欄位: {group_name}.{field_name}")
+                if (group_name, field_name) in LOCKED_FIELDS:
+                    raise ValueError(f"護欄欄位不可覆寫: {group_name}.{field_name}")
+            new_groups[group_name] = dataclasses.replace(
+                current, **{k: _freeze(v) for k, v in changes.items()}
+            )
+        return dataclasses.replace(self, **new_groups)
