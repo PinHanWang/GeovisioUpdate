@@ -31,6 +31,18 @@ READ_TYPES = frozenset({"pano_verify"})
 JOB_TYPES = WRITE_TYPES | READ_TYPES
 
 
+def request_fingerprint(job_type: str, params: dict[str, Any], resumed_from: Optional[str]) -> str:
+    """請求內容的指紋（不含路徑解析結果，因為它是由參數決定的）。"""
+    import hashlib
+    import json
+
+    payload = json.dumps(
+        {"type": job_type, "params": params, "resumed_from": resumed_from},
+        sort_keys=True, ensure_ascii=False, default=str,
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
 def utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
@@ -62,6 +74,8 @@ class Job:
     error: Optional[dict[str, Any]] = None  # {"code", "message", ...}，不含機密
     resumed_from: Optional[str] = None
     idempotency_key: Optional[str] = None
+    # 請求內容（類型、參數、接續來源）的指紋：同一把 Idempotency-Key 必須對應同一份請求
+    request_hash: Optional[str] = None
 
     @property
     def needs_write_lock(self) -> bool:
@@ -83,6 +97,7 @@ class Job:
             "error": self.error,
             "resumed_from": self.resumed_from,
             "idempotency_key": self.idempotency_key,
+            "request_hash": self.request_hash,
         }
 
     @classmethod

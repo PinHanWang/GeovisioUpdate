@@ -279,7 +279,7 @@ class VolumeLayout:
         if not found:
             folded = ref.casefold()
             found = [e for e in candidates if any(n.casefold() == folded for n in names_of(e))]
-        return self._pick_one(found, ref, self._input_names(kind), "輸入")
+        return self._pick_one(found, ref, self._input_names(kind), "輸入", self.input_root)
 
     def _resolve_images(self, kind: str, ref: str) -> Path:
         base = self.images_root / kind
@@ -296,10 +296,10 @@ class VolumeLayout:
         found = [d for d in dirs if d.name == ref]
         if not found:
             found = [d for d in dirs if d.name.casefold() == ref.casefold()]
-        return self._pick_one(found, ref, self._image_names(kind), "影像資料夾")
+        return self._pick_one(found, ref, self._image_names(kind), "影像資料夾", self.images_root)
 
     @staticmethod
-    def _pick_one(found: list[Path], ref: str, available: list[str], what: str) -> Path:
+    def _pick_one(found: list[Path], ref: str, available: list[str], what: str, allowed_root: Path) -> Path:
         if not found:
             raise ServiceError(
                 BATCH_NOT_FOUND,
@@ -314,4 +314,12 @@ class VolumeLayout:
                 http_status=409,
                 details={"candidates": sorted(str(p.name) for p in found)},
             )
-        return found[0].resolve()
+        resolved = found[0].resolve()
+        # 名稱型的解析也要檢查：指向 volume 外的符號連結不可用（與路徑型相同）
+        if not _is_within(resolved, allowed_root):
+            raise ServiceError(
+                PATH_NOT_ALLOWED,
+                f"{what} {ref} 指向 {allowed_root.name}/ 以外的位置，不允許",
+                http_status=403,
+            )
+        return resolved

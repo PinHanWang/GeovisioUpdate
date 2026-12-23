@@ -59,8 +59,12 @@ class JobStore:
         self.save(job)
         return job
 
-    def save(self, job: Job) -> None:
-        """原子寫入：寫暫存檔、同步到磁碟、再改名覆蓋。"""
+    def save(self, job: Job, *, durable: bool = True) -> None:
+        """原子寫入：寫暫存檔、（`durable` 時）同步到磁碟、再改名覆蓋。
+
+        狀態轉換（開始、結束、取消）一律 `durable=True`；進度更新用 `durable=False`，
+        避免上千張的任務對每個事件都 `fsync` 而卡住事件迴圈。改名本身仍是原子的。
+        """
         directory = self.job_dir(job.id)
         target = directory / "job.json"
         temp = directory / "job.json.tmp"
@@ -68,7 +72,8 @@ class JobStore:
             json.dump(job.to_dict(), handle, ensure_ascii=False, indent=2)
             handle.write("\n")
             handle.flush()
-            os.fsync(handle.fileno())
+            if durable:
+                os.fsync(handle.fileno())
         os.replace(temp, target)
 
     def load(self, job_id: str) -> Job:

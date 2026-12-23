@@ -14,10 +14,12 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import logging
 from typing import Any, Awaitable, Callable, Mapping, Optional
 
 from src.service.errors import (
+    IDEMPOTENCY_CONFLICT,
     JOB_NOT_FOUND,
     JOB_STATE_CONFLICT,
     SERVICE_STOPPING,
@@ -30,6 +32,7 @@ from src.service.jobs.models import (
     RESUMABLE_STATUSES,
     Job,
     JobStatus,
+    request_fingerprint,
     utc_now_iso,
 )
 from src.service.jobs.progress import JobSink, ProgressSink
@@ -38,6 +41,19 @@ from src.service.jobs.store import JobStore, new_job_id
 logger = logging.getLogger(__name__)
 
 Executor = Callable[[Job, ProgressSink], Awaitable[dict]]
+
+# 目前正在執行的任務 ID。asyncio 的子任務會繼承它，所以任務內所有日誌都帶得到；
+# 每個任務的 `job.log` handler 只收自己的日誌，不會混入並行任務或 API 請求的日誌。
+CURRENT_JOB: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar("current_job", default=None)
+
+
+class _OnlyJob(logging.Filter):
+    def __init__(self, job_id: str) -> None:
+        super().__init__()
+        self._job_id = job_id
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        return CURRENT_JOB.get() == self._job_id
 
 
 class JobManager:
@@ -87,9 +103,17 @@ class JobManager:
             raise ServiceError(SERVICE_STOPPING, "服務正在關閉，不接受新任務", http_status=503)
         if job_type not in JOB_TYPES or job_type not in self._executors:
             raise ServiceError(VALIDATION_ERROR, f"不支援的任務類型: {job_type}", http_status=422)
+        fingerprint = request_fingerprint(job_type, params, resumed_from)
         if idempotency_key:
             existing = self.store.find_by_idempotency_key(idempotency_key)
             if existing is not None:
+                if existing.request_hash is not None and existing.request_hash != fingerprint:
+                    raise ServiceError(
+                        IDEMPOTENCY_CONFLICT,
+                        "這個 Idempotency-Key 已用於內容不同的請求；請換一個新的 key",
+                        http_status=409,
+                        details={"existing_job_id": existing.id},
+                    )
                 return self._jobs.get(existing.id, existing)
 
         job = Job(
@@ -99,6 +123,7 @@ class JobManager:
             resolved=resolved or {},
             resumed_from=resumed_from,
             idempotency_key=idempotency_key,
+            request_hash=fingerprint,
         )
         self.store.create(job)
         self._jobs[job.id] = job
@@ -152,6 +177,7 @@ class JobManager:
     async def _run(self, job: Job) -> None:
         semaphore = self._write_sem if job.needs_write_lock else self._read_sem
         log_handler: Optional[logging.Handler] = None
+        token = CURRENT_JOB.set(job.id)
         try:
             async with semaphore:
                 job.status = JobStatus.RUNNING
@@ -171,11 +197,14 @@ class JobManager:
         except ServiceError as exc:
             job.status = JobStatus.FAILED
             job.error = exc.to_dict()
+            if exc.result is not None:
+                job.result = exc.result
         except Exception as exc:  # noqa: BLE001 - 任何未預期錯誤都要記錄成 failed，不能讓任務卡在 running
             logger.error("任務 %s 失敗: %s", job.id, exc, exc_info=True)
             job.status = JobStatus.FAILED
             job.error = {"code": "INTERNAL_ERROR", "message": f"{type(exc).__name__}: {str(exc)[:300]}"}
         finally:
+            CURRENT_JOB.reset(token)
             if log_handler is not None:
                 logging.getLogger("src").removeHandler(log_handler)
                 log_handler.close()
@@ -186,5 +215,6 @@ class JobManager:
         """執行期間把 `src.*` 的日誌同時寫進該任務的 `job.log`。"""
         handler = logging.FileHandler(self.store.log_path(job.id), encoding="utf-8")
         handler.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(name)s - %(message)s"))
+        handler.addFilter(_OnlyJob(job.id))
         logging.getLogger("src").addHandler(handler)
         return handler

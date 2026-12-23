@@ -14,12 +14,15 @@ class ServiceError(Exception):
         message: str,
         http_status: int = 400,
         details: Optional[dict[str, Any]] = None,
+        result: Optional[dict[str, Any]] = None,
     ) -> None:
         super().__init__(message)
         self.code = code
         self.message = message
         self.http_status = http_status
         self.details = details or {}
+        # 任務失敗時仍要保留的結果（例如全部序列失敗時的統計），由 JobManager 存進 `job.result`
+        self.result = result
 
     def to_dict(self) -> dict[str, Any]:
         return {"code": self.code, "message": self.message, "details": self.details}
@@ -37,3 +40,4 @@ FILES_CHANGING = "FILES_CHANGING"
 JOB_NOT_FOUND = "JOB_NOT_FOUND"
 JOB_STATE_CONFLICT = "JOB_STATE_CONFLICT"
 SERVICE_STOPPING = "SERVICE_STOPPING"
+IDEMPOTENCY_CONFLICT = "IDEMPOTENCY_CONFLICT"

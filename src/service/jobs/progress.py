@@ -15,6 +15,7 @@
 
 from __future__ import annotations
 
+import time
 from typing import Any, Protocol
 
 from src.service.jobs.models import Job
@@ -33,9 +34,12 @@ class NullSink:
 class JobSink:
     """把事件寫進任務的 `events.jsonl`，並更新 `job.json` 的進度計數。"""
 
+    SAVE_INTERVAL_SECONDS = 0.5  # 進度存盤的最短間隔；事件本身一律即時追加
+
     def __init__(self, store: JobStore, job: Job) -> None:
         self._store = store
         self._job = job
+        self._last_save = 0.0
 
     def event(self, kind: str, **data: Any) -> None:
         progress = self._job.progress
@@ -56,4 +60,7 @@ class JobSink:
         elif kind == "run_finished":
             progress["current_sequence"] = None
         self._store.append_event(self._job.id, kind, data)
-        self._store.save(self._job)
+        now = time.monotonic()
+        if kind in ("run_started", "run_finished") or now - self._last_save >= self.SAVE_INTERVAL_SECONDS:
+            self._store.save(self._job, durable=False)
+            self._last_save = now

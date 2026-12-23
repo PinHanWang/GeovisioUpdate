@@ -196,12 +196,8 @@ def list_directory(path: Path, limit: int = 1000) -> dict:
     return {"entries": entries, "truncated": len(entries) >= limit}
 
 
-async def validate_batch(
-    resolved: ResolvedBatch,
-    *,
-    stable_seconds: float = 0.0,
-) -> PreflightReport:
-    """預檢一個批次。`resolved.images_dir` 為 None 時不檢查影像（例如回填）。"""
+def _inspect(resolved: ResolvedBatch) -> tuple[PreflightReport, list[Path]]:
+    """預檢的同步部分（讀檔與掃描資料夾；在執行緒內執行）。回傳（報告, 種類相符的資料檔）。"""
     report = PreflightReport()
     right, wrong = collect_data_files(resolved)
 
@@ -216,7 +212,7 @@ async def validate_batch(
             VALIDATION_ERROR,
             f"找不到可用的資料檔（{resolved.kind} 需要 {'、'.join(DATA_EXTENSIONS[resolved.kind])}）",
         )
-        return report
+        return report, []
     report.input_files = [f.name for f in right]
 
     keynames, failures = extract_keynames(resolved.kind, right)
@@ -246,9 +242,22 @@ async def validate_batch(
                     examples=missing[:MAX_LISTED],
                 )
 
-    if stable_seconds > 0:
-        before = _snapshot(right, resolved.images_dir)
+    return report, right
+
+
+async def validate_batch(
+    resolved: ResolvedBatch,
+    *,
+    stable_seconds: float = 0.0,
+) -> PreflightReport:
+    """預檢一個批次。`resolved.images_dir` 為 None 時不檢查影像（例如回填）。
+
+    讀檔與掃描資料夾在執行緒內執行（掛載資料夾上很慢，不能卡住事件迴圈）。
+    """
+    report, right = await asyncio.to_thread(_inspect, resolved)
+    if stable_seconds > 0 and right:
+        before = await asyncio.to_thread(_snapshot, right, resolved.images_dir)
         await asyncio.sleep(stable_seconds)
-        if _snapshot(right, resolved.images_dir) != before:
+        if await asyncio.to_thread(_snapshot, right, resolved.images_dir) != before:
             report.add_error(FILES_CHANGING, f"檔案在 {stable_seconds} 秒內仍有變動，可能還在複製，請稍後再試")
     return report

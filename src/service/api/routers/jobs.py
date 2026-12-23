@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections import deque
 from typing import Optional
 
@@ -26,7 +27,8 @@ async def list_jobs(
 ) -> dict:
     if type is not None and type not in JOB_TYPES:
         raise ServiceError(VALIDATION_ERROR, f"未知的任務類型: {type}", http_status=422)
-    jobs = state.manager.list_jobs(status=status, job_type=type, limit=10_000)
+    # 讀最多一萬個 job.json，放到執行緒
+    jobs = await asyncio.to_thread(state.manager.list_jobs, status=status, job_type=type, limit=10_000)
     if cursor:
         ids = [j.id for j in jobs]
         if cursor not in ids:
@@ -63,10 +65,14 @@ async def get_logs(
 ) -> str:
     state.manager.get(job_id)
     path = state.store.log_path(job_id)
-    if not path.is_file():
-        return ""
-    with path.open(encoding="utf-8", errors="replace") as handle:
-        return "".join(deque(handle, maxlen=tail))
+
+    def read_tail() -> str:
+        if not path.is_file():
+            return ""
+        with path.open(encoding="utf-8", errors="replace") as handle:
+            return "".join(deque(handle, maxlen=tail))
+
+    return await asyncio.to_thread(read_tail)
 
 
 @router.get("/jobs/{job_id}/artifacts", response_model=list[ArtifactOut], summary="列出處理結果與失敗清單")

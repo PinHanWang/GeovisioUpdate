@@ -207,8 +207,15 @@ class GeoVisioUploadPipeline(ConfigHolder):
 
         # 4. 初始化其餘模組
         try:
-            self.failure_tracker = get_failure_tracker()
-            self.failure_tracker.clear()
+            if self._config is not None:
+                # 注入設定（服務模式）：每個任務用自己的追蹤器。預演（讀鎖）可能與真實上傳並行，
+                # 共用單例並 clear() 會清掉進行中上傳的失敗紀錄
+                from src.reporting.failure_tracker import FailureTracker
+
+                self.failure_tracker = FailureTracker()
+            else:
+                self.failure_tracker = get_failure_tracker()
+                self.failure_tracker.clear()
         except Exception:
             logger.warning("失敗追蹤器初始化失敗")
 
@@ -405,6 +412,8 @@ class GeoVisioUploadPipeline(ConfigHolder):
                 "to_upload": len(pending),
                 "collection_id": db_state.collection_id,
                 "action": action,
+                # 沒有資料庫時（去重停用或連線失敗）查不到已上傳的照片，計畫只能全部當成新的
+                "dedup_checked": bool(self.dedup_checker and getattr(self.dedup_checker, "db_pool", None)),
             })
             return db_state.collection_id or "planned"
 

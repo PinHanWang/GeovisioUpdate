@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import asyncio
+import csv
 import json
 import os
 import re
@@ -118,17 +119,16 @@ def build_flat_config(job: Job, base: Optional[AppConfig] = None) -> AppConfig:
             upload["project_name"] = str(params["project_name"])
         else:
             adapter_overrides["project_name"] = str(params["project_name"])
-    dates = params.get("specified_dates")
-    if dates:
-        bad = [d for d in dates if not _DATE.match(str(d))]
-        if bad:
-            raise ServiceError(VALIDATION_ERROR, f"日期格式必須是 YYYY-MM-DD: {bad}", http_status=422)
-        upload["specified_dates"] = ",".join(str(d) for d in dates)
+    # 日期篩選一律明確設定：請求沒給就清空，不繼承容器 .env 裡 CLI 遺留的 SPECIFIED_DATES／CUTOFF_DATE
+    dates = params.get("specified_dates") or []
+    bad = [d for d in dates if not _DATE.match(str(d))]
+    if bad:
+        raise ServiceError(VALIDATION_ERROR, f"日期格式必須是 YYYY-MM-DD: {bad}", http_status=422)
+    upload["specified_dates"] = ",".join(str(d) for d in dates)
     cutoff = params.get("cutoff_date")
-    if cutoff:
-        if not _DATE.match(str(cutoff)):
-            raise ServiceError(VALIDATION_ERROR, "cutoff_date 格式必須是 YYYY-MM-DD", http_status=422)
-        upload["cutoff_date"] = str(cutoff)
+    if cutoff and not _DATE.match(str(cutoff)):
+        raise ServiceError(VALIDATION_ERROR, "cutoff_date 格式必須是 YYYY-MM-DD", http_status=422)
+    upload["cutoff_date"] = str(cutoff) if cutoff else ""
     features: dict[str, Any] = {"backfill_dry_run": dry_run if mode == "backfill" else False}
     if params.get("use_upload_set") is not None:
         features["use_upload_set_api"] = bool(params["use_upload_set"])
@@ -143,7 +143,44 @@ def build_flat_config(job: Job, base: Optional[AppConfig] = None) -> AppConfig:
     return (base or AppConfig.default()).with_overrides(**overrides)
 
 
-def make_flat_executor(job_type: str) -> Executor:
+def _effective(config: AppConfig) -> dict[str, Any]:
+    """實際生效的設定（有些值來自容器的 .env，請求沒給時會繼承；寫進結果讓使用者看得到）。"""
+    return {
+        "pipeline_mode": config.upload.pipeline_mode,
+        "input_adapter": config.upload.input_adapter,
+        "project_name": config.upload.project_name,
+        "vehicle_type": config.upload.vehicle_type,
+        "specified_dates": config.upload.specified_dates,
+        "cutoff_date": config.upload.cutoff_date,
+        "use_upload_set_api": config.features.use_upload_set_api,
+        "backfill_dry_run": config.features.backfill_dry_run,
+    }
+
+
+def _write_flat_artifacts(store: JobStore, job: Job, result: dict[str, Any], pipeline: GeoVisioUploadPipeline) -> None:
+    """把處理結果與失敗清單寫進該任務的 artifacts/（不再只落在共用、以時間命名的 logs/）。"""
+    folder = store.artifacts_dir(job.id)
+    names = ["result.json"]
+    if pipeline.plan_only:
+        (folder / "plan.json").write_text(
+            json.dumps(pipeline.plan, ensure_ascii=False, indent=2, default=str) + "\n", encoding="utf-8", newline="\n"
+        )
+        names.append("plan.json")
+    failures = list(getattr(pipeline.failure_tracker, "upload_failures", None) or [])
+    if failures:
+        columns = list(dict.fromkeys(key for row in failures for key in row))
+        with (folder / "upload_failures.csv").open("w", encoding="utf-8-sig", newline="") as handle:
+            writer = csv.DictWriter(handle, fieldnames=columns)
+            writer.writeheader()
+            writer.writerows(failures)
+        names.append("upload_failures.csv")
+    result["artifacts"] = names
+    (folder / "result.json").write_text(
+        json.dumps(result, ensure_ascii=False, indent=2, default=str) + "\n", encoding="utf-8", newline="\n"
+    )
+
+
+def make_flat_executor(job_type: str, store: Optional[JobStore] = None) -> Executor:
     adapter, mode = FLAT_TYPES[job_type]
 
     async def execute(job: Job, sink: ProgressSink) -> dict:
@@ -166,17 +203,47 @@ def make_flat_executor(job_type: str) -> Executor:
         stats = {k: v for k, v in pipeline.stats.items() if k not in ("start_time", "end_time")}
         if stats.get("total_csv", 0) == 0:
             raise ServiceError(BATCH_NOT_FOUND, "找不到可處理的輸入檔案", http_status=404)
-        result: dict[str, Any] = {"dry_run": dry_run, "stats": stats}
+
+        succeeded, failed = stats.get("successful_sequences", 0), stats.get("failed_sequences", 0)
+        warnings: list[dict[str, Any]] = []
+        result: dict[str, Any] = {"dry_run": dry_run, "stats": stats, "effective": _effective(config), "warnings": warnings}
         if plan_only:
             result["plan"] = pipeline.plan
             result["plan_summary"] = {
                 action: sum(1 for p in pipeline.plan if p["action"] == action)
                 for action in ("create", "resume", "skip")
             }
+            if any(not p.get("dedup_checked") for p in pipeline.plan):
+                warnings.append({
+                    "code": "DEDUP_NOT_CHECKED",
+                    "message": "沒有連到資料庫，查不到已上傳的照片：這份計畫把所有照片都當成新的，實際執行時可能有許多會被略過或續傳",
+                })
         if mode == "backfill":
             result["backfill_summary"] = dict(pipeline.backfill_summary)
         if pipeline.collection_semantics_failures:
             result["collection_semantics_failures"] = list(pipeline.collection_semantics_failures)
+
+        # outcome：ok＝全部成功；partial＝有成功也有失敗（仍可用 resume 補齊）；failed＝至少一個序列且全部失敗
+        if failed and not succeeded:
+            outcome = "failed"
+        elif failed:
+            outcome = "partial"
+        else:
+            outcome = "ok"
+        result["outcome"] = outcome
+        if failed:
+            warnings.append({"code": "SEQUENCES_FAILED", "message": f"{failed} 個序列失敗，詳見 events 與日誌；可用 resume 接續"})
+
+        if store is not None:
+            _write_flat_artifacts(store, job, result, pipeline)
+        if outcome == "failed":
+            raise ServiceError(
+                "ALL_SEQUENCES_FAILED",
+                f"所有序列（{failed} 個）都失敗了，沒有任何序列完成",
+                http_status=500,
+                details={"stats": stats},
+                result=result,
+            )
         return result
 
     return execute
@@ -264,6 +331,7 @@ async def run_cli(
     env: dict[str, str],
     sink: ProgressSink,
     output_log: Path,
+    ok_exit_codes: Sequence[int] = (0,),
 ) -> dict[str, Any]:
     """執行子行程，逐行寫進輸出檔、解析進度行；取消時終止子行程。"""
     proc = await asyncio.create_subprocess_exec(
@@ -295,14 +363,18 @@ async def run_cli(
             proc.kill()
             await proc.wait()
         raise
-    if exit_code != 0:
-        raise ServiceError(
-            "CLI_FAILED",
-            f"子行程以結束碼 {exit_code} 結束",
-            http_status=500,
-            details={"exit_code": exit_code, "tail": list(tail)},
-        )
+    if exit_code not in ok_exit_codes:
+        raise _cli_failed(exit_code, list(tail))
     return {"exit_code": exit_code, "tail": list(tail), "output_log": str(output_log)}
+
+
+def _cli_failed(exit_code: int, tail: list[str]) -> ServiceError:
+    return ServiceError(
+        "CLI_FAILED",
+        f"子行程以結束碼 {exit_code} 結束",
+        http_status=500,
+        details={"exit_code": exit_code, "tail": tail},
+    )
 
 
 def _child_env(volume: VolumeLayout) -> dict[str, str]:
@@ -341,11 +413,18 @@ def make_verify_executor(
         artifacts = store.artifacts_dir(job.id)
         report_path = artifacts / "verify_report.json"
         argv = build_verify_argv(job, cli_prefix, report_path)
+        # 驗證工具：結束碼 0＝全部通過；1＝驗證完成但有項目未通過（會寫出報告）；其他＝崩潰
         output = await run_cli(
-            argv, env=_child_env(volume), sink=sink, output_log=artifacts / "verify_cli_output.log"
+            argv, env=_child_env(volume), sink=sink, output_log=artifacts / "verify_cli_output.log",
+            ok_exit_codes=(0, 1),
         )
-        if report_path.is_file():
-            output["report"] = json.loads(report_path.read_text(encoding="utf-8"))
+        report = json.loads(report_path.read_text(encoding="utf-8")) if report_path.is_file() else None
+        if output["exit_code"] != 0 and report is None:
+            raise _cli_failed(output["exit_code"], output["tail"])  # 結束碼 1 卻沒有報告：不是正常的「驗證未通過」
+        output["passed"] = output["exit_code"] == 0
+        output["outcome"] = "ok" if output["passed"] else "verification_failed"
+        if report is not None:
+            output["report"] = report
         return output
 
     return execute
@@ -353,7 +432,7 @@ def make_verify_executor(
 
 def build_executors(volume: VolumeLayout, store: JobStore) -> dict[str, Executor]:
     """九種任務類型對應的執行函式。"""
-    executors: dict[str, Executor] = {t: make_flat_executor(t) for t in FLAT_TYPES}
+    executors: dict[str, Executor] = {t: make_flat_executor(t, store) for t in FLAT_TYPES}
     executors.update({t: make_pano_executor(t, volume, store) for t in PANO_MODES})
     executors["pano_verify"] = make_verify_executor(volume, store)
     return executors
