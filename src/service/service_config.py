@@ -18,6 +18,9 @@ class ServiceConfig:
     write_concurrency: int = 1
     read_concurrency: int = 2
     stable_seconds: float = 3.0
+    bind_host: str = "127.0.0.1"
+    port: int = 8000
+    host_volume_label: str = ""
 
     @classmethod
     def from_settings(cls) -> "ServiceConfig":
@@ -28,6 +31,9 @@ class ServiceConfig:
             write_concurrency=Settings.SERVICE_WRITE_CONCURRENCY,
             read_concurrency=Settings.SERVICE_READ_CONCURRENCY,
             stable_seconds=Settings.SERVICE_STABLE_SECONDS,
+            bind_host=Settings.SERVICE_BIND_HOST,
+            port=Settings.SERVICE_PORT,
+            host_volume_label=Settings.SERVICE_HOST_VOLUME_LABEL,
         )
 
     def problems(self) -> list[str]:
@@ -39,6 +45,8 @@ class ServiceConfig:
             found.append(f"SERVICE_WRITE_CONCURRENCY 必須 >= 1，目前為 {self.write_concurrency}")
         if self.read_concurrency < 1:
             found.append(f"SERVICE_READ_CONCURRENCY 必須 >= 1，目前為 {self.read_concurrency}")
+        if not 1 <= self.port <= 65535:
+            found.append(f"SERVICE_PORT 必須在 1 到 65535 之間，目前為 {self.port}")
         if self.stable_seconds < 0:
             found.append(f"SERVICE_STABLE_SECONDS 不可為負數，目前為 {self.stable_seconds}")
         return found

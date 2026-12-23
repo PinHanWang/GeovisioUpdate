@@ -13,6 +13,13 @@ aiohttp>=3.9.0              # 非同步 HTTP 客戶端
 aiofiles>=23.0.0            # 非同步檔案操作
 
 # ----------------------------------------
+# 上傳 API 服務（src/service）
+# ----------------------------------------
+fastapi>=0.110.0            # API 框架（含 Swagger 與 OpenAPI）
+uvicorn>=0.29.0             # ASGI 伺服器
+# 測試 API 需要 httpx（FastAPI 的 TestClient 依賴）：pip install httpx
+
+# ----------------------------------------
 # 資料庫
 # ----------------------------------------
 asyncpg>=0.29.0             # PostgreSQL 非同步驅動

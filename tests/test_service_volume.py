@@ -294,6 +294,7 @@ class TestServiceConfig(unittest.TestCase):
         self.assertEqual(good.problems(), [])
         bad = ServiceConfig(volume_dir=Path("/v"), api_key=" ", write_concurrency=0, read_concurrency=0, stable_seconds=-1)
         self.assertEqual(len(bad.problems()), 4)
+        self.assertEqual(len(ServiceConfig(volume_dir=Path("/v"), api_key="k", port=0).problems()), 1)
 
 
 if __name__ == "__main__":
