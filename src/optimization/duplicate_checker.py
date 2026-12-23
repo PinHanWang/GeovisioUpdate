@@ -26,9 +26,11 @@ from tenacity import retry, stop_after_attempt, wait_exponential, retry_if_excep
 
 # 導入設定與資料模型
 try:
+    from src.config.app_config import AppConfig, ConfigHolder
     from src.config.settings import Settings
     from src.models.schema import AnnotationDBRecord, PictureDBRecord, SequenceDBState
 except ImportError:
+    from ..config.app_config import AppConfig, ConfigHolder
     from ..config.settings import Settings
     from ..models.schema import AnnotationDBRecord, PictureDBRecord, SequenceDBState
 
@@ -134,7 +136,7 @@ class LRUCache:
         self._cache.clear()
 
 
-class DuplicateChecker:
+class DuplicateChecker(ConfigHolder):
     """
     重複性檢查器與資料庫序列狀態查詢器
     
@@ -151,17 +153,20 @@ class DuplicateChecker:
         stats: 統計資訊
     """
     
-    def __init__(self, db_url: Optional[str] = None):
+    def __init__(self, db_url: Optional[str] = None, config: Optional[AppConfig] = None):
         """
         初始化重複性檢查器
         
         Args:
             db_url: PostgreSQL 連線字串 (預設從環境變數讀取)
+            config: 可選的 AppConfig 實例（未提供時即時讀取 Settings）
         """
-        self.db_url = db_url or Settings.DATABASE_URL
+        self._config = config
+        cfg = self.config
+        self.db_url = db_url or cfg.environment.database_url
         self.db_pool: Optional[asyncpg.Pool] = None
         self._owns_pool: bool = False
-        self.max_cache_size = Settings.DEDUP_MAX_CACHE_SIZE
+        self.max_cache_size = cfg.dedup.max_cache_size
         # 快取
         self.md5_cache = LRUCache(max_size=self.max_cache_size) 
         self.keyname_cache = LRUCache(max_size=self.max_cache_size)
@@ -249,7 +254,7 @@ class DuplicateChecker:
                     ) sub
                     LIMIT $1
                     """,
-                    Settings.DEDUP_PRELOAD_LIMIT
+                    self.config.dedup.preload_limit
                 )
                 
                 # 儲存到快取 (逐筆加入既有 LRUCache,保留淘汰機制)
@@ -362,8 +367,8 @@ class DuplicateChecker:
             return state
 
         filenames = [f"{k}.jpg" for k in keynames if k]
-        default_w = Settings.DEFAULT_IMAGE_WIDTH
-        default_h = Settings.DEFAULT_IMAGE_HEIGHT
+        default_w = self.config.upload.default_image_width
+        default_h = self.config.upload.default_image_height
 
         try:
             async with self.db_pool.acquire() as conn:
@@ -490,7 +495,7 @@ class DuplicateChecker:
                 own_filenames = set(filenames)
                 times = [t for t in (parse_keyname_time(f) for f in filenames) if t]
                 time_range = (min(times), max(times)) if times else None
-                margin = Settings.COLLECTION_REUSE_TIME_MARGIN
+                margin = self.config.upload.collection_reuse_time_margin
 
                 async def is_foreign(cid: str) -> bool:
                     """既有 Collection 是否混有別批資料（同標題但不同 CSV 的序列）"""
@@ -813,7 +818,7 @@ class DuplicateChecker:
         # ========================================
         if check_md5:
             md5 = None
-            base_path = Settings.IMAGE_BASE_PATH or IMAGE_BASE_PATH
+            base_path = self.config.environment.image_base_path or IMAGE_BASE_PATH
             
             # 2.1 嘗試從本地檔案非同步計算 (移至背景執行緒，不阻塞 Event Loop)
             if base_path:
@@ -904,13 +909,18 @@ class DuplicateChecker:
 _duplicate_checker_instance = None
 
 
-def get_duplicate_checker() -> DuplicateChecker:
+def get_duplicate_checker(config: Optional[AppConfig] = None) -> DuplicateChecker:
     """
     取得全域重複性檢查器實例
-    
+
+    沒傳設定：回傳全域單例（行為同前）。
+    傳了設定：回傳用該設定建立的新實例，不快取。
+
     Returns:
         DuplicateChecker 實例
     """
+    if config is not None:
+        return DuplicateChecker(config=config)
     global _duplicate_checker_instance
     if _duplicate_checker_instance is None:
         _duplicate_checker_instance = DuplicateChecker()

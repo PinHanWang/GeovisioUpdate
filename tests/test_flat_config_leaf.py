@@ -64,5 +64,25 @@ class TestLeafModulesUseInjectedConfig(unittest.TestCase):
             get_upload_adapter("nope", config=cfg)
 
 
+class TestDuplicateCheckerUsesInjectedConfig(unittest.TestCase):
+    def test_injected_cache_size_and_db_url(self):
+        from src.optimization.duplicate_checker import DuplicateChecker, get_duplicate_checker
+
+        cfg = _config(dedup={"max_cache_size": 40}, environment={"database_url": "postgresql://i/db"})
+        with patch.object(Settings, "DEDUP_MAX_CACHE_SIZE", 999), \
+             patch.object(Settings, "DATABASE_URL", "postgresql://s/db"):
+            checker = DuplicateChecker(config=cfg)
+        self.assertEqual(checker.max_cache_size, 40)
+        self.assertEqual(checker.db_url, "postgresql://i/db")
+        self.assertIs(get_duplicate_checker(), get_duplicate_checker())
+        self.assertIsNot(get_duplicate_checker(cfg), get_duplicate_checker())
+
+    def test_explicit_db_url_still_wins(self):
+        from src.optimization.duplicate_checker import DuplicateChecker
+
+        cfg = _config(environment={"database_url": "postgresql://i/db"})
+        self.assertEqual(DuplicateChecker(db_url="postgresql://x/db", config=cfg).db_url, "postgresql://x/db")
+
+
 if __name__ == "__main__":
     unittest.main()
