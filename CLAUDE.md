@@ -137,8 +137,9 @@ GeoVisio 使用**內部 HS256 JWT token**（非 Keycloak OAuth）。Token 需在
 
 - **已完成**：批次上傳、斷點續傳、去重（KeyName + MD5）、資源監控（Job Queue 節流）、多 CSV 匯入、Docker 容器監控、設定分層（`.env` 僅保留環境特定值，可調校參數移至 `config.toml`）、Adapter 拆分（`tms_csv`／`standard`）、回填模式與 `--dry-run`、續傳前內容檢查（不重用混有別批資料的 Collection）
 - **正式環境**：61.1 已升級到 GeoVisio 2.16.0（tag `V2.16.1`）；第 6 期已上傳；破損標線辨識框、`keyname`／`speed`／`heading` 已回填（見 `docs/reports/正式環境*報告.md`、`docs/reports/破損標線辨識框回填評估.md`）
-- **360 全景影像（V2.17.0，已併入 `main`）**：前處理與獨立上傳已完成，整段 `005_006(1).mp4` 共 1276 張已上傳並通過逐張驗證；待辦（辨識結果的正式模型名稱與其餘辨識框、驗證腳本納入專案、一鍵前處理、Insta360 SDK）見 `docs/guides/360影像上傳操作手冊.md` 第八節
-- **進行中**：UploadSet 上傳模式（旗標 `USE_UPLOAD_SET_API`，預設 `false`）已實作，分支 `feature/p3-uploadset-guards` 待審查合併；正式機實測請求數降約 74%、時間僅縮短一成多到近四成。新舊對照見 `docs/guides/上傳邏輯新舊對照.md`、實驗見 `docs/reports/UploadSet正式機實驗報告.md`
+- **360 全景影像（V2.17.0，已併入 `main`）**：前處理與獨立上傳已完成，整段 `005_006(1).mp4` 共 1276 張已上傳並通過逐張驗證；待辦（辨識結果的正式模型名稱與其餘辨識框、Insta360 SDK；驗證腳本與一鍵前處理已在待合併分支完成）見 `docs/guides/360影像上傳操作手冊.md` 第八節
+- **UploadSet 已併入 main**（`9c07981`，旗標 `USE_UPLOAD_SET_API` 預設 `false`）：正式機實測請求數降約 74%、時間縮短一成多到近四成。新舊對照見 `docs/guides/上傳邏輯新舊對照.md`、實驗見 `docs/reports/UploadSet正式機實驗報告.md`、程式審查見 `docs/reports/UploadSet程式審查報告.md`（1 項中風險：輪詢逾時後重跑可能重複，待測試環境驗證）
+- **待合併分支（2026-12-23）**：`feature/broken-eval-sampling`（破損標線實驗工具，手冊 `docs/guides/破損標線辨識實驗流程.md`）、`feature/pano-verify-tool`（`src.tools.verify_pano_sequence`）、`feature/video-prepare-pipeline`（`src.video.prepare` 一鍵前處理）。合併後把工具補進上方「工具程式」與模組結構
 - **未做**：UploadSet 預設啟用（半成品退回舊流程、超過 73 張、JSONL 上傳模式皆未在正式機實測）；`/api/pictures/{id}` 直達路由與 `/api/jobs/stats`（收益未驗證，決定不做）；依決定未回填的欄位（原始辨識框、AI 信心度、項次、舊序列的序列屬性）
 - **已知問題**：2.16.0 逐筆寫入約 0.2% 會 `Server disconnected`（重跑補上）；標題 `{專案} Date: {日期}; Sequence ID: {n}` 不保證唯一，同日多檔會重複，續傳靠內容檢查；713 張 CSV 照片不在正式庫
 
@@ -163,6 +164,13 @@ GeoVisio 使用**內部 HS256 JWT token**（非 Keycloak OAuth）。Token 需在
 | 上傳腳本機器 | 開發機（正式上傳與回填都從這裡對 `:3000` 執行）；`192.168.61.2` 的版本未重新確認 |
 | venv 位置 | `D:\MyProject\GeovisioUpdate\.venv` |
 | Python | 3.10 |
+
+## 環境陷阱
+
+- `geovisio` MCP 工具連 `:5445`，正式庫是 `:5446`，查詢會逾時。改用 `asyncpg` + `Settings.DATABASE_URL`，並先 `SET default_transaction_read_only = on`（唯讀模式不允許建暫存表，在 Python 內計算）
+- 本機 4 個既有測試失敗與程式變更無關：`.env` 的 `ENABLE_AI_PERCENTAGE_SEMANTIC=false` 與測試預期的預設值不符（`test_semantics_scope_flags` 1 個、`test_standard_upload_and_backfill` 3 個）
+- Windows 下 Python 輸出中文要加 `PYTHONIOENCODING=utf-8`，否則主控台顯示亂碼
+- 下載影像走 API：`GET /api/pictures/{id}/hd.jpg`（帶 Bearer token）。資料庫只有中繼資料，沒有影像檔
 
 ## 開發規範
 
