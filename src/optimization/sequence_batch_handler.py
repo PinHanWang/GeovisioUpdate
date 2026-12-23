@@ -10,19 +10,19 @@
 """
 
 import logging
-from typing import List, Dict
+from typing import List, Dict, Optional
 import pandas as pd
 
 # 導入設定
 try:
-    from src.config.settings import Settings
+    from src.config.app_config import AppConfig, ConfigHolder
 except ImportError:
-    from ..config.settings import Settings
+    from ..config.app_config import AppConfig, ConfigHolder
 
 logger = logging.getLogger(__name__)
 
 
-class SequenceBatchHandler:
+class SequenceBatchHandler(ConfigHolder):
     """
     大型 Sequence 處理器
     
@@ -34,7 +34,8 @@ class SequenceBatchHandler:
     所有配置從 Settings 讀取，可透過環境變數調整
     """
     
-    def __init__(self):
+    def __init__(self, config: Optional[AppConfig] = None):
+        self._config = config
         self.stats = {
             'small': 0,
             'medium': 0,
@@ -42,9 +43,10 @@ class SequenceBatchHandler:
             'total_images': 0
         }
         
-        # 從 Settings 讀取閾值
-        self.small_threshold = Settings.SEQUENCE_SMALL_THRESHOLD
-        self.medium_threshold = Settings.SEQUENCE_MEDIUM_THRESHOLD
+        # 從設定讀取閾值（建構時讀一次）
+        cfg = self.config
+        self.small_threshold = cfg.batch.small_threshold
+        self.medium_threshold = cfg.batch.medium_threshold
         
         logger.info(
             "序列批次 - 初始化完成: 小型閾值=%d, 中型閾值=%d",
@@ -80,7 +82,7 @@ class SequenceBatchHandler:
         Returns:
             配置字典 {batch_size, batch_delay, max_concurrent, description}
         """
-        config = Settings.get_batch_config(size)
+        config = self.config.get_batch_config(size)
         
         logger.info(
             "序列批次 - 分類: %s (%d 張), Batch: %d, Delay: %d 秒, 並發: %d",
@@ -165,8 +167,10 @@ class SequenceBatchHandler:
 _sequence_batch_handler_instance = None
 
 
-def get_sequence_batch_handler() -> SequenceBatchHandler:
-    """取得全域序列批次處理器實例"""
+def get_sequence_batch_handler(config: Optional[AppConfig] = None) -> SequenceBatchHandler:
+    """沒傳設定：回傳全域單例（行為同前）。傳了設定：回傳用該設定建立的新實例，不快取。"""
+    if config is not None:
+        return SequenceBatchHandler(config=config)
     global _sequence_batch_handler_instance
     if _sequence_batch_handler_instance is None:
         _sequence_batch_handler_instance = SequenceBatchHandler()

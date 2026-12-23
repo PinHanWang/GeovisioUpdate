@@ -11,8 +11,11 @@ from __future__ import annotations
 import datetime
 import math
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple, Union
 import pandas as pd
+
+if TYPE_CHECKING:
+    from src.config.app_config import AppConfig
 
 
 def _is_valid_number(val: Any) -> bool:
@@ -371,6 +374,7 @@ class StandardImageRecord:
         include_keyname: Optional[bool] = None,
         include_ai_percentage: Optional[bool] = None,
         enable_annotations: Optional[bool] = None,
+        config: Optional["AppConfig"] = None,
     ) -> Dict[str, str]:
         """
         產生 UploadSet /files 端點所需的表單欄位載荷。
@@ -380,11 +384,12 @@ class StandardImageRecord:
         - "annotations": JSON 字串（選填，若啟用 annotations 且存在辨識外框時附加）
         """
         import json
-        from src.config.settings import Settings
+        from src.config.app_config import AppConfig
 
-        k_flag = include_keyname if include_keyname is not None else Settings.ENABLE_KEYNAME_SEMANTIC
-        ai_flag = include_ai_percentage if include_ai_percentage is not None else Settings.ENABLE_AI_PERCENTAGE_SEMANTIC
-        ann_flag = enable_annotations if enable_annotations is not None else Settings.ENABLE_ANNOTATIONS_UPLOAD
+        features = (config or AppConfig.default()).features
+        k_flag = include_keyname if include_keyname is not None else features.enable_keyname_semantic
+        ai_flag = include_ai_percentage if include_ai_percentage is not None else features.enable_ai_percentage_semantic
+        ann_flag = enable_annotations if enable_annotations is not None else features.enable_annotations_upload
 
         pic_semantics = self.build_picture_semantics(include_keyname=k_flag, include_ai_percentage=ai_flag)
         payload: Dict[str, str] = {

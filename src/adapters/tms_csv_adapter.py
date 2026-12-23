@@ -15,7 +15,7 @@ import pandas as pd
 
 try:
     from src.adapters.base_adapter import BaseUploadAdapter
-    from src.config.settings import Settings
+    from src.config.app_config import AppConfig, ConfigHolder
     from src.models.schema import (
         SemanticTag,
         SequenceBatch,
@@ -27,7 +27,7 @@ try:
     from src.preprocessing.gps_preprocessor import data_preprocessing
 except ImportError:
     from .base_adapter import BaseUploadAdapter
-    from ..config.settings import Settings
+    from ..config.app_config import AppConfig, ConfigHolder
     from ..models.schema import (
         SemanticTag,
         SequenceBatch,
@@ -177,7 +177,7 @@ def dataframe_to_sequence_batch(
     )
 
 
-class TmsLegacyCsvAdapter(BaseUploadAdapter):
+class TmsLegacyCsvAdapter(BaseUploadAdapter, ConfigHolder):
     """
     交工案 CSV 格式轉接器
 
@@ -195,9 +195,12 @@ class TmsLegacyCsvAdapter(BaseUploadAdapter):
         self,
         project_name: Optional[str] = None,
         vehicle_type: Optional[str] = None,
+        config: Optional[AppConfig] = None,
     ):
-        self.project_name = project_name or Settings.PROJECT_NAME
-        self.vehicle_type = (vehicle_type or Settings.VEHICLE_TYPE or "CAR").upper()
+        self._config = config
+        cfg = self.config
+        self.project_name = project_name or cfg.upload.project_name
+        self.vehicle_type = (vehicle_type or cfg.upload.vehicle_type or "CAR").upper()
 
     def preprocess_to_dataframe(self, file_path: Path) -> pd.DataFrame:
         """讀取並預處理交工案 CSV 檔案"""
@@ -267,14 +270,15 @@ class TmsLegacyCsvAdapter(BaseUploadAdapter):
         return date_batches
 
 
-def get_upload_adapter(adapter_name: Optional[str] = None) -> BaseUploadAdapter:
+def get_upload_adapter(adapter_name: Optional[str] = None, config: Optional[AppConfig] = None) -> BaseUploadAdapter:
     """
     依名稱取得對應的資料來源轉接器（支援 `tms_csv` 與 `standard`）
     """
-    name = (adapter_name or getattr(Settings, "INPUT_ADAPTER", "tms_csv")).lower().strip()
+    cfg = config or AppConfig.default()
+    name = (adapter_name or cfg.upload.input_adapter or "tms_csv").lower().strip()
     if name in ("tms_csv", "tms", "csv", "default"):
-        return TmsLegacyCsvAdapter()
+        return TmsLegacyCsvAdapter(config=config)
     if name in ("standard", "standard_json", "jsonl", "json"):
         from src.adapters.standard_adapter import StandardSchemaAdapter
-        return StandardSchemaAdapter()
+        return StandardSchemaAdapter(config=config)
     raise ValueError(f"不支援的資料來源轉接器類型: {name}")

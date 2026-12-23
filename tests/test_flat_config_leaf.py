@@ -1,0 +1,68 @@
+"""葉節點模組注入 AppConfig 的測試：注入值優先、沒注入時行為不變。"""
+
+from __future__ import annotations
+
+import unittest
+from unittest.mock import patch
+
+from src.adapters.standard_adapter import StandardSchemaAdapter
+from src.adapters.tms_csv_adapter import TmsLegacyCsvAdapter, get_upload_adapter
+from src.config.app_config import AppConfig
+from src.config.settings import Settings
+from src.optimization.resource_monitor import ResourceMonitor, get_resource_monitor
+from src.optimization.sequence_batch_handler import SequenceBatchHandler, get_sequence_batch_handler
+
+
+def _config(**groups) -> AppConfig:
+    return AppConfig.from_settings().with_overrides(**groups)
+
+
+class TestLeafModulesUseInjectedConfig(unittest.TestCase):
+    def test_sequence_batch_handler_uses_injected_thresholds(self):
+        cfg = _config(batch={"small_threshold": 7, "medium_threshold": 9})
+        with patch.object(Settings, "SEQUENCE_SMALL_THRESHOLD", 500):
+            handler = SequenceBatchHandler(config=cfg)
+        self.assertEqual((handler.small_threshold, handler.medium_threshold), (7, 9))
+
+    def test_sequence_batch_handler_without_config_reads_settings(self):
+        with patch.object(Settings, "SEQUENCE_SMALL_THRESHOLD", 11):
+            self.assertEqual(SequenceBatchHandler().small_threshold, 11)
+
+    def test_resource_monitor_uses_injected_thresholds_and_explicit_args_still_win(self):
+        cfg = _config(monitor={"job_queue_safe_threshold": 5, "job_queue_warning_threshold": 50})
+        monitor = ResourceMonitor(config=cfg)
+        self.assertEqual((monitor.safe_threshold, monitor.warning_threshold), (5, 50))
+        self.assertEqual(ResourceMonitor(safe_threshold=8, config=cfg).safe_threshold, 8)
+
+    def test_singletons_unchanged_without_config_and_fresh_with_config(self):
+        self.assertIs(get_sequence_batch_handler(), get_sequence_batch_handler())
+        self.assertIs(get_resource_monitor(), get_resource_monitor())
+        cfg = _config(batch={"small_threshold": 3})
+        fresh = get_sequence_batch_handler(cfg)
+        self.assertIsNot(fresh, get_sequence_batch_handler())
+        self.assertEqual(fresh.small_threshold, 3)
+        self.assertIsNot(get_sequence_batch_handler(cfg), fresh)
+
+    def test_tms_adapter_uses_injected_project_and_vehicle(self):
+        cfg = _config(upload={"project_name": "Injected", "vehicle_type": "moto"})
+        adapter = TmsLegacyCsvAdapter(config=cfg)
+        self.assertEqual((adapter.project_name, adapter.vehicle_type), ("Injected", "MOTO"))
+
+    def test_standard_adapter_uses_injected_settings(self):
+        cfg = _config(adapter={"project_name": "Std", "time_threshold": 12.0, "timezone": "UTC"})
+        adapter = StandardSchemaAdapter(config=cfg)
+        self.assertEqual(adapter.project_name, "Std")
+        self.assertEqual(adapter.time_threshold, 12.0)
+        self.assertEqual(adapter.timezone_str, "UTC")
+
+    def test_get_upload_adapter_picks_by_injected_input_adapter(self):
+        cfg = _config(upload={"input_adapter": "standard"})
+        with patch.object(Settings, "INPUT_ADAPTER", "tms_csv"):
+            self.assertIsInstance(get_upload_adapter(config=cfg), StandardSchemaAdapter)
+            self.assertIsInstance(get_upload_adapter(), TmsLegacyCsvAdapter)
+        with self.assertRaises(ValueError):
+            get_upload_adapter("nope", config=cfg)
+
+
+if __name__ == "__main__":
+    unittest.main()

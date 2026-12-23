@@ -43,7 +43,7 @@ import pandas as pd
 
 try:
     from src.adapters.base_adapter import BaseUploadAdapter
-    from src.config.settings import Settings
+    from src.config.app_config import AppConfig, ConfigHolder
     from src.models.schema import (
         SemanticTag,
         SequenceBatch,
@@ -52,7 +52,7 @@ try:
     )
 except ImportError:
     from .base_adapter import BaseUploadAdapter
-    from ..config.settings import Settings
+    from ..config.app_config import AppConfig, ConfigHolder
     from ..models.schema import (
         SemanticTag,
         SequenceBatch,
@@ -132,7 +132,7 @@ def _get_image_dimensions(image_path: Union[str, Path]) -> Optional[Tuple[int, i
     return None
 
 
-class StandardSchemaAdapter(BaseUploadAdapter):
+class StandardSchemaAdapter(BaseUploadAdapter, ConfigHolder):
     """
     標準格式資料轉接器
 
@@ -155,15 +155,18 @@ class StandardSchemaAdapter(BaseUploadAdapter):
         transport: Optional[str] = None,
         fallback_image_size: Optional[Tuple[int, int]] = None,
         auto_heading: Optional[bool] = None,
+        config: Optional[AppConfig] = None,
     ):
-        self.project_name = project_name or getattr(Settings, "STANDARD_PROJECT_NAME", "StandardUpload")
-        self.time_threshold = float(time_threshold if time_threshold is not None else getattr(Settings, "STANDARD_TIME_THRESHOLD", 300.0))
-        self.distance_threshold = float(distance_threshold if distance_threshold is not None else getattr(Settings, "STANDARD_DISTANCE_THRESHOLD", 100.0))
-        self.timezone_str = timezone_str or getattr(Settings, "STANDARD_TIMEZONE", "Asia/Taipei")
+        self._config = config
+        adapter_cfg = self.config.adapter
+        self.project_name = project_name or adapter_cfg.project_name
+        self.time_threshold = float(time_threshold if time_threshold is not None else adapter_cfg.time_threshold)
+        self.distance_threshold = float(distance_threshold if distance_threshold is not None else adapter_cfg.distance_threshold)
+        self.timezone_str = timezone_str or adapter_cfg.timezone
         self.transport = transport
-        fallback_cfg = fallback_image_size if fallback_image_size is not None else getattr(Settings, "STANDARD_FALLBACK_IMAGE_SIZE", None)
+        fallback_cfg = fallback_image_size if fallback_image_size is not None else adapter_cfg.fallback_image_size
         self.fallback_image_size = tuple(fallback_cfg) if (fallback_cfg and len(fallback_cfg) == 2) else None
-        self.auto_heading = auto_heading if auto_heading is not None else getattr(Settings, "STANDARD_AUTO_HEADING", True)
+        self.auto_heading = auto_heading if auto_heading is not None else adapter_cfg.auto_heading
         self._warned_unknown_fields: Set[str] = set()
 
         # 嚴格驗證時區合法性：建構時若無法解析即拋出明確繁體中文 ValueError，不得靜默退回 UTC
@@ -503,7 +506,7 @@ class StandardSchemaAdapter(BaseUploadAdapter):
                 # 寬高獲取與標註建構
                 img_path = raw.get("image_path")
                 if not img_path:
-                    base_path = getattr(Settings, "IMAGE_BASE_PATH", None)
+                    base_path = self.config.environment.image_base_path
                     if base_path:
                         img_path = str(Path(base_path) / f"{it['keyname']}.jpg")
                     else:
