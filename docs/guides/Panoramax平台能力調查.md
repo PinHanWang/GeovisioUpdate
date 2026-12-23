@@ -228,7 +228,7 @@ npm install @panoramax/web-viewer
 
 > [!CAUTION]
 > 2.15.1 的規格裡，`POST /api/collections` **只接受 `title` 和 `id`**，回應的 Collection schema 裡**也沒有 `keywords`**。
-> 本專案的 [`create_collection`](file:///D:/MyProject/GeovisioUpdate/src/api/geovisio_api_client.py#L189-L221) 有送 `keywords` / `description` / `extent`，但 [`find_collection_by_sequence`](file:///D:/MyProject/GeovisioUpdate/src/api/geovisio_api_client.py#L317-L364) **只比對 `keywords`**。如果你們的版本也忽略 keywords，續傳搜尋會一直找不到，每次重跑都會**另建新的 Collection**，只能靠逐張去重擋下重複照片。
+> 本專案的 [`create_collection`](../../src/api/geovisio_api_client.py) 有送 `keywords` / `description` / `extent`，但 [`find_collection_by_sequence`](../../src/api/geovisio_api_client.py) **只比對 `keywords`**。如果你們的版本也忽略 keywords，續傳搜尋會一直找不到，每次重跑都會**另建新的 Collection**，只能靠逐張去重擋下重複照片。
 >
 > 建議先到你們的實例確認：`GET /api/collections/{某個已建立的 id}` 的回應裡有沒有 `keywords`。如果沒有，可以改成比對 `title`（裡面本來就有 Date 和 Sequence ID），或改用 semantics。
 
@@ -247,7 +247,7 @@ npm install @panoramax/web-viewer
 ## 7. 內網實例實測規格與跨專案整合紀錄（`GeovisioUpdate` ↔ `road-inspection-app`）
 
 ### 7.1 內網伺服器真實端點與版本確認
-透過比對 `D:\MyProject\road-inspection-app` 的 [`server/proxy.ts`](file:///D:/MyProject/road-inspection-app/server/proxy.ts#L40-L44) 並直接查驗內網 OpenAPI 規格（`http://192.168.61.1:5000/api/docs/specs.json`）：
+透過比對 `D:\MyProject\road-inspection-app` 的 `server/proxy.ts` 並直接查驗內網 OpenAPI 規格（`http://192.168.61.1:5000/api/docs/specs.json`）：
 - **GeoVisio 後端 API**：`http://192.168.61.1:5000`（版本 **`2.9.0`**，認證預設 `enabled: false`）
 - **客製化前端 SPA**：`http://192.168.61.1:5001`
 - **PostgreSQL / PostGIS 資料庫**：`192.168.61.1:5446`（db: `geovisio`）
@@ -275,7 +275,7 @@ npm install @panoramax/web-viewer
 
 1. **方案一：Polygon 向量輪廓渲染（推薦，零額外檔案儲存）**
    - 將分割遮罩透過 `cv2.findContours` + `cv2.approxPolyDP` 轉成 Polygon 寫入 GeoVisio `annotations`。
-   - 前端於 [`GeovisioOverviewMap.tsx`](file:///D:/MyProject/road-inspection-app/src/components/Geovisio/GeovisioOverviewMap.tsx) 與 [`DashcamViewerPanel.tsx`](file:///D:/MyProject/road-inspection-app/src/components/Road/DashcamViewerPanel.tsx) 的照片 `<img>` 上方疊加 `<svg viewBox="0 0 1920 1080">`，繪製 `<polygon>` 半透明色塊，支援分類圖層開關與滑鼠 Hover 顯示信心度。
+   - 前端（`road-inspection-app` 專案）於 `GeovisioOverviewMap.tsx` 與 `DashcamViewerPanel.tsx` 的照片 `<img>` 上方疊加 `<svg viewBox="0 0 1920 1080">`，繪製 `<polygon>` 半透明色塊，支援分類圖層開關與滑鼠 Hover 顯示信心度。
 2. **方案二：全圖 Pixel Mask PNG 疊圖 + 統計值存 `semantics`**
    - 各類別佔比存照片 `semantics`；彩色半透明遮罩 PNG 透過 Express 代理提供並疊在 `<img>` 上。
 
