@@ -110,6 +110,13 @@ src/
 
 [src/config/settings.py](src/config/settings.py) 的 `Settings` 為 class 層級屬性（非實例）。所有環境變數在 module 載入時一次性由 `os.getenv()` 讀取。其他模組一律引用 `Settings.屬性名稱`，**不得自行呼叫 `os.getenv()`**。
 
+平面上傳路徑（`upload_pipeline`、`api/`、`optimization/`、`adapters/`、`monitoring/`、`models/schema`）已改為可注入 [`AppConfig`](src/config/app_config.py)（不可變的設定快照，`AppConfig.default()` 每次即時讀 `Settings`，不快取）：
+
+- 這些類別繼承 `ConfigHolder`，建構子有選用的 `config` 參數，內部一律用 `self.config.群組.欄位`；沒注入時行為與直接讀 `Settings` 相同。
+- 新程式碼優先收 `config: AppConfig`，不要新增 `Settings.X` 引用。`Settings.X` 對應的 `config.群組.欄位` 查 `SETTINGS_MAP`。
+- `src/main.py`、`src/pano`、`src/video`、`src/tools` 尚未遷移，仍用 `Settings`。
+- 新增設定屬性時，同步加進 `AppConfig`（`SETTINGS_MAP` 與對應 dataclass 欄位），否則 `tests/test_app_config.py` 的完整性測試會失敗。
+
 ### 認證機制
 
 GeoVisio 使用**內部 HS256 JWT token**（非 Keycloak OAuth）。Token 需在 GeoVisio API Docker 容器內執行 `_generate_jwt_token()` 產生，存入 `.env` 的 `GEOVISIO_API_TOKEN`。設定 `ENABLE_AUTH=true` 即可啟用。詳細的三步驟產生流程請參考 README.md。
