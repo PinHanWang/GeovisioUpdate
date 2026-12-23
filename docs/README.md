@@ -1,6 +1,6 @@
 # 文件索引
 
-> **整理日期：** 2026-10-30
+> **整理日期：** 2026-12-23
 > 這個資料夾依「用途」分成四類。不確定要看哪一份時，先看下面的「想知道什麼，看哪份」。
 
 ## 想知道什麼，看哪份
@@ -14,7 +14,6 @@
 | 交工 CSV 與標準 JSONL 兩種輸入格式的欄位規格 | [../src/adapters/README.md](../src/adapters/README.md) |
 | 某次正式機作業（升級、上傳、回填、實驗）做了什麼、結果如何 | [reports/](reports/) |
 | 當初為什麼這樣設計、計畫長什麼樣 | [plans/](plans/) |
-| Gemini 交接文件與各階段進度 | [gemini-handoff/README.md](gemini-handoff/README.md) |
 
 ## 資料夾結構
 
@@ -24,8 +23,7 @@
 | `diagrams/` | 流程圖與說明（Mermaid） | 現行，改程式行為時同步更新 |
 | `reports/` | 已完成作業的執行報告 | 歷史紀錄，不再修改 |
 | `plans/` | 計畫與稽核 | 歷史紀錄，多已執行或被取代 |
-| `gemini-handoff/` | 交給 Gemini 執行的任務文件 | 檔名沿用英文，有自己的 README |
-| `api-specs/` | GeoVisio 2.9.0、2.16.0 的 API 規格 JSON | 參考資料 |
+| `api-specs/` | GeoVisio 2.16.0 的 API 規格 JSON | 參考資料 |
 | `examples/` | 標準 JSONL 範例 | 測試會讀取，**路徑不可移動** |
 
 ---
@@ -59,11 +57,5 @@
 |---|---|---|
 | [上傳管線升級計畫.md](plans/上傳管線升級計畫.md) | 標準化資料契約與可插拔轉接器的原始設計（v2） | 已實作（Adapter 已完成） |
 | [交工邏輯耦合稽核報告.md](plans/交工邏輯耦合稽核報告.md) | 軌 B2 Task 1：統一上傳與交工邏輯耦合稽核（2026-10-22） | 已完成 |
-| [GeoVisio升級計畫.md](plans/GeoVisio升級計畫.md) | 2.9.0 升級計畫，Part B 為上傳引擎規劃 | 目標版本原寫 2.15.1，已改為 2.16.0；UploadSet 部分被 [gemini-handoff 限縮版](gemini-handoff/2026-10-30-geovisio-p3-uploadset-implementation.md) 取代 |
 | [360影像上傳與影片前處理規劃.md](plans/360影像上傳與影片前處理規劃.md) | Insta360 全景影片前處理與 360 照片上傳的規劃 v2（2026-12-09），平面、前處理、360 上傳三段拆分 | 已完成整段上傳（2026-12-10）；後續待辦見操作手冊第八節 |
 
----
-
-## 已知缺漏
-
-`gemini-handoff/` 內的 P2 文件引用 `docs/TEST_ENV_REHEARSAL_2_15.md`（P1b 第一階段報告），但這份檔案**從未提交到 git**，目前找不到。第二階段的報告是 [測試環境2.16升級演練報告.md](reports/測試環境2.16升級演練報告.md)。

@@ -3,7 +3,7 @@
 - **日期**：2026-10-30
 - **目標**：正式環境 `192.168.61.1:3000`（GeoVisio 2.16.0，api-gunicorn）
 - **目的**：在改動上傳流程前，先驗證 UploadSet 一階段上傳的實際行為
-- **分支**：`experiment/p3-uploadset`；實驗腳本 `scripts/p3_uploadset_experiment.py`
+- **分支**：`experiment/p3-uploadset`；實驗腳本 `scripts/p3_uploadset_experiment.py`（已於 2026-12-23 移除，可從 git 歷史取得）
 - **範圍**：只新增腳本，`src/` 未修改；Peter 同意對正式機限量寫入，並同意刪除實驗資料
 
 ## 一、結論
@@ -105,7 +105,7 @@ UploadSet 在 2.16.0 正式機上可用，序列切分與標題可由我們控�
 
 1. 請求數降幅已達標（約 75%），但時間只縮短 14%～38%。是否值得改寫核心上傳流程，取決於更在意請求數還是上傳時間。
 2. 切換前先處理照片 `visibility` 的落差。
-3. 實作時沿用 `docs/gemini-handoff/2026-10-22-geovisio-2-15-p3-upload-set-adaptation.md`，`USE_UPLOAD_SET_API` 預設維持 `false`。
+3. 實作時沿用 `docs/gemini-handoff/2026-10-22-geovisio-2-15-p3-upload-set-adaptation.md`（已移除，可從 git 歷史取得），`USE_UPLOAD_SET_API` 預設維持 `false`。
 
 ## 六之一、實作與正式機整合測試（2026-10-30，Gemini 實作、Claude 審查與對帳）
 

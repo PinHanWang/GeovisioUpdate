@@ -52,8 +52,7 @@ GeovisioUpdate/
 │   ├── video/               360：全景影片前處理（抽幀、對齊 GPS、寫入 EXIF／XMP、轉換辨識框），見 src/video/README.md
 │   └── pano/                360：獨立上傳程式（護欄、分批、續傳、後補模式），見 src/pano/README.md
 ├── tests/                   單元與整合測試（全部 mock，不連正式機）
-├── docs/                    指南（guides）、流程圖（diagrams）、規劃（plans）、實測報告（reports）、範例（examples）、API 規格（api-specs）、交接檔（gemini-handoff）
-├── scripts/                 實驗與對帳腳本（會對正式機寫入，使用前先讀說明）
+├── docs/                    指南（guides）、流程圖（diagrams）、規劃（plans）、實測報告（reports）、範例（examples）、API 規格（api-specs）
 ├── config.toml              可調校參數（速度、批次、重試、[pano] 護欄）
 ├── .env                     環境特定值：網址、路徑、Token、資料庫（不進 git，範本見 .env.example）
 ├── CLAUDE.md                專案狀態與開發規範（給 Claude Code 與開發者）
@@ -733,20 +732,6 @@ python -m src.tools.fill_missing_heading \
     --output data/heading_fill_in/heading_fill.jsonl \
     --backup data/heading_fill/backup_null_before.json
 ```
-
-### scripts/（實驗與對帳用，會對正式機寫入，使用前先讀文件）
-
-`scripts/` 是 2026-10-30 UploadSet 正式機實驗留下的工具，**不是日常工具**。它們都有護欄（目標不是 `:3000` 會拒絕、刪除只允許動指定的實驗照片組），但仍會對正式環境寫入。使用前請先讀 `docs/reports/UploadSet正式機實驗報告.md` 與 `docs/gemini-handoff/2026-10-30-geovisio-p3-uploadset-experiments-a-c.md`。
-
-| 指令 | 作用 |
-|------|------|
-| `python -m scripts.p3_tools counts` | 唯讀：`pictures`、`sequences`、`upload_sets`、`annotations` 筆數 |
-| `python -m scripts.p3_tools find-seq` | 唯讀：實驗照片所在的序列 |
-| `python -m scripts.p3_tools backup <序列ID>` | 唯讀：備份序列與附屬表到 `data/p3_backup_seq_*.json` |
-| `python -m scripts.p3_tools delete-seq <序列ID>` | 以 API 刪除序列；序列內有非實驗照片就拒絕 |
-| `python -m scripts.p3_tools verify <備份檔>` | 唯讀：還原後比對 `heading`、semantics、辨識框、可見度 |
-| `python -m scripts.p3_count_legacy` | 包裝 `src.main`，統計對 GeoVisio 發出的 HTTP 請求數與時間 |
-| `python -m scripts.p3_uploadset_experiment run\|cleanup\|status\|b-partial\|b-resume` | UploadSet 實驗腳本 |
 
 ---
 
