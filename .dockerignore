@@ -1,0 +1,28 @@
+# 機密與環境特定檔案：絕不進映像
+.env
+.env.*
+!.env.example
+
+# 資料與輸出
+data/
+logs/
+output/
+projects/
+raw/
+*.csv
+BrokenMarking_*.json
+
+# 開發環境與版本控制
+.venv/
+.git/
+.gitnexus/
+.claude/
+.idea/
+.vscode/
+
+# 不需要放進執行映像
+tests/
+docs/
+**/__pycache__/
+*.pyc
+*.log

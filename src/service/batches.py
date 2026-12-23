@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import csv
+import os
 import io
 import json
 from dataclasses import dataclass, field
@@ -105,12 +106,42 @@ def extract_keynames(kind: str, files: list[Path]) -> tuple[list[str], list[tupl
     return keynames, failures
 
 
+def scan_images(images_dir: Path) -> tuple[list[str], list[str]]:
+    """單次 `scandir` 掃影像資料夾，回傳（影像檔名清單, 子資料夾名稱）。
+
+    用目錄項目的型別資訊判斷檔案或資料夾，**不對每個檔案另外 `stat`**。
+    實測：Windows 掛載資料夾上每次 `stat` 約 6 毫秒，1000 張影像逐檔 `stat` 多次會慢到十幾秒。
+    """
+    images, subdirs = [], []
+    with os.scandir(images_dir) as entries:
+        for entry in entries:
+            if entry.is_dir():
+                subdirs.append(entry.name)
+            elif entry.is_file() and os.path.splitext(entry.name)[1].lower() in IMAGE_EXTENSIONS:
+                images.append(entry.name)
+    return sorted(images), sorted(subdirs)
+
+
+SAMPLE_SIZE = 50  # 穩定檢查時抽樣量測大小的影像張數
+
+
 def _snapshot(files: list[Path], images_dir: Optional[Path]) -> dict:
-    """檔案大小快照：用來判斷是否仍在複製。"""
-    snap = {str(f): f.stat().st_size for f in files}
+    """判斷檔案是否仍在複製的快照。
+
+    內容：輸入檔大小、影像數量、影像資料夾的修改時間、均勻抽樣 `SAMPLE_SIZE` 張影像的大小。
+    不逐張量測：複製中的資料夾在幾秒內一定會有新檔案出現（數量與資料夾修改時間改變），
+    逐張 `stat` 在掛載資料夾上太慢（見 `scan_images`）。
+    """
+    snap: dict = {str(f): f.stat().st_size for f in files}
     if images_dir is not None and images_dir.is_dir():
-        images = [p for p in images_dir.iterdir() if p.is_file()]
-        snap["<images>"] = (len(images), sum(p.stat().st_size for p in images))
+        images, _ = scan_images(images_dir)
+        step = max(1, len(images) // SAMPLE_SIZE)
+        sampled = images[::step][:SAMPLE_SIZE]
+        snap["<images>"] = {
+            "count": len(images),
+            "dir_mtime_ns": images_dir.stat().st_mtime_ns,
+            "sample": {name: (images_dir / name).stat().st_size for name in sampled},
+        }
     return snap
 
 
@@ -120,29 +151,33 @@ def _iso(timestamp: float) -> str:
     return datetime.fromtimestamp(timestamp, timezone.utc).isoformat(timespec="seconds")
 
 
-def summarize_batch(volume: VolumeLayout, kind: str, name: str) -> dict:
-    """單一批次的摘要：有無輸入檔、影像張數、總大小、最後修改時間。"""
+def summarize_batch(volume: VolumeLayout, kind: str, name: str, *, detailed: bool = False) -> dict:
+    """單一批次的摘要：有無輸入檔、影像張數、大小、最後修改時間。
+
+    列表（`detailed=False`）只量測輸入檔與影像資料夾本身，不逐張影像 `stat`，大批次也很快；
+    詳情（`detailed=True`）才加上影像總大小（逐張量測，較慢）。
+    """
     input_path = volume.find_input(kind, name)
     images_dir = volume.find_images(kind, name)
     files: list[Path] = []
     if input_path is not None:
         files = [input_path] if input_path.is_file() else sorted(p for p in input_path.iterdir() if p.is_file())
     data_files = [f for f in files if f.suffix.lower() in ALL_DATA_EXTENSIONS]
-    images = (
-        [p for p in images_dir.iterdir() if p.is_file() and p.suffix.lower() in IMAGE_EXTENSIONS]
-        if images_dir is not None else []
-    )
-    measured = data_files + images
-    return {
+    image_names = scan_images(images_dir)[0] if images_dir is not None else []
+    measured = [f.stat() for f in data_files] + ([images_dir.stat()] if images_dir is not None else [])
+    summary = {
         "kind": kind,
         "name": name,
         "has_input": input_path is not None and bool(data_files),
         "input_files": [f.name for f in data_files],
         "has_images": images_dir is not None,
-        "image_count": len(images),
-        "size_bytes": sum(f.stat().st_size for f in measured),
-        "modified": _iso(max(f.stat().st_mtime for f in measured)) if measured else None,
+        "image_count": len(image_names),
+        "input_size_bytes": sum(f.stat().st_size for f in data_files),
+        "modified": _iso(max(st.st_mtime for st in measured)) if measured else None,
     }
+    if detailed:
+        summary["images_size_bytes"] = sum((images_dir / n).stat().st_size for n in image_names) if images_dir else 0
+    return summary
 
 
 def list_directory(path: Path, limit: int = 1000) -> dict:
@@ -191,14 +226,14 @@ async def validate_batch(
 
     if resolved.images_dir is not None:
         images_dir = resolved.images_dir
-        subdirs = sorted(p.name for p in images_dir.iterdir() if p.is_dir())
+        image_names, subdirs = scan_images(images_dir)
         if subdirs:
             report.add_warning(
                 "SUBDIRECTORY_IGNORED",
                 "影像資料夾內有子資料夾，不會遞迴讀取（影像必須放在同一層）",
                 folders=subdirs[:MAX_LISTED],
             )
-        stems = {p.stem for p in images_dir.iterdir() if p.is_file() and p.suffix.lower() in IMAGE_EXTENSIONS}
+        stems = {os.path.splitext(name)[0] for name in image_names}
         report.image_count = len(stems)
         if not failures:
             missing = sorted(set(keynames) - stems)

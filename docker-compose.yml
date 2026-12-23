@@ -1,0 +1,40 @@
+# GeoVisio 上傳 API
+#
+# 使用（詳見 docs/guides/Docker部署手冊.md）：
+#   1. 複製 .env.example 為 .env，填入 SERVICE_API_KEY、TMS_GEOVISIO_URL、DATABASE_URL、HOST_VOLUME_DIR 等
+#   2. docker compose up --wait
+#   3. 開 http://localhost:8000/docs，右上角 Authorize 輸入 SERVICE_API_KEY
+#   4. 用完 docker compose down（狀態都在 volume，下次可直接 resume）
+#
+# 不常駐：restart 為 "no"，需要上傳時才啟動。
+
+name: geovisio-uploader
+
+services:
+  uploader:
+    image: geovisio-uploader:${IMAGE_TAG:-V2.19.0}
+    build: .
+    container_name: geovisio-uploader
+    init: true                 # 收殘留子行程（360 以子行程執行 CLI），並正確轉送 SIGTERM
+    restart: "no"
+    stop_grace_period: 60s     # 給進行中的任務時間寫入 interrupted 狀態
+    ports:
+      # 預設只發布到本機。要開放區網必須明確修改這一行
+      - "127.0.0.1:${SERVICE_HOST_PORT:-8000}:8000"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      # 主機端 volume 的位置，GET /mounts 顯示給人核對（容器內無法得知）
+      SERVICE_HOST_VOLUME_LABEL: ${HOST_VOLUME_DIR:?請在 .env 設定 HOST_VOLUME_DIR（建議放在 F 槽）}
+    volumes:
+      - ${HOST_VOLUME_DIR:?請在 .env 設定 HOST_VOLUME_DIR}:/volume
+      # 唯讀保護兩道：程式層只允許寫 state/、output/、logs/；這裡再疊兩個 :ro 掛載
+      - ${HOST_VOLUME_DIR}/input:/volume/input:ro
+      - ${HOST_VOLUME_DIR}/images:/volume/images:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health', timeout=4).status == 200 else 1)"]
+      interval: 10s
+      timeout: 5s
+      start_period: 20s
+      retries: 3

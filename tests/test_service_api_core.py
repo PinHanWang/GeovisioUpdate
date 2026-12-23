@@ -150,7 +150,8 @@ class TestStartupChecks(ApiCase):
 
 class TestSystemEndpoints(ApiCase):
     def test_ready_ok_and_not_ready(self):
-        with self.client() as client, patch("src.service.api.routers.system.shutil.which", return_value="/usr/bin/exiftool"):
+        with self.client() as client, patch.object(Settings, "TMS_GEOVISIO_URL", "http://192.168.61.1:3000"), \
+             patch("src.service.api.routers.system.shutil.which", return_value="/usr/bin/exiftool"):
             response = client.get(f"{PREFIX}/ready", headers=HEADERS)
             self.assertEqual(response.status_code, 200)
             self.assertTrue(response.json()["ready"])

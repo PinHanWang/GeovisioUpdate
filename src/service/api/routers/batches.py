@@ -39,7 +39,7 @@ async def list_batches(
 
 @router.get("/batches/{kind}/{name}", summary="單一批次詳情")
 async def get_batch(kind: Kind, name: str, state: ServiceState = Depends(get_state)) -> dict[str, Any]:
-    summary = summarize_batch(state.volume, kind, name)
+    summary = summarize_batch(state.volume, kind, name, detailed=True)
     if not summary["has_input"] and not summary["has_images"]:
         raise ServiceError(
             BATCH_NOT_FOUND, f"找不到批次: {name}", http_status=404,

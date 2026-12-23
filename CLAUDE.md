@@ -157,6 +157,22 @@ GeoVisio 使用**內部 HS256 JWT token**（非 Keycloak OAuth）。Token 需在
 - **未做**：UploadSet 預設啟用（半成品退回舊流程、超過 73 張、JSONL 上傳模式皆未在正式機實測）；`/api/pictures/{id}` 直達路由與 `/api/jobs/stats`（收益未驗證，決定不做）；依決定未回填的欄位（原始辨識框、AI 信心度、項次、舊序列的序列屬性）
 - **已知問題**：2.16.0 逐筆寫入約 0.2% 會 `Server disconnected`（重跑補上）；標題 `{專案} Date: {日期}; Sequence ID: {n}` 不保證唯一，同日多檔會重複，續傳靠內容檢查；713 張 CSV 照片不在正式庫
 
+## 上傳 API 服務（`src/service`，Docker 部署）
+
+把上傳做成 FastAPI 後端（Swagger 在 `/docs`），容器不常駐、需要時才啟動。完整設計見 `docs/plans/2026-12-23-上傳API服務設計.md`，部署見 `docs/guides/Docker部署手冊.md`。
+
+```bash
+docker compose up -d --wait        # 需 .env（SERVICE_API_KEY、HOST_VOLUME_DIR 等，見 .env.example）
+python -m src.service              # 容器內的啟動指令；本機沒有 /volume 掛載點會拒絕啟動
+```
+
+- **結構：** `src/service/{service_config,errors,volume,batches}.py`（volume 路徑解析、批次預檢）、`jobs/`（任務模型、原子持久化、排程、進度、九種執行函式）、`api/`（FastAPI 27 個端點，`/api/v1`）。與 `src/api/`（GeoVisio 客戶端）不同。
+- **任務設定走 `AppConfig`**（見上方「Settings 使用規範」）：執行函式用 `with_overrides` 組任務專用設定，**不改寫 `Settings`**；`LOCKED_FIELDS`（埠白名單等護欄）不可覆寫。
+- **平面任務在進程內 asyncio 執行；360 與驗證任務用子行程執行既有 CLI**（護欄邏輯只有 `src/pano/guards.py` 一份），服務以環境變數 `PANO_STATE_DIR` 固定狀態資料夾為 `/volume/state/pano`，請求無法指定。
+- **預設保守：** 寫入請求一律回 `202` 與 `job_id`；`dry_run` 預設 `true`；平面預演（`plan_only`）只產出計畫、不送任何寫入請求；請求模型 `extra="forbid"`，沒有任何參數能放寬護欄。
+- 新增 `Settings` 屬性時要同步更新 `AppConfig`（`SETTINGS_MAP`），或明列為 `UNMAPPED_SETTINGS`（服務設定 `SERVICE_*` 與 `src/video` 設定屬於後者）。
+- 測試 API 需要 `httpx`。Windows 上有 3 個測試跳過（符號連結、區分大小寫），在 Linux 容器內會執行：`docker run --rm -w /tmp -v "<專案>/tests:/app/tests:ro" --entrypoint sh geovisio-uploader:V2.19.0 -c 'pip install -q --user pytest httpx && python -m pytest /app/tests/test_service_*.py --rootdir=/app'`。
+
 ## 360 全景影像規範
 
 1. **平面與 360 互相獨立。** 修改 360 時不得動 `src/main.py`、`src/upload_pipeline.py`、`src/api/*`、`src/adapters/*`、`src/models/schema.py`、`src/preprocessing/*`、`src/optimization/*`；`src/pano` 不得匯入或呼叫 `ImageUploader`。

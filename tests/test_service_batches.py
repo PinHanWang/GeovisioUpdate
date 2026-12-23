@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from src.service.batches import collect_data_files, extract_keynames, validate_batch
+from src.service.batches import collect_data_files, extract_keynames, scan_images, summarize_batch, validate_batch
 from src.service.errors import FILES_CHANGING, VALIDATION_ERROR, WRONG_FILE_TYPE
 from src.service.volume import ResolvedBatch
 
@@ -139,6 +139,25 @@ class TestPreflight(BatchTestCase):
         report, _ = asyncio.run(scenario())
         self.assertIn(FILES_CHANGING, self.codes(report.errors))
 
+    def test_new_image_appearing_during_the_check_is_detected(self):
+        """複製中的資料夾會出現新檔案：影像數量與資料夾修改時間改變。"""
+        file = self.root / "a.jsonl"
+        _jsonl(file, ["k1"])
+        _images(self.root / "img", ["k1"])
+
+        async def add_image_later():
+            await asyncio.sleep(0.05)
+            (self.root / "img" / "k2.jpg").write_bytes(b"\xff\xd8\xff\xd9")
+
+        async def scenario():
+            return await asyncio.gather(
+                validate_batch(self.batch("standard", file, self.root / "img"), stable_seconds=0.3),
+                add_image_later(),
+            )
+
+        report, _ = asyncio.run(scenario())
+        self.assertIn(FILES_CHANGING, self.codes(report.errors))
+
     def test_stable_files_pass_the_stability_check(self):
         file = self.root / "a.jsonl"
         _jsonl(file, ["k1"])
@@ -154,6 +173,27 @@ class TestPreflight(BatchTestCase):
 
 
 class TestHelpers(BatchTestCase):
+    def test_scan_images_returns_only_jpegs_and_subfolders(self):
+        folder = self.root / "img"
+        (folder / "sub").mkdir(parents=True)
+        for name in ("b.JPG", "a.jpg", "c.jpeg", "d.png", "e.txt"):
+            (folder / name).write_bytes(b"x")
+        images, subdirs = scan_images(folder)
+        self.assertEqual((images, subdirs), (["a.jpg", "b.JPG", "c.jpeg"], ["sub"]))
+
+    def test_summary_measures_image_bytes_only_when_detailed(self):
+        from src.service.volume import VolumeLayout
+
+        volume = VolumeLayout(self.root)
+        (self.root / "input" / "standard" / "b1").mkdir(parents=True)
+        (self.root / "input" / "standard" / "b1" / "a.jsonl").write_bytes(b'{"keyname": "k1"}\n')
+        _images(self.root / "images" / "standard" / "b1", ["k1", "k2"])
+        quick = summarize_batch(volume, "standard", "b1")
+        full = summarize_batch(volume, "standard", "b1", detailed=True)
+        self.assertEqual((quick["image_count"], quick["input_size_bytes"]), (2, 18))
+        self.assertNotIn("images_size_bytes", quick)
+        self.assertEqual(full["images_size_bytes"], 8)
+
     def test_collect_data_files_is_not_recursive_and_ignores_other_extensions(self):
         folder = self.root / "in"
         (folder / "sub").mkdir(parents=True)

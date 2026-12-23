@@ -35,6 +35,7 @@
 | [上傳邏輯新舊對照.md](guides/上傳邏輯新舊對照.md) | 舊流程與 UploadSet 模式的差異、18 種情況的處理、兩種輸入格式的區別（2026-10-30） | 現行 |
 | [上傳流程說明.md](guides/上傳流程說明.md) | 舊流程詳解與使用方式（2026-10-22，2026-10-28 同步到 2.16.0） | 現行 |
 | [360影像上傳操作手冊.md](guides/360影像上傳操作手冊.md) | 360 全景從 Studio 匯出、前處理、分批上傳、驗證、公開與刪除的完整步驟與已知限制（2026-12-10） | 現行 |
+| [Docker部署手冊.md](guides/Docker部署手冊.md) | 上傳 API 的 Docker 部署清單、volume 結構、使用流程、疑難排解與 2026-12-23 實測紀錄 | 現行 |
 | [技術架構分析.md](guides/技術架構分析.md) | 專案技術架構（2026-10-22） | **部分過時**：寫於 Adapter 拆分之前，未涵蓋 Adapter 與 UploadSet。現況以專案根目錄 `CLAUDE.md` 為準 |
 | [Panoramax平台能力調查.md](guides/Panoramax平台能力調查.md) | Panoramax 平台功能調查（2026-10-22） | 外部資料研究。撰寫當時無法確認自架伺服器版本 |
 
@@ -64,4 +65,5 @@
 | [2026-12-23-階段3-360路徑注入AppConfig實作計畫.md](plans/2026-12-23-階段3-360路徑注入AppConfig實作計畫.md) | 上傳 API 的階段 3：360 上傳路徑可注入 `AppConfig`、移除 IMAGE_BASE_PATH 暫時覆寫 | 已完成（`refactor/pano-config`） |
 | [2026-12-23-階段4-任務服務設計與計畫.md](plans/2026-12-23-階段4-任務服務設計與計畫.md) | 上傳 API 的階段 4：volume 路徑解析、批次預檢、任務儲存與排程、平面預演、360 護欄結構化；分三批 | 已完成（`feature/job-service`） |
 | [2026-12-23-階段5-HTTP-API設計與進度.md](plans/2026-12-23-階段5-HTTP-API設計與進度.md) | 上傳 API 的階段 5：FastAPI 27 個端點、X-API-Key、統一錯誤格式、360 護欄同步預檢；第一版不做 speed_preset | 已完成（`feature/upload-api`） |
+| [2026-12-23-階段6-Docker設計與實測.md](plans/2026-12-23-階段6-Docker設計與實測.md) | 上傳 API 的階段 6：Dockerfile、compose、部署手冊與人工實測結果（含實測發現並修正的問題） | 已完成（`feature/docker`） |
 
