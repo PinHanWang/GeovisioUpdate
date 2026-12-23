@@ -1,0 +1,172 @@
+"""批次預檢：在上傳前檢查輸入與影像是否齊全，不寫入任何東西。
+
+檢查項目（規格第八節）：副檔名與種類相符、輸入可解析、keyname 與影像對得上、
+影像資料夾內有無子資料夾、檔案大小在數秒內沒有變動（避免複製到一半就開始）。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import csv
+import io
+import json
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Optional
+
+from src.service.errors import FILES_CHANGING, VALIDATION_ERROR, WRONG_FILE_TYPE
+from src.service.volume import ALL_DATA_EXTENSIONS, DATA_EXTENSIONS, ResolvedBatch
+
+IMAGE_EXTENSIONS = (".jpg", ".jpeg")
+MAX_LISTED = 20  # 錯誤訊息中最多列出幾個檔名
+
+
+@dataclass
+class PreflightReport:
+    ok: bool = True
+    errors: list[dict] = field(default_factory=list)
+    warnings: list[dict] = field(default_factory=list)
+    input_files: list[str] = field(default_factory=list)
+    record_count: Optional[int] = None
+    image_count: Optional[int] = None
+    missing_images: list[str] = field(default_factory=list)
+
+    def add_error(self, code: str, message: str, **details) -> None:
+        self.errors.append({"code": code, "message": message, **details})
+        self.ok = False
+
+    def add_warning(self, code: str, message: str, **details) -> None:
+        self.warnings.append({"code": code, "message": message, **details})
+
+    def to_dict(self) -> dict:
+        return {
+            "ok": self.ok,
+            "errors": self.errors,
+            "warnings": self.warnings,
+            "input_files": self.input_files,
+            "record_count": self.record_count,
+            "image_count": self.image_count,
+            "missing_images": self.missing_images,
+        }
+
+
+def collect_data_files(resolved: ResolvedBatch) -> tuple[list[Path], list[Path]]:
+    """回傳（種類相符的資料檔, 種類不符的資料檔）。資料夾不遞迴；其他副檔名的檔案忽略。"""
+    allowed = DATA_EXTENSIONS[resolved.kind]
+    path = resolved.input_path
+    files = [path] if path.is_file() else sorted(p for p in path.iterdir() if p.is_file())
+    right, wrong = [], []
+    for file in files:
+        suffix = file.suffix.lower()
+        if suffix in allowed:
+            right.append(file)
+        elif suffix in ALL_DATA_EXTENSIONS:
+            wrong.append(file)
+    return right, wrong
+
+
+def _read_text(path: Path) -> str:
+    """交工 CSV 可能是 UTF-8 或 Big5（cp950）；依序嘗試。"""
+    raw = path.read_bytes()
+    for encoding in ("utf-8-sig", "cp950"):
+        try:
+            return raw.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+    raise ValueError("無法以 UTF-8 或 Big5 解碼")
+
+
+def extract_keynames(kind: str, files: list[Path]) -> tuple[list[str], list[tuple[Path, str]]]:
+    """從輸入檔取出 keyname（含重複）；回傳（keynames, 無法解析的 (檔案, 原因)）。"""
+    keynames: list[str] = []
+    failures: list[tuple[Path, str]] = []
+    for file in files:
+        try:
+            text = _read_text(file)
+            if kind == "tms":
+                reader = csv.DictReader(io.StringIO(text))
+                if not reader.fieldnames or "KeyName" not in reader.fieldnames:
+                    raise ValueError("缺少 KeyName 欄位")
+                keynames.extend(row["KeyName"] for row in reader if row.get("KeyName"))
+            elif file.suffix.lower() == ".jsonl":
+                for number, line in enumerate(text.splitlines(), 1):
+                    if not line.strip():
+                        continue
+                    try:
+                        keynames.append(json.loads(line)["keyname"])
+                    except (json.JSONDecodeError, KeyError, TypeError) as exc:
+                        raise ValueError(f"第 {number} 行無法解析: {exc}") from exc
+            else:
+                data = json.loads(text)
+                records = data if isinstance(data, list) else data.get("records", [])
+                keynames.extend(r["keyname"] for r in records)
+        except (ValueError, KeyError, TypeError, AttributeError, OSError) as exc:
+            failures.append((file, str(exc)))
+    return keynames, failures
+
+
+def _snapshot(files: list[Path], images_dir: Optional[Path]) -> dict:
+    """檔案大小快照：用來判斷是否仍在複製。"""
+    snap = {str(f): f.stat().st_size for f in files}
+    if images_dir is not None and images_dir.is_dir():
+        images = [p for p in images_dir.iterdir() if p.is_file()]
+        snap["<images>"] = (len(images), sum(p.stat().st_size for p in images))
+    return snap
+
+
+async def validate_batch(
+    resolved: ResolvedBatch,
+    *,
+    stable_seconds: float = 0.0,
+) -> PreflightReport:
+    """預檢一個批次。`resolved.images_dir` 為 None 時不檢查影像（例如回填）。"""
+    report = PreflightReport()
+    right, wrong = collect_data_files(resolved)
+
+    for file in wrong:
+        report.add_error(
+            WRONG_FILE_TYPE,
+            f"{resolved.kind} 批次不收 {file.suffix} 檔: {file.name}",
+            file=file.name,
+        )
+    if not right:
+        report.add_error(
+            VALIDATION_ERROR,
+            f"找不到可用的資料檔（{resolved.kind} 需要 {'、'.join(DATA_EXTENSIONS[resolved.kind])}）",
+        )
+        return report
+    report.input_files = [f.name for f in right]
+
+    keynames, failures = extract_keynames(resolved.kind, right)
+    for file, reason in failures:
+        report.add_error(VALIDATION_ERROR, f"無法解析 {file.name}: {reason}", file=file.name)
+    report.record_count = len(keynames)
+
+    if resolved.images_dir is not None:
+        images_dir = resolved.images_dir
+        subdirs = sorted(p.name for p in images_dir.iterdir() if p.is_dir())
+        if subdirs:
+            report.add_warning(
+                "SUBDIRECTORY_IGNORED",
+                "影像資料夾內有子資料夾，不會遞迴讀取（影像必須放在同一層）",
+                folders=subdirs[:MAX_LISTED],
+            )
+        stems = {p.stem for p in images_dir.iterdir() if p.is_file() and p.suffix.lower() in IMAGE_EXTENSIONS}
+        report.image_count = len(stems)
+        if not failures:
+            missing = sorted(set(keynames) - stems)
+            report.missing_images = missing[:MAX_LISTED]
+            if missing:
+                report.add_error(
+                    VALIDATION_ERROR,
+                    f"{len(missing)} 筆資料找不到對應影像（{{keyname}}.jpg）",
+                    count=len(missing),
+                    examples=missing[:MAX_LISTED],
+                )
+
+    if stable_seconds > 0:
+        before = _snapshot(right, resolved.images_dir)
+        await asyncio.sleep(stable_seconds)
+        if _snapshot(right, resolved.images_dir) != before:
+            report.add_error(FILES_CHANGING, f"檔案在 {stable_seconds} 秒內仍有變動，可能還在複製，請稍後再試")
+    return report

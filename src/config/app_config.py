@@ -245,8 +245,11 @@ SETTINGS_MAP: dict[str, dict[str, str]] = {
 # 由其他欄位算出，不另存欄位的 Settings 屬性（改成 AppConfig 上的唯讀屬性）
 DERIVED_SETTINGS: frozenset[str] = frozenset({"DOCKER_TARGET_IP", "DEDUP_PRELOAD_LIMIT"})
 
-# 階段 1 刻意不納入的 Settings 屬性：src/video 前處理設定，留到階段 3（pano 與 video 設定）
+# 刻意不納入的 Settings 屬性：上傳 API 服務設定（ServiceConfig 讀取），以及 src/video 前處理設定（CLI 專用，API 不會呼叫）
 UNMAPPED_SETTINGS: frozenset[str] = frozenset({
+    # 上傳 API 服務設定，由 src/service/service_config.py 的 ServiceConfig 讀取，不屬於任務設定
+    "SERVICE_VOLUME_DIR", "SERVICE_API_KEY", "SERVICE_WRITE_CONCURRENCY",
+    "SERVICE_READ_CONCURRENCY", "SERVICE_STABLE_SECONDS",
     "FFMPEG_PATH", "FFPROBE_PATH",
     "VIDEO_PREP_INPUT_DIR", "VIDEO_PREP_OUTPUT_DIR",
     "VIDEO_PREP_EXTRACT_INTERVAL_SEC", "VIDEO_PREP_HEADING_WINDOW_SEC", "VIDEO_PREP_HEADING_OFFSET_DEG",

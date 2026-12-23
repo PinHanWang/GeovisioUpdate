@@ -310,6 +310,18 @@ class Settings:
     PANO_VERIFY_HEADING_AT_END: bool    = _env_bool("PANO_VERIFY_HEADING_AT_END",    "pano.verify_heading_at_end",   True)
     PANO_HEADING_TOLERANCE_DEG: float   = _env_float("PANO_HEADING_TOLERANCE_DEG",   "pano.heading_tolerance_deg",   1.0)
 
+    # ========================================
+    # 上傳 API 服務 (src/service/) 設定
+    # ========================================
+    # 環境特定值（.env 設定）：掛載的 volume 位置與 API 金鑰（空字串表示尚未設定，服務拒絕啟動）
+    SERVICE_VOLUME_DIR: str = os.getenv("SERVICE_VOLUME_DIR", "/volume")
+    SERVICE_API_KEY: str    = os.getenv("SERVICE_API_KEY", "")
+
+    # 可調校參數（config.toml [service]，可用 .env 覆蓋）
+    SERVICE_WRITE_CONCURRENCY: int = _env_int("SERVICE_WRITE_CONCURRENCY", "service.write_concurrency", 1)
+    SERVICE_READ_CONCURRENCY: int  = _env_int("SERVICE_READ_CONCURRENCY",  "service.read_concurrency",  2)
+    SERVICE_STABLE_SECONDS: float  = _env_float("SERVICE_STABLE_SECONDS",  "service.stable_seconds",    3.0)
+
     # ============================================================
 
     @classmethod

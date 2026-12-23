@@ -209,3 +209,10 @@ pause_sec = 0.0                           # 定期暫停秒數
 max_consecutive_failures = 5              # 連續上傳失敗達此次數立即停止整批執行
 verify_heading_at_end = true              # 序列最後一批結束時是否只讀查詢驗證全部照片方位角（只報告不 PATCH）
 heading_tolerance_deg = 1.0               # 方位角圓周差容差（度），用於序列結束驗證與 --mode heading
+
+[service]
+# 上傳 API 服務（src/service）。寫入類任務同時只跑 1 個：正式機 api-gunicorn 是單執行緒
+write_concurrency = 1
+read_concurrency = 2
+# 批次預檢時，檔案大小在這幾秒內沒變動才視為複製完成
+stable_seconds = 3.0
