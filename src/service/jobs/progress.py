@@ -10,6 +10,7 @@
     sequence_finished  sequence_id, ok
     sequence_error     sequence_id, error
     run_finished       stats
+    pictures_progress  done, total（360 子行程的進度行）
 """
 
 from __future__ import annotations
@@ -49,6 +50,9 @@ class JobSink:
         elif kind == "sequence_error":
             progress["done_sequences"] += 1
             progress["failed_sequences"] += 1
+        elif kind == "pictures_progress":
+            progress["done_pictures"] = data.get("done")
+            progress["total_pictures"] = data.get("total")
         elif kind == "run_finished":
             progress["current_sequence"] = None
         self._store.append_event(self._job.id, kind, data)

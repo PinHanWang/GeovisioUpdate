@@ -144,7 +144,8 @@ class TestProgress(StoreTestCase):
         sink.event("run_finished", stats={})
         self.assertEqual(
             job.progress,
-            {"total_sequences": 3, "done_sequences": 3, "failed_sequences": 2, "current_sequence": None},
+            {"total_sequences": 3, "done_sequences": 3, "failed_sequences": 2, "current_sequence": None,
+             "total_pictures": None, "done_pictures": None},
         )
         self.assertEqual(self.store.load(job.id).progress, job.progress)
         self.assertEqual(len(self.store.read_events(job.id)), 7)

@@ -59,6 +59,7 @@ class GeoVisioUploadPipeline(ConfigHolder):
         dry_run: Optional[bool] = None,
         config: Optional[AppConfig] = None,
         progress: Optional[Any] = None,
+        plan_only: bool = False,
     ) -> None:
         """
         初始化流程管理
@@ -89,6 +90,12 @@ class GeoVisioUploadPipeline(ConfigHolder):
         self._specified_dates_cache: list | None = None  # 快取已解析的指定日期
         # 進度回報（選用）：任何有 event(kind, **data) 方法的物件；沒傳就不回報
         self._progress = progress
+        # 預演（僅上傳模式）：讀檔、切序列、查資料庫去重，只產出「會上傳或略過什麼」的計畫，不送任何寫入請求。
+        # 一律連帶開啟 dry_run，讓 API 客戶端最底層也攔截寫入（雙重保險）。
+        self.plan_only: bool = plan_only
+        self.plan: list[dict[str, Any]] = []
+        if plan_only:
+            self.dry_run = True
 
         self.stats: dict[str, Any] = {
             'start_time': None,
@@ -381,6 +388,25 @@ class GeoVisioUploadPipeline(ConfigHolder):
                 keynames=all_keynames,
                 title=batch.title,
             )
+
+        # =========================================================
+        # 預演：只記錄計畫，不呼叫任何寫入 API（回填模式沿用既有的 dry_run 預覽）
+        # =========================================================
+        if self.plan_only and self.pipeline_mode != "backfill":
+            already = set(db_state.uploaded_pictures) | set(db_state.uploaded_keynames)
+            pending = [k for k in all_keynames if k not in already]
+            action = "skip" if not pending else ("resume" if db_state.collection_id else "create")
+            self.plan.append({
+                "sequence_id": str(seq_id),
+                "title": batch.title,
+                "date": str(collection_date),
+                "total": csv_total,
+                "already_uploaded": csv_total - len(pending),
+                "to_upload": len(pending),
+                "collection_id": db_state.collection_id,
+                "action": action,
+            })
+            return db_state.collection_id or "planned"
 
         # =========================================================
         # 模式 B: Backfill (針對已上傳照片新增或覆蓋更新方位角、Semantics、Annotations)

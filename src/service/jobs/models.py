@@ -36,7 +36,15 @@ def utc_now_iso() -> str:
 
 
 def default_progress() -> dict[str, Any]:
-    return {"total_sequences": 0, "done_sequences": 0, "failed_sequences": 0, "current_sequence": None}
+    return {
+        "total_sequences": 0,
+        "done_sequences": 0,
+        "failed_sequences": 0,
+        "current_sequence": None,
+        # 照片層級（360 子行程的進度行會更新這兩個欄位；平面任務維持 None）
+        "total_pictures": None,
+        "done_pictures": None,
+    }
 
 
 @dataclass
