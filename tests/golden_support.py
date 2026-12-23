@@ -11,8 +11,10 @@ import json
 import os
 import tempfile
 from pathlib import Path
+from typing import Optional
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from src.config.app_config import AppConfig
 from src.config.settings import BatchTier, Settings
 from src.models.schema import PictureDBRecord, SequenceDBState
 from src.upload_pipeline import GeoVisioUploadPipeline
@@ -162,7 +164,7 @@ class FakeSession:
 SCENARIOS = ("standard_upload", "standard_uploadset", "standard_backfill", "tms_upload")
 
 
-async def run_flat_scenario(scenario: str) -> dict:
+async def run_flat_scenario(scenario: str, config_overrides: Optional[dict] = None) -> dict:
     """跑完一個情境，回傳 {"stats": ..., "calls": [...]}（可直接與黃金檔比對）。"""
     if scenario not in SCENARIOS:
         raise ValueError(f"未知的情境: {scenario}")
@@ -227,7 +229,12 @@ async def run_flat_scenario(scenario: str) -> dict:
         previous_cwd = os.getcwd()
         os.chdir(tmp)
         try:
-            pipeline = GeoVisioUploadPipeline(mode=mode, adapter_name=adapter)
+            config = (
+                AppConfig.default().with_overrides(**config_overrides)
+                if config_overrides is not None
+                else None
+            )
+            pipeline = GeoVisioUploadPipeline(mode=mode, adapter_name=adapter, config=config)
             await pipeline.run()
         finally:
             os.chdir(previous_cwd)
