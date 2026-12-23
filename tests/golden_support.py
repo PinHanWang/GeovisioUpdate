@@ -164,7 +164,9 @@ class FakeSession:
 SCENARIOS = ("standard_upload", "standard_uploadset", "standard_backfill", "tms_upload")
 
 
-async def run_flat_scenario(scenario: str, config_overrides: Optional[dict] = None) -> dict:
+async def run_flat_scenario(
+    scenario: str, config_overrides: Optional[dict] = None, progress: Optional[object] = None
+) -> dict:
     """跑完一個情境，回傳 {"stats": ..., "calls": [...]}（可直接與黃金檔比對）。"""
     if scenario not in SCENARIOS:
         raise ValueError(f"未知的情境: {scenario}")
@@ -234,7 +236,7 @@ async def run_flat_scenario(scenario: str, config_overrides: Optional[dict] = No
                 if config_overrides is not None
                 else None
             )
-            pipeline = GeoVisioUploadPipeline(mode=mode, adapter_name=adapter, config=config)
+            pipeline = GeoVisioUploadPipeline(mode=mode, adapter_name=adapter, config=config, progress=progress)
             await pipeline.run()
         finally:
             os.chdir(previous_cwd)

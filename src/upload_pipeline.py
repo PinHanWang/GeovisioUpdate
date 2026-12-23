@@ -58,6 +58,7 @@ class GeoVisioUploadPipeline(ConfigHolder):
         adapter_name: Optional[str] = None,
         dry_run: Optional[bool] = None,
         config: Optional[AppConfig] = None,
+        progress: Optional[Any] = None,
     ) -> None:
         """
         初始化流程管理
@@ -86,6 +87,8 @@ class GeoVisioUploadPipeline(ConfigHolder):
         self.resource_monitor = None
         self.seq_handler = None
         self._specified_dates_cache: list | None = None  # 快取已解析的指定日期
+        # 進度回報（選用）：任何有 event(kind, **data) 方法的物件；沒傳就不回報
+        self._progress = progress
 
         self.stats: dict[str, Any] = {
             'start_time': None,
@@ -111,6 +114,15 @@ class GeoVisioUploadPipeline(ConfigHolder):
         self.data_results: list[dict] = []
 
         logger.info("流程管理 - 初始化完成 (模式=%s, 轉接器=%s)", self.pipeline_mode, type(self.adapter).__name__)
+
+    def _emit(self, kind: str, **data: Any) -> None:
+        """回報進度。沒有 sink 就什麼都不做；sink 出錯只記警告，不影響上傳。"""
+        if self._progress is None:
+            return
+        try:
+            self._progress.event(kind, **data)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("流程管理 - 進度回報失敗（已忽略）: %s", exc)
 
     def validate_env(self) -> None:
         """驗證環境變數"""
@@ -587,6 +599,7 @@ class GeoVisioUploadPipeline(ConfigHolder):
             return {"date": collection_date, "total_seq": 0, "successful_seq": 0, "failed_seq": 0, "skipped": False}
 
         logger.info("流程管理 - 日期 %s 共有 %d 個序列", collection_date, total_seq)
+        self._emit("date_started", date=str(collection_date), total_sequences=total_seq)
 
         successful_seq = 0
         failed_seq = 0
@@ -597,6 +610,7 @@ class GeoVisioUploadPipeline(ConfigHolder):
                 "流程管理 - 處理序列 %d/%d: ID=%s, 日期=%s",
                 count, total_seq, seq_id, collection_date
             )
+            self._emit("sequence_started", sequence_id=seq_id, index=count, total=total_seq)
             try:
                 collection_id = await self.upload_single_sequence(
                     seq_data=batch,
@@ -609,6 +623,7 @@ class GeoVisioUploadPipeline(ConfigHolder):
                     successful_seq += 1
                 else:
                     failed_seq += 1
+                self._emit("sequence_finished", sequence_id=seq_id, ok=bool(collection_id))
 
                 if count < total_seq:
                     await self._resource_aware_sleep(self.config.upload.sequence_delay)
@@ -620,6 +635,7 @@ class GeoVisioUploadPipeline(ConfigHolder):
                     exc_info=True
                 )
                 failed_seq += 1
+                self._emit("sequence_error", sequence_id=seq_id, error=f"{type(e).__name__}: {str(e)[:200]}")
 
         logger.info(
             "流程管理 - 日期完成: %s, 成功=%d/%d",
@@ -686,6 +702,7 @@ class GeoVisioUploadPipeline(ConfigHolder):
     async def run(self) -> None:
         """執行主流程（支援多 CSV 批次處理）"""
         self.stats['start_time'] = time.time()
+        self._emit("run_started", mode=self.pipeline_mode)
 
         try:
             if self.dry_run:
@@ -738,6 +755,10 @@ class GeoVisioUploadPipeline(ConfigHolder):
             raise
         finally:
             self.stats['end_time'] = time.time()
+            self._emit(
+                "run_finished",
+                stats={k: v for k, v in self.stats.items() if k not in ("start_time", "end_time")},
+            )
             await self._finalize()
 
     async def _finalize(self) -> None:

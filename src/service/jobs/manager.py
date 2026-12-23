@@ -1,0 +1,190 @@
+"""任務排程與生命週期。
+
+1. 同一行程內以 asyncio 執行；每個任務一個 `asyncio.Task`。
+2. 寫入類任務搶寫入鎖（預設同時 1 個，其餘 FIFO 排隊）；唯讀任務搶讀取鎖（預設上限 2）。
+   原因：正式機 api-gunicorn 是單執行緒。
+3. 取消是協作式的 `asyncio` 取消；上傳可續傳，取消是安全的。
+4. 關閉服務（SIGTERM）時停止收新任務、取消進行中的任務並標為 `interrupted`。
+5. 啟動時把上次停在 `queued`／`running` 的任務標為 `interrupted`；`resume` 建立新任務接續。
+6. 選用的 `Idempotency-Key`：同一個鍵只會建立一個任務。
+
+執行函式（executor）由呼叫端註冊：`async def executor(job, sink) -> dict`，回傳值存進 `job.result`。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from typing import Any, Awaitable, Callable, Mapping, Optional
+
+from src.service.errors import (
+    JOB_NOT_FOUND,
+    JOB_STATE_CONFLICT,
+    SERVICE_STOPPING,
+    VALIDATION_ERROR,
+    ServiceError,
+)
+from src.service.jobs.models import (
+    ACTIVE_STATUSES,
+    JOB_TYPES,
+    RESUMABLE_STATUSES,
+    Job,
+    JobStatus,
+    utc_now_iso,
+)
+from src.service.jobs.progress import JobSink, ProgressSink
+from src.service.jobs.store import JobStore, new_job_id
+
+logger = logging.getLogger(__name__)
+
+Executor = Callable[[Job, ProgressSink], Awaitable[dict]]
+
+
+class JobManager:
+    def __init__(
+        self,
+        store: JobStore,
+        executors: Mapping[str, Executor],
+        *,
+        write_concurrency: int = 1,
+        read_concurrency: int = 2,
+    ) -> None:
+        self.store = store
+        self._executors = dict(executors)
+        self._write_sem = asyncio.Semaphore(write_concurrency)  # asyncio.Semaphore 依等待順序喚醒，即 FIFO
+        self._read_sem = asyncio.Semaphore(read_concurrency)
+        self._jobs: dict[str, Job] = {}
+        self._tasks: dict[str, asyncio.Task] = {}
+        self._shutting_down = False
+
+    # ---- 生命週期 ----
+
+    def start(self) -> list[Job]:
+        """服務啟動時呼叫一次。回傳被標為 `interrupted` 的任務。"""
+        return self.store.mark_interrupted_on_start()
+
+    async def shutdown(self, grace_seconds: float = 60.0) -> None:
+        """停止收新任務，取消進行中的任務並等它們寫完狀態（最多 `grace_seconds`）。"""
+        self._shutting_down = True
+        tasks = [t for t in self._tasks.values() if not t.done()]
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.wait(tasks, timeout=grace_seconds)
+
+    # ---- 提交與查詢 ----
+
+    def submit(
+        self,
+        job_type: str,
+        params: dict[str, Any],
+        resolved: Optional[dict[str, Any]] = None,
+        *,
+        idempotency_key: Optional[str] = None,
+        resumed_from: Optional[str] = None,
+    ) -> Job:
+        if self._shutting_down:
+            raise ServiceError(SERVICE_STOPPING, "服務正在關閉，不接受新任務", http_status=503)
+        if job_type not in JOB_TYPES or job_type not in self._executors:
+            raise ServiceError(VALIDATION_ERROR, f"不支援的任務類型: {job_type}", http_status=422)
+        if idempotency_key:
+            existing = self.store.find_by_idempotency_key(idempotency_key)
+            if existing is not None:
+                return self._jobs.get(existing.id, existing)
+
+        job = Job(
+            id=new_job_id(),
+            type=job_type,
+            params=params,
+            resolved=resolved or {},
+            resumed_from=resumed_from,
+            idempotency_key=idempotency_key,
+        )
+        self.store.create(job)
+        self._jobs[job.id] = job
+        self._tasks[job.id] = asyncio.create_task(self._run(job))
+        return job
+
+    def get(self, job_id: str) -> Job:
+        return self._jobs.get(job_id) or self.store.load(job_id)
+
+    def list_jobs(self, **filters: Any) -> list[Job]:
+        listed = self.store.list_jobs(**filters)
+        return [self._jobs.get(j.id, j) for j in listed]
+
+    async def wait(self, job_id: str) -> Job:
+        """等任務結束（給測試與同步呼叫端用）。"""
+        task = self._tasks.get(job_id)
+        if task is not None:
+            await asyncio.wait([task])
+        return self.get(job_id)
+
+    # ---- 取消與接續 ----
+
+    def cancel(self, job_id: str) -> Job:
+        job = self.get(job_id)
+        task = self._tasks.get(job_id)
+        if job.status not in ACTIVE_STATUSES or task is None or task.done():
+            raise ServiceError(JOB_STATE_CONFLICT, f"任務 {job_id} 狀態為 {job.status.value}，不能取消", http_status=409)
+        task.cancel()
+        return job
+
+    def resume(self, job_id: str, *, idempotency_key: Optional[str] = None) -> Job:
+        """為 `interrupted`／`failed`／`cancelled` 的任務建立新任務接續。
+
+        新任務沿用原本的類型、參數與解析結果，記錄 `resumed_from`。
+        依賴既有的去重與 360 狀態檔，已完成的部分不會重傳。
+        """
+        old = self.get(job_id)
+        if old.status not in RESUMABLE_STATUSES:
+            raise ServiceError(
+                JOB_STATE_CONFLICT,
+                f"任務 {job_id} 狀態為 {old.status.value}，不能接續（只有 interrupted、failed、cancelled 可以）",
+                http_status=409,
+            )
+        return self.submit(
+            old.type, dict(old.params), dict(old.resolved),
+            idempotency_key=idempotency_key, resumed_from=old.id,
+        )
+
+    # ---- 執行 ----
+
+    async def _run(self, job: Job) -> None:
+        semaphore = self._write_sem if job.needs_write_lock else self._read_sem
+        log_handler: Optional[logging.Handler] = None
+        try:
+            async with semaphore:
+                job.status = JobStatus.RUNNING
+                job.started_at = utc_now_iso()
+                self.store.save(job)
+                log_handler = self._attach_log(job)
+                result = await self._executors[job.type](job, JobSink(self.store, job))
+                job.status = JobStatus.SUCCEEDED
+                job.result = result
+        except asyncio.CancelledError:
+            if self._shutting_down:
+                job.status = JobStatus.INTERRUPTED
+                job.error = {"code": "SERVICE_STOPPING", "message": "服務關閉時，這個任務尚未完成"}
+            else:
+                job.status = JobStatus.CANCELLED
+                job.error = {"code": "CANCELLED", "message": "任務已被取消"}
+        except ServiceError as exc:
+            job.status = JobStatus.FAILED
+            job.error = exc.to_dict()
+        except Exception as exc:  # noqa: BLE001 - 任何未預期錯誤都要記錄成 failed，不能讓任務卡在 running
+            logger.error("任務 %s 失敗: %s", job.id, exc, exc_info=True)
+            job.status = JobStatus.FAILED
+            job.error = {"code": "INTERNAL_ERROR", "message": f"{type(exc).__name__}: {str(exc)[:300]}"}
+        finally:
+            if log_handler is not None:
+                logging.getLogger("src").removeHandler(log_handler)
+                log_handler.close()
+            job.finished_at = utc_now_iso()
+            self.store.save(job)
+
+    def _attach_log(self, job: Job) -> logging.Handler:
+        """執行期間把 `src.*` 的日誌同時寫進該任務的 `job.log`。"""
+        handler = logging.FileHandler(self.store.log_path(job.id), encoding="utf-8")
+        handler.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(name)s - %(message)s"))
+        logging.getLogger("src").addHandler(handler)
+        return handler
