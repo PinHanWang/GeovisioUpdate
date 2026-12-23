@@ -196,7 +196,7 @@ GeoVisio 使用**內部 HS256 JWT token**（非 Keycloak OAuth）。Token 需在
 <!-- gitnexus:start -->
 # GitNexus — Code Intelligence
 
-This project is indexed by GitNexus as **GeovisioUpdate** (2880 symbols, 4767 relationships, 90 execution flows). Use the GitNexus MCP tools to understand code, assess impact, and navigate safely.
+This project is indexed by GitNexus as **GeovisioUpdate** (6315 symbols, 10475 relationships, 185 execution flows). Use the GitNexus MCP tools to understand code, assess impact, and navigate safely.
 
 > If any GitNexus tool warns the index is stale, run `npx gitnexus analyze` in terminal first.
 
