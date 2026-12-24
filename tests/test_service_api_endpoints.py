@@ -70,11 +70,11 @@ class EndpointCase(unittest.TestCase):
 
 
 class TestOpenApi(EndpointCase):
-    def test_there_are_exactly_27_endpoints_and_every_write_returns_202(self):
+    def test_there_are_exactly_31_endpoints_and_every_write_returns_202(self):
         with TestClient(self.app) as client:
             spec = client.get("/openapi.json").json()
         operations = [(path, method) for path, ops in spec["paths"].items() for method in ops]
-        self.assertEqual(len(operations), 27)
+        self.assertEqual(len(operations), 31)
         posts_with_job = {
             "/api/v1/tms/uploads", "/api/v1/tms/backfills", "/api/v1/standard/uploads", "/api/v1/standard/backfills",
             "/api/v1/pano/uploads", "/api/v1/pano/annotate", "/api/v1/pano/heading", "/api/v1/pano/visibility",

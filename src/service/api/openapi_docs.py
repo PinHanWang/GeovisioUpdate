@@ -51,6 +51,11 @@ APP_DESCRIPTION = """
 | `JOB_STATE_CONFLICT` | 409 | 任務目前的狀態不允許這個操作（例如取消已結束的任務）。 |
 | `IDEMPOTENCY_CONFLICT` | 409 | 這個 `Idempotency-Key` 已用於內容不同的請求。 |
 | `SERVICE_STOPPING` | 503 | 服務正在關閉，不接受新任務；請等服務重新啟動後再送。 |
+| `PREPARE_OUTPUT_FROZEN` | 409 | 專案的前處理輸出已凍結（有 `SHA256SUMS.txt`），不能重做；需要重做請改用新的專案名稱。 |
+| `PREPARE_PARAMS_MISMATCH` | 409 | 輸出資料夾是用不同的輸入檔或參數產生的，續跑會混用舊資料；請改用新的專案名稱。 |
+| `PREPARE_NOT_FROZEN` | 409 | 前處理輸出還沒完成（沒有 `SHA256SUMS.txt`），不能當作 360 上傳的來源。 |
+| `PREPARE_TOOLS_MISSING` | 503 | 找不到前處理需要的 `ffmpeg`、`ffprobe` 或 `exiftool`；`details.missing` 列出缺少的。 |
+| `INSUFFICIENT_DISK_SPACE` | 507 | 輸出位置的剩餘空間不足；`details` 有剩餘與需要的 GiB。 |
 | `WRONG_FILE_TYPE` | — | 預檢時出現在 `errors` 內：批次資料夾放了不屬於這個種類的檔案。 |
 | `ALL_SEQUENCES_FAILED` | — | 出現在失敗任務的 `error`：所有序列都失敗。 |
 | `CLI_FAILED` | — | 出現在失敗任務的 `error`：360 子行程異常結束；`details.tail` 是最後幾行輸出。 |
@@ -68,11 +73,16 @@ volume 內的結構固定：`input/<種類>/` 放輸入檔、`images/<種類>/` 
 最簡單的用法是輸入與影像放同名子資料夾（例如 `input/standard/批次A/` 與 `images/standard/批次A/`），請求只填 `"batch": "批次A"`。
 `batch`、`input`、`images` 都可以填**名稱**（不含 `/` 或 `\\`，依種類到對應資料夾找）或**路徑**（相對於 volume 根目錄，例如 `input/standard/批次A`，或從種類資料夾起算，例如 `批次A/子資料夾`）。
 
+**360 前處理**另有兩個位置：原始影片放在 `video/<專案>/`（`.insv`、`.mp4`、選用 `.gpx`，唯讀），前處理的輸出在 `output/prepare/<專案>/`。
+輸出**凍結**（有 `SHA256SUMS.txt`）之後，`pano` 種類的 `batch` 可以直接填同一個專案名稱，不必搬檔案；沒凍結的不會被列出，也不能上傳。
+影片若在抽取式磁碟（例如相機記憶卡）上，Docker 無法掛載，請先複製到固定磁碟。
+
 ## 任務
 
 任務狀態：`queued`（排隊）→ `running`（執行中）→ `succeeded`｜`failed`｜`cancelled`｜`interrupted`。
 
 - 會寫入的任務（`dry_run: false`）同時只跑一個，其餘依序排隊；預演與驗證可以並行。
+- 360 前處理（`dry_run: false`）有自己的鎖，同時只跑一個，**不與上傳互相排隊**；它會停在方向確認，要用 `continue` 繼續。
 - 服務關閉或重啟時，進行中與排隊的任務會標成 `interrupted`，用 `resume` 接續。
 - 平面上傳與回填的 `result.outcome`：`ok`（全部成功）、`partial`（部分序列失敗，任務仍是 `succeeded`；排除原因後重新送出同一個上傳請求即可補齊，已上傳的不會重傳）、`failed`（全部序列失敗，任務為 `failed`）。
 """.strip()
@@ -83,6 +93,7 @@ TAGS: list[dict[str, str]] = [
     {"name": "平面：交工", "description": "交工 CSV 的上傳與屬性回填。與標準格式的欄位不同，沒有 `adapter` 參數。"},
     {"name": "平面：標準", "description": "標準 JSONL 的上傳與屬性回填。序列、屬性與辨識框都寫在檔案內。"},
     {"name": "360 全景", "description": "360 全景影像的上傳、補寫辨識框、修正方位角、設定可見度與逐張驗證。非預演的請求會先通過護欄檢查。"},
+    {"name": "360 前處理", "description": "把 Insta360 的原始影片轉成可上傳的全景照片：抽幀、算位置與方位角、停在方向確認、寫入中繼資料並凍結。需要 `ffmpeg`；輸出在 `output/prepare/<專案>/`，凍結後可用同一個專案名稱做 360 上傳。方向確認一定由人判斷，沒有任何參數能略過。"},
     {"name": "任務", "description": "查詢任務的進度、事件、日誌與產出檔案，並可取消或接續任務。"},
 ]
 
@@ -112,6 +123,29 @@ ERRORS: dict[str, tuple[int, str, str, dict[str, Any]]] = {
         "這個 Idempotency-Key 已用於內容不同的請求；請換一個新的 key", {"existing_job_id": "job_20261224T010000Z_ab12cd34"},
     ),
     "SERVICE_STOPPING": (503, "服務正在關閉，不接受新任務", "服務正在關閉，不接受新任務", {}),
+    "PREPARE_OUTPUT_FROZEN": (
+        409, "專案的前處理輸出已凍結，不能重做；需要重做請改用新的專案名稱",
+        "專案 專案A 的前處理輸出已凍結（有 SHA256SUMS.txt），不能重做。開始上傳後不得重產 JSONL 或 JPG；需要重做請改用新的專案名稱",
+        {"project": "專案A"},
+    ),
+    "PREPARE_PARAMS_MISMATCH": (
+        409, "輸出資料夾是用不同的輸入檔或參數產生的，續跑會混用舊資料；請改用新的專案名稱",
+        "專案 專案A 的輸出資料夾是用不同的輸入檔或參數產生的。前處理的完成標記不記錄參數，直接續跑會混用舊資料；請改用新的專案名稱",
+        {"project": "專案A"},
+    ),
+    "PREPARE_NOT_FROZEN": (
+        409, "前處理輸出尚未凍結（沒有 `SHA256SUMS.txt`），不能當作 360 上傳的來源",
+        "前處理專案 專案A 尚未完成（沒有 SHA256SUMS.txt），不能當作上傳來源。請先完成前處理（包含確認方向）",
+        {"project": "專案A"},
+    ),
+    "PREPARE_TOOLS_MISSING": (
+        503, "找不到前處理需要的工具（`ffmpeg`、`ffprobe`、`exiftool`）",
+        "找不到前處理需要的工具: ffmpeg、ffprobe", {"missing": ["ffmpeg", "ffprobe"]},
+    ),
+    "INSUFFICIENT_DISK_SPACE": (
+        507, "輸出位置的剩餘空間不足",
+        "輸出位置剩餘 8.2 GiB，低於需要的 15.0 GiB（前處理輸出約 7 GB）", {"free_gib": 8.2, "required_gib": 15.0},
+    ),
 }
 
 
@@ -145,6 +179,7 @@ class EndpointDoc:
 
 
 JOB_ID = "任務 ID，格式 `job_<時間>_<8 碼>`。建立任務時會回傳；也可從 `GET /jobs` 查到。"
+PROJECT_HELP = "前處理的專案名稱（`output/prepare/<專案>/` 的資料夾名）。"
 IDEMPOTENCY = "選用。同一個 key 重複送出相同內容，只會建立一個任務並回傳同一個 `job_id`；內容不同回傳 `409`。建議每次「人為點擊送出」帶一個新的 key。"
 KIND = "批次種類：`tms`（交工 CSV）、`standard`（標準 JSONL）、`pano`（360 全景）。"
 
@@ -180,18 +215,22 @@ ENDPOINTS: dict[tuple[str, str], EndpointDoc] = {
             "| `api_key_set` | 服務金鑰已設定。 |\n"
             "| `exiftool` | 360 上傳前檢查影像中繼資料需要 `exiftool`。 |\n"
             "| `geovisio_url_set` | 已設定 GeoVisio 網址。 |\n\n"
+            "回應裡的 `prepare_tools` 是 360 前處理需要的工具（`ffmpeg`、`ffprobe`、`exiftool`）是否可用，"
+            "**只供參考，不影響 `ready`**：平面與 360 上傳不需要它們。\n\n"
             "啟動後第一件事建議先呼叫這個端點。"
         ),
         errors=("UNAUTHORIZED",),
         ok_description="全部檢查通過",
         ok_example={"ready": True, "checks": {
             "volume_mounted": {"ok": True, "detail": "/volume"}, "state_writable": {"ok": True}, "api_key_set": {"ok": True},
-            "exiftool": {"ok": True, "detail": "exiftool"}, "geovisio_url_set": {"ok": True}}},
+            "exiftool": {"ok": True, "detail": "exiftool"}, "geovisio_url_set": {"ok": True}},
+            "prepare_tools": {"ffmpeg": True, "ffprobe": True, "exiftool": True}},
         extra_responses={"503": {
             "description": "有檢查項目沒通過；`checks` 內 `ok` 為 `false` 的就是問題所在。",
             "content": {"application/json": {"example": {"ready": False, "checks": {
                 "volume_mounted": {"ok": False, "detail": "/volume"}, "state_writable": {"ok": True}, "api_key_set": {"ok": True},
-                "exiftool": {"ok": True, "detail": "exiftool"}, "geovisio_url_set": {"ok": True}}}}},
+                "exiftool": {"ok": True, "detail": "exiftool"}, "geovisio_url_set": {"ok": True}},
+                "prepare_tools": {"ffmpeg": True, "ffprobe": True, "exiftool": True}}}},
         }},
     ),
     ("get", "/config"): EndpointDoc(
@@ -498,6 +537,101 @@ ENDPOINTS: dict[tuple[str, str], EndpointDoc] = {
         ok_example={"items": [{"collection_id": "11111111-2222-3333-4444-555555555555", "sequence_id": "pano_20260101_080000",
                                "title": "全景_ [2026-01-01] Sequence: pano_20260101_080000", "created_at": "2026-12-24T01:00:00+00:00", "protected": False}],
                     "unreadable_lines": 0, "protected_ids": ["a581d3fe-7656-4dd9-a6e7-7ce04d7d2b2d", "f5b47c7f-93c8-47cc-b156-be79e661e10c"]},
+    ),
+    # ---------------- D2. 360 前處理
+    ("post", "/pano/prepare"): EndpointDoc(
+        summary="開始 360 前處理",
+        description=(
+            "把 Insta360 的原始影片轉成可上傳的全景照片。原始檔放在 `video/<專案>/`（只收**檔名**，不收路徑），"
+            "輸出固定寫到 `output/prepare/<專案>/`，請求不能指定輸出位置。\n\n"
+            "**預設是預演**：只列出將執行的步驟與前置檢查結果（工具是否可用、輸入檔大小、剩餘空間、是否已凍結、輸入與參數是否與先前相同），"
+            "**不執行也不寫檔**。\n\n"
+            "**真正開始（`dry_run: false`）會依序做：**\n\n"
+            "1. `telemetry`：讀 `.insv` 內嵌的 GPS。\n"
+            "2. `select_frames`：依軌跡挑出要抽的影格（略過靜止的）。\n"
+            "3. `extract`：用 `ffmpeg` 從 `.mp4` 逐張抽出全景 JPG（**影片轉照片就是這一步**）；可中斷續跑，進度在 `progress` 的 `done_pictures` 與 `total_pictures`。\n"
+            "4. `geo_align`：算每張的位置與方位角，並產生方向檢查圖。\n\n"
+            "**然後停在方向確認**：任務結果 `outcome` 為 `awaiting_direction_confirmation`（任務狀態仍是 `succeeded`）。"
+            "用 `GET /pano/prepare/{project}/direction-check` 列出檢查圖、逐張看，確認『畫面中央是車頭』（前進時前方物體變大、向兩側擴張），"
+            "再呼叫 `POST /pano/prepare/{job_id}/continue`。**沒有任何參數能略過這一步。**\n\n"
+            "**安全檢查（不通過會立刻回傳錯誤，不建立任務）：**\n\n"
+            "- 專案已凍結：`409 PREPARE_OUTPUT_FROZEN`。開始上傳後不得重產資料，需要重做請改用新的專案名稱。\n"
+            "- 同一個專案名稱換了影片或參數：`409 PREPARE_PARAMS_MISMATCH`。前處理的完成標記不記錄參數，續跑會混用舊資料。\n"
+            "- 同一專案已有進行中的前處理：`409 JOB_STATE_CONFLICT`。\n"
+            "- 剩餘空間不足：`507 INSUFFICIENT_DISK_SPACE`（輸出約 7 GB，預設至少要有 15 GiB）。\n"
+            "- 缺少 `ffmpeg` 等工具：`503 PREPARE_TOOLS_MISSING`。\n\n"
+            "影片若在抽取式磁碟（例如相機記憶卡）上，Docker 無法掛載，`video/` 會是空的，請先複製到固定磁碟。"
+        ),
+        errors=("UNAUTHORIZED", "VALIDATION_ERROR", "BATCH_NOT_FOUND", "PATH_NOT_ALLOWED", "PREPARE_OUTPUT_FROZEN", "PREPARE_PARAMS_MISMATCH", "JOB_STATE_CONFLICT", "IDEMPOTENCY_CONFLICT", "SERVICE_STOPPING", "PREPARE_TOOLS_MISSING", "INSUFFICIENT_DISK_SPACE"),
+        ok_description="已建立任務",
+        ok_example={**ACCEPTED, "type": "pano_prepare", "resolved": {
+            "kind": "video", "project": "專案A", "video_dir": "/volume/video/專案A",
+            "insv": ["VID_20250527_105015_00_005.insv", "VID_20250527_105015_00_006.insv"],
+            "mp4": "20250527_105015_005_006.mp4", "gpx": None,
+            "output_dir": "/volume/output/prepare/專案A", "host_output_dir": "F:\\geovisio_volume\\output\\prepare\\專案A"}},
+        params={"Idempotency-Key": IDEMPOTENCY},
+        body_examples={
+            "預演": {"summary": "預設：只列出步驟與前置檢查", "value": {
+                "project": "專案A", "insv": ["VID_20250527_105015_00_005.insv", "VID_20250527_105015_00_006.insv"], "mp4": "20250527_105015_005_006.mp4",
+                "sequence_id": "pano_projA", "sequence_title": "全景影像巡檢"}},
+            "真正開始": {"summary": "會抽幀並停在方向確認", "value": {
+                "project": "專案A", "insv": ["VID_20250527_105015_00_005.insv", "VID_20250527_105015_00_006.insv"], "mp4": "20250527_105015_005_006.mp4",
+                "gpx": "20250527_105015_005_006.gpx", "sequence_id": "pano_projA", "sequence_title": "全景影像巡檢",
+                "interval_sec": 1.0, "dry_run": False}},
+        },
+    ),
+    ("post", "/pano/prepare/{job_id}/continue"): EndpointDoc(
+        summary="確認方向，繼續前處理",
+        description=(
+            "你看過方向檢查圖、確認『畫面中央是車頭』之後，才呼叫這個端點。它會繼續做：\n\n"
+            "5. `embed_metadata`：把 GPS、拍攝時間、方位角與全景標記寫進每張 JPG，並產出 `records.jsonl`。\n"
+            "6. **凍結**：記錄 `records.jsonl` 與全部 JPG 的 SHA-256 到 `SHA256SUMS.txt`。\n\n"
+            "凍結後可以用同一個專案名稱做 360 上傳（`POST /pano/uploads` 的 `batch` 填專案名稱，先預演）；"
+            "**開始上傳後不得再重產 JSONL 或 JPG**。\n\n"
+            "`job_id` 必須是**結果為 `awaiting_direction_confirmation` 的真正前處理任務**（不是預演），否則回傳 `409`。"
+            "請求必須明確傳 `direction_confirmed: true`；不是 `true` 回傳 `422 GUARD_REJECTED`（`details.guard` 為 `direction_confirmed`）。"
+            "方向錯了（通常是 Studio 匯出時開了方向鎖定）不要繼續：關閉方向鎖定重新匯出，並改用新的專案名稱。\n\n"
+            "會建立**新任務**，`resumed_from` 指向原任務；確認的時間就是新任務的建立時間。"
+        ),
+        errors=("UNAUTHORIZED", "VALIDATION_ERROR", "GUARD_REJECTED", "JOB_NOT_FOUND", "JOB_STATE_CONFLICT", "PREPARE_OUTPUT_FROZEN", "PREPARE_PARAMS_MISMATCH", "IDEMPOTENCY_CONFLICT", "SERVICE_STOPPING", "PREPARE_TOOLS_MISSING", "INSUFFICIENT_DISK_SPACE"),
+        ok_description="已建立任務",
+        ok_example={**ACCEPTED, "type": "pano_prepare", "dry_run": False, "resolved": {
+            "kind": "video", "project": "專案A", "video_dir": "/volume/video/專案A",
+            "insv": ["VID_20250527_105015_00_005.insv", "VID_20250527_105015_00_006.insv"],
+            "mp4": "20250527_105015_005_006.mp4", "gpx": None,
+            "output_dir": "/volume/output/prepare/專案A", "host_output_dir": None}},
+        params={"job_id": JOB_ID + "必須是停在方向確認的前處理任務。", "Idempotency-Key": IDEMPOTENCY},
+        body_examples={"確認方向": {"summary": "我已看過方向檢查圖，畫面中央是車頭", "value": {"direction_confirmed": True}}},
+    ),
+    ("get", "/pano/prepare/{project}/direction-check"): EndpointDoc(
+        summary="列出方向檢查圖",
+        description=(
+            "列出專案的方向檢查圖。前處理跑完 `geo_align` 之後才有。\n\n"
+            "每組是**速度最高處、相隔約 3 秒的兩個影格**（`a` 較早、`b` 較晚），預設 3 組，每個影格各兩張，共約 12 張：\n\n"
+            "| `variant` | 內容 | 怎麼看 |\n|---|---|---|\n"
+            "| `front` | 畫面中央 1/4 寬的裁切 | 這是車頭方向。`a` 到 `b` 之間，前方物體應該變大、向兩側擴張 |\n"
+            "| `full` | 整張縮成 1920×960 | 確認畫面沒有被旋轉或鏡射 |\n\n"
+            "用 `GET /pano/prepare/{project}/direction-check/{name}` 取得圖片。**只列出白名單內的檔名**。"
+        ),
+        errors=("UNAUTHORIZED", "VALIDATION_ERROR", "BATCH_NOT_FOUND", "PATH_NOT_ALLOWED"),
+        ok_description="方向檢查圖清單",
+        ok_example={"project": "專案A", "count": 4, "items": [
+            {"name": "pair1_a_front.jpg", "pair": 1, "role": "a", "variant": "front", "size_bytes": 412345},
+            {"name": "pair1_a_full.jpg", "pair": 1, "role": "a", "variant": "full", "size_bytes": 301220},
+            {"name": "pair1_b_front.jpg", "pair": 1, "role": "b", "variant": "front", "size_bytes": 415002},
+            {"name": "pair1_b_full.jpg", "pair": 1, "role": "b", "variant": "full", "size_bytes": 300871}]},
+        params={"project": PROJECT_HELP},
+    ),
+    ("get", "/pano/prepare/{project}/direction-check/{name}"): EndpointDoc(
+        summary="取得單張方向檢查圖",
+        description=(
+            "回傳一張方向檢查圖（`image/jpeg`），Swagger 會直接顯示。`name` 必須是 `GET .../direction-check` 列出的檔名；"
+            "其他檔名、含路徑分隔或 `..` 的一律拒絕，符號連結指向資料夾以外的也拒絕。\n\n"
+            "這個端點和其他端點一樣**需要 `X-API-Key`**：瀏覽器直接開網址帶不了金鑰，所以請在 Swagger 裡看（先按 Authorize）。"
+        ),
+        errors=("UNAUTHORIZED", "VALIDATION_ERROR", "BATCH_NOT_FOUND", "PATH_NOT_ALLOWED"),
+        ok_description="JPEG 圖片（`image/jpeg`）",
+        params={"project": PROJECT_HELP, "name": "檢查圖檔名，例如 `pair1_a_front.jpg`（見 `GET .../direction-check`）。"},
     ),
     # ---------------- E. 任務
     ("get", "/jobs"): EndpointDoc(

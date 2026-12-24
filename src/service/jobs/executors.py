@@ -1,7 +1,8 @@
-"""九種任務類型的執行函式。
+"""十種任務類型的執行函式。
 
 - 平面（`tms_*`、`standard_*`）：同一行程內以 asyncio 執行 `GeoVisioUploadPipeline`，
   用 `AppConfig.with_overrides` 組出該任務專用的設定，不改寫全域的 `Settings`。
+- 360 前處理（`pano_prepare`）：見 `prepare_executor.py`（同樣以子行程執行既有的 `src.video.prepare`）。
 - 360（`pano_*`）與驗證（`pano_verify`）：開子行程執行既有的 CLI（`python -m src.pano`、
   `python -m src.tools.verify_pano_sequence`）。原因：360 的護欄邏輯只有 CLI 一份，
   行為與人工執行完全相同；取消時直接終止子行程，最可靠。
@@ -18,10 +19,11 @@ import csv
 import json
 import os
 import re
+import signal
 import sys
 from collections import deque
 from pathlib import Path
-from typing import Any, Optional, Sequence
+from typing import Any, Callable, Optional, Sequence
 
 from src.config.app_config import AppConfig
 from src.service.errors import BATCH_NOT_FOUND, GUARD_REJECTED, VALIDATION_ERROR, ServiceError
@@ -332,8 +334,16 @@ async def run_cli(
     sink: ProgressSink,
     output_log: Path,
     ok_exit_codes: Sequence[int] = (0,),
+    on_line: Optional[Callable[[str], None]] = None,
+    own_process_group: bool = False,
 ) -> dict[str, Any]:
-    """執行子行程，逐行寫進輸出檔、解析進度行；取消時終止子行程。"""
+    """執行子行程，逐行寫進輸出檔、解析進度行；取消時終止子行程。
+
+    `on_line`：每讀到一行就呼叫（給呼叫端解析自己的進度）。
+    `own_process_group`：子行程自成行程群組，取消時整組終止。前處理會再開 `ffmpeg` 等孫行程，
+    只終止直接的子行程會留下孤兒；只在 POSIX 有效（Windows 退回只終止子行程）。
+    """
+    group = own_process_group and sys.platform != "win32"
     proc = await asyncio.create_subprocess_exec(
         *argv,
         stdout=asyncio.subprocess.PIPE,
@@ -341,6 +351,7 @@ async def run_cli(
         env=env,
         cwd=str(REPO_ROOT),
         limit=1 << 20,
+        start_new_session=group,
     )
     tail: deque[str] = deque(maxlen=TAIL_LINES)
     try:
@@ -354,18 +365,33 @@ async def run_cli(
                 match = _PICTURE_PROGRESS.search(line)
                 if match:
                     sink.event("pictures_progress", done=int(match.group(1)), total=int(match.group(2)))
+                if on_line is not None:
+                    on_line(line)
         exit_code = await proc.wait()
     except asyncio.CancelledError:
-        proc.terminate()
+        _stop(proc, signal.SIGTERM, group)
         try:
             await asyncio.wait_for(proc.wait(), timeout=10)
         except asyncio.TimeoutError:
-            proc.kill()
+            _stop(proc, signal.SIGKILL if hasattr(signal, "SIGKILL") else signal.SIGTERM, group)
             await proc.wait()
         raise
     if exit_code not in ok_exit_codes:
         raise _cli_failed(exit_code, list(tail))
     return {"exit_code": exit_code, "tail": list(tail), "output_log": str(output_log)}
+
+
+def _stop(proc: "asyncio.subprocess.Process", sig: int, group: bool) -> None:
+    """終止子行程；`group` 為真時整個行程群組一起終止（含孫行程）。行程已結束就什麼都不做。"""
+    try:
+        if group:
+            os.killpg(proc.pid, sig)
+        elif sig == signal.SIGTERM or not hasattr(signal, "SIGKILL"):
+            proc.terminate()
+        else:
+            proc.kill()
+    except ProcessLookupError:
+        pass
 
 
 def _cli_failed(exit_code: int, tail: list[str]) -> ServiceError:
@@ -430,9 +456,12 @@ def make_verify_executor(
     return execute
 
 
-def build_executors(volume: VolumeLayout, store: JobStore) -> dict[str, Executor]:
-    """九種任務類型對應的執行函式。"""
+def build_executors(volume: VolumeLayout, store: JobStore, prepare_min_free_gib: float = 15.0) -> dict[str, Executor]:
+    """十種任務類型對應的執行函式。"""
+    from src.service.jobs.prepare_executor import make_prepare_executor  # 該模組要用到本模組的 run_cli，延遲匯入避免循環
+
     executors: dict[str, Executor] = {t: make_flat_executor(t, store) for t in FLAT_TYPES}
     executors.update({t: make_pano_executor(t, volume, store) for t in PANO_MODES})
     executors["pano_verify"] = make_verify_executor(volume, store)
+    executors["pano_prepare"] = make_prepare_executor(volume, store, min_free_gib=prepare_min_free_gib)
     return executors

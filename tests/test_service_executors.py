@@ -292,10 +292,10 @@ class TestPanoArgv(VolumeCase):
         self.assertEqual(env["PANO_STATE_DIR"], str(self.volume.pano_state_dir))
         self.assertEqual(env["PYTHONIOENCODING"], "utf-8")
 
-    def test_build_executors_covers_all_nine_types(self):
+    def test_build_executors_covers_all_ten_types(self):
         executors = build_executors(self.volume, self.store)
-        self.assertEqual(len(executors), 9)
-        self.assertEqual(set(executors), set(FLAT_TYPES) | set(PANO_MODES) | {"pano_verify"})
+        self.assertEqual(len(executors), 10)
+        self.assertEqual(set(executors), set(FLAT_TYPES) | set(PANO_MODES) | {"pano_verify", "pano_prepare"})
 
 
 FAKE_CLI = textwrap.dedent('''

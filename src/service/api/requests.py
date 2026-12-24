@@ -10,6 +10,8 @@ from typing import Annotated, Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
+from src.service.prepare import PROJECT_PATTERN
+
 DateStr = Annotated[str, StringConstraints(pattern=r"^\d{4}-\d{2}-\d{2}$")]
 UuidStr = Annotated[
     str, StringConstraints(pattern=r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
@@ -107,3 +109,38 @@ class PanoVerifyIn(InputRef):
     collection_id: UuidStr = Field(..., description="伺服器上要驗證的序列 ID（UUID）")
     heading_tol: float = Field(1.0, ge=0, le=180, description="方位角容許的角度誤差（度，已考量 0° 與 360° 相連）")
     tile_sample: int = Field(20, ge=0, le=500, description="抽查幾張照片的圖磚（網頁縮放瀏覽用的小圖塊）是否可讀；0 表示不抽查")
+
+
+class PanoPrepareIn(Strict):
+    """360 前處理：把原始影片抽成全景照片、算位置與方位角、寫入中繼資料並凍結。
+
+    沒有 `direction_confirmed` 欄位：方向確認只能走 `POST /pano/prepare/{job_id}/continue`。
+    """
+
+    project: str = Field(
+        ..., pattern=PROJECT_PATTERN.pattern,
+        description="專案名稱：同時是 `video/<專案>/`（原始影片）與 `output/prepare/<專案>/`（輸出）的資料夾名",
+    )
+    insv: list[str] = Field(
+        ..., min_length=1, max_length=8,
+        description="原始 `.insv` 檔名（依時間順序），放在 `video/<專案>/` 內；只收檔名，不收路徑",
+    )
+    mp4: str = Field(..., description="Studio 匯出的整段全景 `.mp4` 檔名（方向鎖定必須關閉），放在 `video/<專案>/` 內")
+    gpx: Optional[str] = Field(None, description="選用：外部 `.gpx` 檔名，只與內嵌 GPS 比對，不參與計算")
+    sequence_id: Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_.-]{1,64}$")] = Field(
+        ..., description="寫進 `records.jsonl` 的序列識別。上傳後不得重產資料，需要重做就用新的 ID 與新的專案名稱"
+    )
+    sequence_title: str = Field(..., min_length=1, max_length=200, description="序列標題，上傳後顯示在平台上")
+    interval_sec: float = Field(1.0, gt=0, le=60, description="選幀間隔（秒）；預設 1 秒抽一張")
+    min_move_m: Optional[float] = Field(None, ge=0, description="距離上一張不足這個公尺數就略過；不給則用模組預設")
+    dry_run: bool = Field(True, description="預設 true：只列出將執行的步驟與前置檢查結果，不執行也不寫檔。要真正開始必須明確傳 false。")
+
+
+class PanoPrepareContinueIn(Strict):
+    direction_confirmed: bool = Field(
+        ...,
+        description=(
+            "必須明確傳 `true`，表示你已看過方向檢查圖並確認『畫面中央是車頭』（前進時前方物體變大、向兩側擴張）。"
+            "方向錯的照片會被寫進檔內中繼資料並上傳"
+        ),
+    )

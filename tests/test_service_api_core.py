@@ -127,7 +127,7 @@ class TestStartupChecks(ApiCase):
                 pass
         self.assertEqual(ctx.exception.code, VOLUME_NOT_MOUNTED)
 
-    def test_default_executors_cover_all_nine_job_types(self):
+    def test_default_executors_cover_all_ten_job_types(self):
         app = create_app(self.config, check_mount=False, probe=_fake_probe)  # 不注入 executors：用真實的
         with TestClient(app) as client:
             self.assertEqual(set(client.app.state.service.manager._executors), set(JOB_TYPES))

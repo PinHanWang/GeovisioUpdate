@@ -101,6 +101,11 @@ class TestPreparedAsPanoSource(Base):
         self.assertEqual(self.code_of(self.volume.resolve_batch, "pano", batch="PROJ"), PREPARE_NOT_FROZEN)
         self.assertEqual(self.volume.list_batches("pano"), {"input": [], "images": []})
 
+    def test_a_project_still_in_progress_without_pano_out_is_not_frozen_either(self):
+        (self.volume.prepare_root / "proj" / "geo").mkdir(parents=True)  # 停在方向確認：只有前面步驟的輸出
+        self.assertEqual(self.code_of(self.volume.resolve_batch, "pano", batch="proj"), PREPARE_NOT_FROZEN)
+        self.assertEqual(self.code_of(self.volume.resolve_batch, "pano", batch="nope"), BATCH_NOT_FOUND)
+
     def test_frozen_projects_are_listed_for_pano_only(self):
         make_prepared(self.volume, "proj")
         (self.root / "input" / "pano" / "other").mkdir()

@@ -37,7 +37,7 @@ class TestDocsCoverage(unittest.TestCase):
         }
 
     def test_every_operation_has_a_doc_entry_and_vice_versa(self):
-        self.assertEqual(len(self.operations), 27)
+        self.assertEqual(len(self.operations), 31)
         self.assertEqual(set(self.operations), set(ENDPOINTS))
 
     def test_every_operation_has_summary_and_description(self):
@@ -56,7 +56,10 @@ class TestDocsCoverage(unittest.TestCase):
                 self.assertNotIn(ok["description"], GENERIC)
 
     def test_success_responses_have_an_example_or_a_model(self):
-        no_example_needed = {("get", "/jobs/{job_id}/logs"), ("get", "/jobs/{job_id}/artifacts/{name}")}
+        no_example_needed = {
+            ("get", "/jobs/{job_id}/logs"), ("get", "/jobs/{job_id}/artifacts/{name}"),
+            ("get", "/pano/prepare/{project}/direction-check/{name}"),  # 回傳圖片，沒有 JSON 範例
+        }
         for key, op in self.operations.items():
             if key in no_example_needed:
                 continue

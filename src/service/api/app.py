@@ -14,7 +14,7 @@ from fastapi import FastAPI
 
 from src.service.api.errors import register_error_handlers
 from src.service.api.openapi_docs import APP_DESCRIPTION, TAGS, apply_docs
-from src.service.api.routers import batches, flat, jobs, pano, system
+from src.service.api.routers import batches, flat, jobs, pano, prepare, system
 from src.service.api.state import API_PREFIX, Probe, ServiceState
 from src.service.jobs.executors import build_executors
 from src.service.jobs.manager import Executor, JobManager
@@ -46,7 +46,8 @@ def create_app(
         store = JobStore(volume)
         manager = JobManager(
             store,
-            executors if executors is not None else build_executors(volume, store),
+            executors if executors is not None
+            else build_executors(volume, store, prepare_min_free_gib=service_config.prepare_min_free_gib),
             write_concurrency=service_config.write_concurrency,
             read_concurrency=service_config.read_concurrency,
         )
@@ -75,6 +76,7 @@ def create_app(
     app.include_router(batches.router, prefix=API_PREFIX)
     app.include_router(flat.router, prefix=API_PREFIX)
     app.include_router(pano.router, prefix=API_PREFIX)
+    app.include_router(prepare.router, prefix=API_PREFIX)
     app.include_router(jobs.router, prefix=API_PREFIX)
 
     # 說明文字集中在 openapi_docs.py，產生規格時套用（只套用一次）

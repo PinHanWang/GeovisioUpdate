@@ -17,6 +17,7 @@ from fastapi.responses import JSONResponse
 
 from src.config.app_config import AppConfig
 from src.pano import guards
+from src.service import prepare
 from src.service.api.state import ServiceState, get_state, require_api_key
 
 public_router = APIRouter(tags=["服務與設定"])
@@ -86,7 +87,11 @@ async def ready(state: ServiceState = Depends(get_state)) -> JSONResponse:
     checks["geovisio_url_set"] = {"ok": bool(app_config.environment.geovisio_url)}
 
     ok = all(c["ok"] for c in checks.values())
-    return JSONResponse(status_code=200 if ok else 503, content={"ready": ok, "checks": checks})
+    # 360 前處理的工具（ffmpeg 等）只供參考，不影響 ready：平面與 360 上傳不需要它們
+    return JSONResponse(
+        status_code=200 if ok else 503,
+        content={"ready": ok, "checks": checks, "prepare_tools": prepare.tool_status()},
+    )
 
 
 @router.get("/config", summary="生效設定（已遮蔽機密）與護欄狀態")

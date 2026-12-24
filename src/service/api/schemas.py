@@ -55,3 +55,17 @@ class EventsOut(BaseModel):
 class ArtifactOut(BaseModel):
     name: str = Field(..., description="產出檔案的檔名")
     size: int = Field(..., description="檔案大小（位元組）")
+
+
+class DirectionCheckItem(BaseModel):
+    name: str = Field(..., description="檢查圖檔名，格式 `pair<組>_<a|b>_<front|full>.jpg`")
+    pair: int = Field(..., description="第幾組：每組是速度最高處、相隔約 3 秒的兩個影格")
+    role: str = Field(..., description="`a` 是較早的影格，`b` 是約 3 秒後的影格")
+    variant: str = Field(..., description="`front` 是畫面中央 1/4 寬的裁切（看車頭方向用）；`full` 是整張縮成 1920×960")
+    size_bytes: int = Field(..., description="檔案大小（位元組）")
+
+
+class DirectionCheckList(BaseModel):
+    project: str = Field(..., description="專案名稱")
+    count: int = Field(..., description="檢查圖張數")
+    items: list[DirectionCheckItem] = Field(..., description="檢查圖，依組別排序；用 `GET .../direction-check/{name}` 取得圖片")

@@ -3,6 +3,8 @@
 1. 同一行程內以 asyncio 執行；每個任務一個 `asyncio.Task`。
 2. 寫入類任務搶寫入鎖（預設同時 1 個，其餘 FIFO 排隊）；唯讀任務搶讀取鎖（預設上限 2）。
    原因：正式機 api-gunicorn 是單執行緒。
+   360 前處理（`pano_prepare`，真正執行時）另有自己的鎖（同時 1 個）：它吃 CPU 與磁碟、不寫 GeoVisio，
+   所以不與上傳互相排隊。
 3. 取消是協作式的 `asyncio` 取消；上傳可續傳，取消是安全的。
 4. 關閉服務（SIGTERM）時停止收新任務、取消進行中的任務並標為 `interrupted`。
 5. 啟動時把上次停在 `queued`／`running` 的任務標為 `interrupted`；`resume` 建立新任務接續。
@@ -69,6 +71,7 @@ class JobManager:
         self._executors = dict(executors)
         self._write_sem = asyncio.Semaphore(write_concurrency)  # asyncio.Semaphore 依等待順序喚醒，即 FIFO
         self._read_sem = asyncio.Semaphore(read_concurrency)
+        self._prepare_sem = asyncio.Semaphore(1)
         self._jobs: dict[str, Job] = {}
         self._tasks: dict[str, asyncio.Task] = {}
         self._shutting_down = False
@@ -175,7 +178,12 @@ class JobManager:
     # ---- 執行 ----
 
     async def _run(self, job: Job) -> None:
-        semaphore = self._write_sem if job.needs_write_lock else self._read_sem
+        if job.needs_write_lock:
+            semaphore = self._write_sem
+        elif job.needs_prepare_lock:
+            semaphore = self._prepare_sem
+        else:
+            semaphore = self._read_sem
         log_handler: Optional[logging.Handler] = None
         token = CURRENT_JOB.set(job.id)
         try:

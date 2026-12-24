@@ -281,11 +281,12 @@ class VolumeLayout:
         )
 
     def _raise_if_unfrozen_prepare_named(self, ref: str) -> None:
-        """名稱找不到任何來源時，若其實有同名但尚未凍結的前處理輸出，給明確的錯誤而不是「找不到」。"""
+        """名稱找不到任何來源時，若 `output/prepare/` 有同名的專案（前處理進行中，或停在方向確認），
+        給明確的錯誤而不是「找不到」。能走到這裡的專案一定尚未凍結（已凍結的已列入來源）。"""
         if not self.prepare_root.is_dir():
             return
         for entry in self.prepare_root.iterdir():
-            if entry.name.casefold() == ref.casefold() and (entry / PREPARED_PANO_DIR).is_dir():
+            if entry.is_dir() and entry.name.casefold() == ref.casefold():
                 self._raise_not_frozen(entry.name)
 
     def _locate_for_kind(

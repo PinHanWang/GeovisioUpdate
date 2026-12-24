@@ -28,7 +28,9 @@ WRITE_TYPES = frozenset({
 })
 # 唯讀的任務類型，可並行
 READ_TYPES = frozenset({"pano_verify"})
-JOB_TYPES = WRITE_TYPES | READ_TYPES
+# 360 前處理（影片 → 照片）：吃 CPU 與磁碟、不寫 GeoVisio。有自己的鎖（同時只跑 1 個），不與上傳互相排隊
+PREPARE_TYPES = frozenset({"pano_prepare"})
+JOB_TYPES = WRITE_TYPES | READ_TYPES | PREPARE_TYPES
 
 
 def request_fingerprint(job_type: str, params: dict[str, Any], resumed_from: Optional[str]) -> str:
@@ -81,6 +83,11 @@ class Job:
     def needs_write_lock(self) -> bool:
         """寫入類任務要搶寫入鎖。`dry_run`（預設為真）不送寫入請求，視為唯讀。"""
         return self.type in WRITE_TYPES and not self.params.get("dry_run", True)
+
+    @property
+    def needs_prepare_lock(self) -> bool:
+        """真正執行的前處理要搶前處理鎖；預演（預設）只做檢查，不搶鎖。"""
+        return self.type in PREPARE_TYPES and not self.params.get("dry_run", True)
 
     def to_dict(self) -> dict[str, Any]:
         return {
