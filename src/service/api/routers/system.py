@@ -55,7 +55,7 @@ def mask_config(node: Any) -> Any:
     return node
 
 
-@public_router.get("/health", summary="存活檢查（免金鑰）")
+@public_router.get("/health", summary="健康檢查（免金鑰）")
 async def health() -> dict[str, str]:
     return {"status": "ok"}
 

@@ -82,14 +82,14 @@ async def list_artifacts(job_id: str, state: ServiceState = Depends(get_state)) 
     return [{"name": p.name, "size": p.stat().st_size} for p in sorted(folder.iterdir()) if p.is_file()]
 
 
-@router.get("/jobs/{job_id}/artifacts/{name}", summary="下載單一產物")
+@router.get("/jobs/{job_id}/artifacts/{name}", summary="下載單一產出檔案")
 async def download_artifact(job_id: str, name: str, state: ServiceState = Depends(get_state)) -> FileResponse:
     state.manager.get(job_id)
     folder = state.store.artifacts_dir(job_id)
     path = folder / name
     # 只接受單層檔名：拒絕任何路徑分隔、`..` 與不存在的檔案
     if name in ("", ".", "..") or "/" in name or "\\" in name or not path.is_file():
-        raise ServiceError(JOB_NOT_FOUND, f"找不到產物: {name}", http_status=404)
+        raise ServiceError(JOB_NOT_FOUND, f"找不到產出檔案: {name}", http_status=404)
     return FileResponse(path, filename=name)
 
 

@@ -1,6 +1,6 @@
 # Docker 部署手冊（上傳 API）
 
-> 適用：上傳 API（`src/service`），映像 `geovisio-uploader:V2.19.0`。設計見 [上傳API服務設計](../plans/2026-12-23-上傳API服務設計.md)。
+> 適用：上傳 API（`src/service`），映像檔 `geovisio-uploader:V2.19.0`。設計見 [上傳API服務設計](../plans/2026-12-23-上傳API服務設計.md)。
 > 環境：Windows 11＋Docker Desktop（WSL2 後端，Linux 容器）。容器**不常駐**，需要上傳時才啟動。
 
 ## 1. 它是什麼
@@ -8,13 +8,13 @@
 一個 FastAPI 服務，用 Swagger 網頁操作上傳，取代在命令列執行 `python -m src.main`。
 
 - 平面上傳與回填（交工、標準兩種輸入）、360 上傳與後補、360 逐張驗證，共 27 個端點。
-- **所有寫入請求一律回 `202` 與 `job_id`**；`dry_run` 預設 `true`（只預覽，不寫入）。
+- **所有寫入請求一律回傳 `202` 與 `job_id`**；`dry_run` 預設 `true`（只預覽，不寫入）。
 - 檔案不經由 API 上傳：把檔案放進主機的 volume 資料夾，API 只收批次名稱或路徑。
 
 ## 2. 每台機器的部署清單
 
 1. 安裝 Docker Desktop（WSL2 後端）。
-2. 取得映像：建置機執行 `docker save -o geovisio-uploader-V2.19.0.tar geovisio-uploader:V2.19.0`（約 120 MB），搬到目標機器後 `docker load -i geovisio-uploader-V2.19.0.tar`。
+2. 取得映像檔：建置機執行 `docker save -o geovisio-uploader-V2.19.0.tar geovisio-uploader:V2.19.0`（約 120 MB），搬到目標機器後 `docker load -i geovisio-uploader-V2.19.0.tar`。
 3. 建立主機 volume 資料夾（建議放在 F 槽，例如 `F:\geovisio_volume`）。
 4. 複製 `docker-compose.yml` 與 `.env.example` 到同一個資料夾，把 `.env.example` 改名為 `.env`，填入：
    - `SERVICE_API_KEY`：自訂一組長的隨機字串。**未設定服務拒絕啟動。**
@@ -23,9 +23,9 @@
    - `DATABASE_URL`：`postgresql://…@192.168.61.1:5446/geovisio`（去重與回填需要）。
    - `ENABLE_AUTH=true` 與 `GEOVISIO_API_TOKEN`（正式機需要認證）。
 5. 確認這台機器連得到 `192.168.61.1:3000` 與 `:5446`。
-6. `docker compose up -d --wait`，再開 `http://localhost:8000/api/v1/ready` 檢查（需金鑰，見下）。
+6. `docker compose up -d --wait`，再開 `http://localhost:8000/docs`，按 **Authorize** 輸入金鑰後呼叫 `GET /ready` 檢查（瀏覽器網址列無法帶金鑰標頭，所以不能直接開 `/ready`）。
 
-> **`.env` 含正式環境機密，絕不放進映像、不提交到 git。** `.dockerignore` 已排除。
+> **`.env` 含正式環境機密，絕不放進映像檔、不提交到 git。** `.dockerignore` 已排除。
 
 ## 3. Volume 結構與放檔
 
@@ -40,7 +40,7 @@ HOST_VOLUME_DIR/
 ├── images/                   影像（容器內唯讀）
 │   ├── tms/                  {KeyName}.jpg 放同一層
 │   ├── standard/             {keyname}.jpg 放同一層
-│   └── pano/<專案>/          360 全景 JPG
+│   └── pano/<批次>/          360 全景 JPG
 ├── state/jobs/<任務ID>/      任務狀態、事件、日誌、處理結果
 ├── state/pano/               360 續傳狀態（位置固定，API 不能指定）
 ├── output/reports/
@@ -57,13 +57,13 @@ HOST_VOLUME_DIR/
 2. 開 `http://localhost:8000/docs`，右上角 **Authorize** 輸入 `SERVICE_API_KEY`。
 3. `POST /batches/validate` 預檢（副檔名、keyname 與影像是否對得上、檔案是否還在複製）。
 4. `POST /standard/uploads`（或 `/tms/uploads`、`/pano/uploads`）：**先用預設的 `dry_run: true`**，看 `GET /jobs/{id}` 的 `result.plan`（每個序列會新建、續傳或略過、各幾張）。
-5. 確認無誤後，同樣的請求改 `dry_run: false` 真正上傳。
+5. 確認無誤後，同樣的請求改 `dry_run: false` 正式上傳。
 6. 輪詢 `GET /jobs/{id}`（`progress`）、`GET /jobs/{id}/events`、`GET /jobs/{id}/logs`。
 7. 用完 `docker compose down`。狀態都在 volume，下次啟動可直接 `POST /jobs/{id}/resume`。
 
-360 真實上傳（`dry_run: false`）需要 `confirm_target`（須與設定的網址完全相同）與非空的 `title_prefix`，不通過會立刻回 `422 GUARD_REJECTED`，`details.guard` 指出哪一道護欄。**360 的真實上傳必須由使用者明確同意。**
+360 正式上傳（`dry_run: false`）需要 `confirm_target`（須與設定的網址完全相同）與非空的 `title_prefix`，不通過會立刻回傳 `422 GUARD_REJECTED`，`details.guard` 指出哪一道護欄。**360 的正式上傳會影響正式環境，執行前須先取得負責人同意。**
 
-## 5. 中斷與續傳
+## 5. 中斷與接續
 
 - 上傳中途 `docker compose stop`（或電腦關機）：進行中與排隊的任務會標成 `interrupted`（約 2 秒內完成）。
 - 重新啟動後 `POST /jobs/{id}/resume` 建立新任務接續，**已上傳的不會重傳**（平面靠資料庫去重；360 靠狀態檔）。
@@ -87,16 +87,16 @@ HOST_VOLUME_DIR/
 
 | 項目 | 結果 |
 |---|---|
-| 映像 | 572 MB；`docker save` 後 tar 120 MB；`save` → 移除映像 → `load` → `up` 正常 |
+| 映像檔 | 572 MB；`docker save` 後 tar 120 MB；`save` → 移除映像檔 → `load` → `up` 正常 |
 | 容器內身分 | `uid=1000(app)`，非 root；`exiftool 13.25`；時區 `Asia/Taipei` |
-| 映像內容 | 沒有 `.env`、`data/`、`tests/`、`docs/` |
-| 嵌套唯讀掛載 | 可行。`input/`、`images/` 無法寫入（`Read-only file system`）；主機端會自動建出空資料夾 |
+| 映像檔內容 | 沒有 `.env`、`data/`、`tests/`、`docs/` |
+| 巢狀唯讀掛載 | 可行。`input/`、`images/` 無法寫入（`Read-only file system`）；主機端會自動建出空資料夾 |
 | 非 root 寫入 Windows 掛載資料夾 | 可行。`state/`、`logs/`、`output/` 都可寫，主機端看得到 |
 | 啟動檢查 | `/volume` 是掛載點；`/ready` 全項通過 |
 | 讀取速度 | Windows 掛載資料夾每次 `stat` 約 6 毫秒（原生磁碟約 0.13 毫秒）。已改用單次 `scandir`：1000 張影像預檢 17.6 秒 → 3.4 秒（含 3 秒穩定檢查）、批次列表 6.4 秒 → 0.08 秒 |
-| 預演（1000 張） | 容器內端到端成功，產出計畫 `create`、1000 張、零寫入請求 |
+| 預演（1000 張） | 容器內端對端成功，產出計畫 `create`、1000 張、零寫入請求 |
 | 中途停止 | `docker compose stop` 2 秒完成；任務寫成 `interrupted`；重啟後 `resume` 建立新任務；`cancel` 正常 |
-| Linux 測試 | 容器內 192 個測試通過，含 Windows 上跳過的符號連結與區分大小寫測試 |
+| Linux 測試 | 容器內 192 個測試通過，含 Windows 上略過的符號連結與區分大小寫測試 |
 | 機密外洩掃描 | volume 全部檔案、`/config` 回應、容器日誌都不含服務金鑰 |
 | 另一台 Windows 機器完整跑一次 | **尚未做**（需要實機） |
 

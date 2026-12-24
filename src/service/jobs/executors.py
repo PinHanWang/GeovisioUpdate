@@ -223,7 +223,7 @@ def make_flat_executor(job_type: str, store: Optional[JobStore] = None) -> Execu
         if pipeline.collection_semantics_failures:
             result["collection_semantics_failures"] = list(pipeline.collection_semantics_failures)
 
-        # outcome：ok＝全部成功；partial＝有成功也有失敗（仍可用 resume 補齊）；failed＝至少一個序列且全部失敗
+        # outcome：ok＝全部成功；partial＝有成功也有失敗（任務仍是 succeeded，重新送出同一個請求即可補齊）；failed＝至少一個序列且全部失敗
         if failed and not succeeded:
             outcome = "failed"
         elif failed:
@@ -232,7 +232,7 @@ def make_flat_executor(job_type: str, store: Optional[JobStore] = None) -> Execu
             outcome = "ok"
         result["outcome"] = outcome
         if failed:
-            warnings.append({"code": "SEQUENCES_FAILED", "message": f"{failed} 個序列失敗，詳見 events 與日誌；可用 resume 接續"})
+            warnings.append({"code": "SEQUENCES_FAILED", "message": f"{failed} 個序列失敗，詳見 events 與日誌；排除原因後重新送出同一個請求即可補齊（已上傳的不會重傳）"})
 
         if store is not None:
             _write_flat_artifacts(store, job, result, pipeline)

@@ -13,6 +13,7 @@ from typing import Optional
 from fastapi import FastAPI
 
 from src.service.api.errors import register_error_handlers
+from src.service.api.openapi_docs import APP_DESCRIPTION, TAGS, apply_docs
 from src.service.api.routers import batches, flat, jobs, pano, system
 from src.service.api.state import API_PREFIX, Probe, ServiceState
 from src.service.jobs.executors import build_executors
@@ -22,15 +23,6 @@ from src.service.service_config import ServiceConfig
 from src.service.volume import VolumeLayout
 
 SHUTDOWN_GRACE_SECONDS = 60.0
-
-DESCRIPTION = """
-把 GeoVisio 街景影像上傳做成後端 API。
-
-- **所有寫入類請求一律回 `202` 與 `job_id`**（含預演）；用 `GET /jobs/{id}` 查進度。
-- **`dry_run` 預設為 `true`**：只預覽不寫入。要真正執行必須明確傳 `false`。
-- 認證：右上角 **Authorize** 輸入 `X-API-Key`。
-"""
-
 
 def create_app(
     config: Optional[ServiceConfig] = None,
@@ -73,7 +65,8 @@ def create_app(
     app = FastAPI(
         title="GeoVisio 上傳 API",
         version="1.0.0",
-        description=DESCRIPTION,
+        description=APP_DESCRIPTION,
+        openapi_tags=TAGS,
         lifespan=lifespan,
     )
     register_error_handlers(app)
@@ -83,4 +76,17 @@ def create_app(
     app.include_router(flat.router, prefix=API_PREFIX)
     app.include_router(pano.router, prefix=API_PREFIX)
     app.include_router(jobs.router, prefix=API_PREFIX)
+
+    # 說明文字集中在 openapi_docs.py，產生規格時套用（只套用一次）
+    original_openapi = app.openapi
+    state = {"applied": False}
+
+    def documented_openapi() -> dict:
+        schema = original_openapi()
+        if not state["applied"]:
+            apply_docs(schema)
+            state["applied"] = True
+        return schema
+
+    app.openapi = documented_openapi  # type: ignore[method-assign]
     return app

@@ -39,28 +39,32 @@ class InputRef(Strict):
 class Features(Strict):
     """只接受白名單內的布林，沒填的維持設定檔的值。"""
 
-    enable_semantics_upload: Optional[bool] = None
-    enable_annotations_upload: Optional[bool] = None
-    enable_keyname_semantic: Optional[bool] = None
-    enable_ai_percentage_semantic: Optional[bool] = None
-    enable_heading_calculation: Optional[bool] = None
-    enable_collection_semantics_upload: Optional[bool] = None
-    overwrite_existing_semantics: Optional[bool] = None
-    overwrite_existing_annotations: Optional[bool] = None
+    enable_semantics_upload: Optional[bool] = Field(None, description="寫入照片的語意標籤（速度、AI 信心度等）")
+    enable_annotations_upload: Optional[bool] = Field(None, description="寫入辨識框")
+    enable_keyname_semantic: Optional[bool] = Field(None, description="在語意標籤中加上 `keyname`")
+    enable_ai_percentage_semantic: Optional[bool] = Field(None, description="在語意標籤中加上 AI 信心度")
+    enable_heading_calculation: Optional[bool] = Field(None, description="依軌跡計算並寫入方位角")
+    enable_collection_semantics_upload: Optional[bool] = Field(None, description="寫入序列層級的語意標籤（專案、車種、日期等）")
+    overwrite_existing_semantics: Optional[bool] = Field(None, description="已有的語意標籤與新值不同時，是否覆寫")
+    overwrite_existing_annotations: Optional[bool] = Field(None, description="已有的辨識框與新值不同時，是否覆寫")
 
 
 DRY_RUN_HELP = "預設 true：只預覽不寫入。要真正執行必須明確傳 false。"
 
 
 class BatchValidateIn(BatchRef):
-    kind: Literal["tms", "standard", "pano"]
-    need_images: bool = True
+    kind: Literal["tms", "standard", "pano"] = Field(..., description="批次種類：`tms`（交工 CSV）、`standard`（標準 JSONL）、`pano`（360 全景）")
+    need_images: bool = Field(True, description="是否檢查影像。回填與 360 補寫不需要影像時設為 `false`")
 
 
 class _FlatUpload(BatchRef):
-    project_name: Optional[str] = None
-    specified_dates: Optional[list[DateStr]] = Field(None, description="只處理這些日期（YYYY-MM-DD）")
-    cutoff_date: Optional[DateStr] = None
+    project_name: Optional[str] = Field(None, description="專案名稱，寫進序列的 `project` 屬性；不填則用設定檔的值")
+    specified_dates: Optional[list[DateStr]] = Field(
+        None, description="只處理這些日期（YYYY-MM-DD）。優先於 `cutoff_date`；不給（或給空陣列）就不篩日期"
+    )
+    cutoff_date: Optional[DateStr] = Field(
+        None, description="略過比這一天更早的日期，只處理這一天（含）以後的資料（YYYY-MM-DD）；不給就不篩選"
+    )
     use_upload_set: bool = Field(False, description="使用 UploadSet API（預設關閉）")
     features: Optional[Features] = None
     dry_run: bool = Field(True, description=DRY_RUN_HELP)
@@ -83,7 +87,7 @@ class PanoUploadIn(BatchRef):
     title_prefix: Optional[str] = Field(None, description="dry_run=false 時必填且非空")
     confirm_target: Optional[str] = Field(None, description="dry_run=false 時必填，須與設定的 GeoVisio 網址相同")
     limit: int = Field(100, ge=1, le=100, description="本次最多處理張數")
-    concurrency: Literal[1, 2] = 1
+    concurrency: Literal[1, 2] = Field(1, description="上傳並行數，只能是 1 或 2（上限由護欄固定）")
     dry_run: bool = Field(True, description=DRY_RUN_HELP)
 
 
@@ -96,10 +100,10 @@ class PanoBackfillIn(InputRef):
 
 class PanoVisibilityIn(PanoBackfillIn):
     visible: bool = Field(..., description="目標可見度")
-    confirm_publish: bool = Field(False, description="visible=true（公開）時必須為 true")
+    confirm_publish: bool = Field(False, description="真正執行（`dry_run: false`）且 `visible` 為 true（公開）時必須為 true；預演不需要")
 
 
 class PanoVerifyIn(InputRef):
-    collection_id: UuidStr
-    heading_tol: float = Field(1.0, ge=0, le=180)
-    tile_sample: int = Field(20, ge=0, le=500)
+    collection_id: UuidStr = Field(..., description="伺服器上要驗證的序列 ID（UUID）")
+    heading_tol: float = Field(1.0, ge=0, le=180, description="方位角容許的角度誤差（度，已考量 0° 與 360° 相連）")
+    tile_sample: int = Field(20, ge=0, le=500, description="抽查幾張照片的切片（網頁縮放瀏覽用的圖塊）是否可讀；0 表示不抽查")
