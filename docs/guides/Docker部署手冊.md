@@ -7,7 +7,7 @@
 
 一個 FastAPI 服務，用 Swagger 網頁操作上傳，取代在命令列執行 `python -m src.main`。
 
-- 平面上傳與回填（交工、標準兩種輸入）、360 上傳與後補、360 逐張驗證，共 27 個端點。
+- 平面上傳與回填（交工、標準兩種輸入）、360 上傳與後補、360 逐張驗證，360 影片前處理（影片轉照片，需要 `ffmpeg`），共 31 個端點。
 - **所有寫入請求一律回傳 `202` 與 `job_id`**；`dry_run` 預設 `true`（只預覽，不寫入）。
 - 檔案不經由 API 上傳：把檔案放進主機的 volume 資料夾，API 只收批次名稱或路徑。
 
@@ -23,7 +23,8 @@
    - `DATABASE_URL`：`postgresql://…@192.168.61.1:5446/geovisio`（去重與回填需要）。
    - `ENABLE_AUTH=true` 與 `GEOVISIO_API_TOKEN`（正式機需要認證）。
 5. 確認這台機器連得到 `192.168.61.1:3000` 與 `:5446`。
-6. `docker compose up -d --wait`，再開 `http://localhost:8000/docs`，按 **Authorize** 輸入金鑰後呼叫 `GET /ready` 檢查（瀏覽器網址列無法帶金鑰標頭，所以不能直接開 `/ready`）。
+6. **（要做 360 影片前處理才需要）** 影片放在 `HOST_VOLUME_DIR/video/<專案>/`，或在 `.env` 設 `HOST_VIDEO_DIR` 指向別的固定磁碟（底下放專案資料夾）。**抽取式磁碟（相機記憶卡、部分外接碟）Docker 無法掛載**，掛進去是空的；先複製到固定磁碟。見第 3 節。
+7. `docker compose up -d --wait`，再開 `http://localhost:8000/docs`，按 **Authorize** 輸入金鑰後呼叫 `GET /ready` 檢查（瀏覽器網址列無法帶金鑰標頭，所以不能直接開 `/ready`）。
 
 > **`.env` 含正式環境機密，絕不放進映像檔、不提交到 git。** `.dockerignore` 已排除。
 
@@ -37,6 +38,7 @@ HOST_VOLUME_DIR/
 │   ├── tms/                  交工 CSV（.csv）
 │   ├── standard/             標準 JSONL（.jsonl、.json）
 │   └── pano/                 360：records.jsonl、records_annotated.jsonl
+├── video/                    360 前處理的原始影片與 .insv（容器內唯讀；每個專案一個子資料夾）
 ├── images/                   影像（容器內唯讀）
 │   ├── tms/                  {KeyName}.jpg 放同一層
 │   ├── standard/             {keyname}.jpg 放同一層
@@ -44,12 +46,17 @@ HOST_VOLUME_DIR/
 ├── state/jobs/<任務ID>/      任務狀態、事件、日誌、處理結果
 ├── state/pano/               360 續傳狀態（位置固定，API 不能指定）
 ├── output/reports/
+├── output/prepare/<專案>/    360 前處理的輸出（可寫；凍結後可直接當 360 上傳的批次）
 └── logs/                     服務日誌、處理結果 CSV
 ```
 
 **每一批一個子資料夾，輸入與影像同名**（例如 `input/standard/b1/` 與 `images/standard/b1/`），之後 API 只要填 `"batch": "b1"`。也可以只放單一檔案 `input/tms/b1.csv`。名稱可以帶副檔名（`b2.csv` 與 `b2` 一樣）。
 
 影像放進 volume 要複製或搬移；**建議搬移**（複製佔雙倍空間）。
+
+**影片（360 前處理）不必放進 volume**：在 `.env` 設 `HOST_VIDEO_DIR`，容器以**唯讀**掛載它（`/volume/video`），不複製幾十 GB。沒設定時用 `HOST_VOLUME_DIR/video`。
+
+> **為什麼不是 `input/video`：** `input/` 本身是唯讀掛載，Docker 無法在唯讀的上層建立巢狀掛載點，容器會啟動失敗（`mkdirat ... read-only file system`）。所以 `video/` 與 `input/` 平行。
 
 ## 4. 使用流程
 
@@ -62,6 +69,8 @@ HOST_VOLUME_DIR/
 7. 用完 `docker compose down`。狀態都在 volume，下次啟動可直接 `POST /jobs/{id}/resume`。
 
 360 正式上傳（`dry_run: false`）需要 `confirm_target`（須與設定的網址完全相同）與非空的 `title_prefix`，不通過會立刻回傳 `422 GUARD_REJECTED`，`details.guard` 指出哪一道護欄。**360 的正式上傳會影響正式環境，執行前須先取得負責人同意。**
+
+360 影片前處理（`POST /pano/prepare`）的流程見 [上傳API操作手冊](上傳API操作手冊.md) 教學八：預演 → 開始（抽幀，整段約 1.5 小時）→ 看方向檢查圖 → 確認 → 凍結 → 用同一個專案名稱上傳。
 
 ## 5. 中斷與接續
 
@@ -100,9 +109,24 @@ HOST_VOLUME_DIR/
 | 機密外洩掃描 | volume 全部檔案、`/config` 回應、容器日誌都不含服務金鑰 |
 | 另一台 Windows 機器完整跑一次 | **尚未做**（需要實機） |
 
+### 2026-12-24 補充實測（360 前處理）
+
+| 項目 | 結果 |
+|---|---|
+| 映像檔大小 | 加裝 `ffmpeg` 後 **572 MB → 1.2 GB**（`ffmpeg` 7.1.6） |
+| 影片掛載 | `HOST_VIDEO_DIR` 與預設的 `HOST_VOLUME_DIR/video` 兩種都實測可行：唯讀（寫入回 `Read-only file system`）、`app` 身分、`output/prepare` 可寫 |
+| **巢狀掛載在 `input/` 之下** | **失敗**（`/volume/input` 是唯讀掛載，引擎無法建立掛載點）。所以影片掛在 `/volume/video` |
+| **抽取式磁碟** | **無法掛載**：Windows 視為抽取式的磁碟（例如 `H:`），掛進容器是空資料夾；視為固定的（例如 `F:`、`E:`，即使是 USB 外接碟）可以 |
+| 單張抽幀（原生，7680×3840 HEVC、影片在 USB 外接碟） | 平均 4.36 秒（3.2～6.0 秒）；整段 1276 張約 93 分鐘 |
+| 單個 `ffmpeg` 記憶體尖峰（原生） | 約 2.0 GB |
+| **容器內的抽幀耗時與記憶體** | **尚未實測**（需要影片在固定磁碟上）；上線前請用短片量一次，並與上面的原生數字比較 |
+| `telemetry`（讀 30 GB 以上的 `.insv`）的記憶體與耗時 | **尚未實測** |
+
 ## 8. 已知限制
 
 1. 第一版不提供 `speed_preset`；上傳速度用 `config.toml` 的值。
 2. 掛載資料夾上的影像讀取比原生磁碟慢；批次很大時，預檢仍需要時間。
 3. 這個服務在 Windows 本機（沒有 `/volume` 掛載點）無法直接啟動，是刻意的；開發測試用 `create_app(check_mount=False)`。
 4. Hawser／Discord 容器監控不在 API 內（只有 CLI 的 `python -m src.main` 會啟動）。
+5. 360 前處理：影片必須在 Windows 視為「固定」的磁碟上（見第 7 節）；抽幀逐張約 4.4 秒（原生），整段約 1.5 小時，容器內的速度尚未實測。
+6. 前處理的 Docker Desktop 資源：單個 `ffmpeg` 約 2 GB；預設分到主機記憶體的一半（32 GB 的機器是 16 GB）已足夠逐張抽幀，`telemetry` 的記憶體用量尚未實測。

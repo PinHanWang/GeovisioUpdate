@@ -2,6 +2,8 @@
 
 ## 用途
 
+> 這些模組也可以由上傳 API 呼叫（`POST /pano/prepare`，在 Swagger 操作，不必開命令列）：見 `docs/guides/上傳API操作手冊.md` 教學八。下面的命令列用法仍然有效。
+
 將 Insta360 X4 拍攝的 `.insv` 與 Insta360 Studio 匯出的全景 `.mp4`，前處理為可供後續 360 上傳流程使用的軌跡資料、全景影格 JPG 與抽幀清單。
 
 ## 輸入

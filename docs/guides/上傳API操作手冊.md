@@ -1,6 +1,6 @@
 # 上傳 API 操作手冊
 
-> 適用版本：V2.19.0。這份手冊教你用 Swagger 網頁完成上傳，**不需要會寫程式**。
+> 適用版本：V2.19.0 加上 360 前處理 API（開發中，尚未打標籤）。這份手冊教你用 Swagger 網頁完成上傳，**不需要會寫程式**。
 > 部署（安裝 Docker、設定 `.env`）請先看 [Docker部署手冊](Docker部署手冊.md)；本手冊從服務已經啟動開始。
 > 完整的欄位與錯誤說明都在 Swagger 頁面裡（`http://localhost:8000/docs`），每支 API 都有用途、範例與可能的錯誤。
 
@@ -15,12 +15,13 @@
 7. [教學五：360 全景上傳](#7-教學五360-全景上傳)
 8. [教學六：360 補辨識框、修方位角、設定可見度](#8-教學六360-補辨識框修方位角設定可見度)
 9. [教學七：360 逐張驗證](#9-教學七360-逐張驗證)
-10. [日常維運](#10-日常維運)
-11. [不用 Swagger：用 PowerShell 或 curl 呼叫](#11-不用-swagger用-powershell-或-curl-呼叫)
-12. [錯誤速查](#12-錯誤速查)
-13. [常見問題](#13-常見問題)
-14. [上線前檢查清單](#14-上線前檢查清單)
-15. [附錄：27 支 API 速查](#15-附錄27-支-api-速查)
+10. [教學八：360 影片前處理（影片轉照片）](#10-教學八360-影片前處理影片轉照片)
+11. [日常維運](#11-日常維運)
+12. [不用 Swagger：用 PowerShell 或 curl 呼叫](#12-不用-swagger用-powershell-或-curl-呼叫)
+13. [錯誤速查](#13-錯誤速查)
+14. [常見問題](#14-常見問題)
+15. [上線前檢查清單](#15-上線前檢查清單)
+16. [附錄：31 支 API 速查](#16-附錄31-支-api-速查)
 
 ---
 
@@ -30,7 +31,7 @@
 |---|---|
 | **volume（掛載資料夾）** | 主機上的一個資料夾（例如 `F:\geovisio_volume`），掛進容器的 `/volume`。**檔案不經過 API 上傳**，你先把檔案放進這個資料夾，API 只需要知道批次名稱。 |
 | **批次** | 一份要上傳的資料：一個輸入檔（或資料夾）加上一個影像資料夾。輸入與影像放**同名**子資料夾，請求只要填 `"batch": "批次A"`。 |
-| **種類** | 批次分三種，各有自己的資料夾與端點：`tms`（交工 CSV）、`standard`（標準 JSONL）、`pano`（360 全景）。 |
+| **種類** | 批次分三種，各有自己的資料夾與端點：`tms`（交工 CSV）、`standard`（標準 JSONL）、`pano`（360 全景）。360 的原始影片放在另外的 `video/<專案>/`（見教學八），不是批次種類。 |
 | **預演** | 預設的行為（上傳、回填與 360 變更類端點的 `dry_run` 預設都是 `true`）。**只檢查並產生計畫，不寫入任何資料**：平面上傳會讀檔、切序列、查資料庫比對已上傳的照片；360 預演不連線。 |
 | **任務** | 上傳、回填、360 變更與驗證請求（含預演）都回傳 `202` 與 `job_id`，真正的工作在背景執行。你用 `GET /jobs/{job_id}` 查進度與結果。 |
 | **金鑰** | 右上角 **Authorize** 要輸入 `X-API-Key`（服務金鑰），與 GeoVisio 的 token 無關。 |
@@ -245,6 +246,8 @@ input\pano\p1\records.jsonl
 images\pano\p1\{keyname}.jpg      360 全景 JPG（長寬比 2:1，例如 7680×3840）
 ```
 
+> 照片若是用本服務**前處理**出來的（教學八），不必搬檔案：凍結之後，`batch` 直接填同一個專案名稱即可。
+
 ### 預演（預設）
 
 `POST /pano/uploads`
@@ -342,7 +345,116 @@ images\pano\p1\{keyname}.jpg      360 全景 JPG（長寬比 2:1，例如 7680×
 | `verification_failed`（`passed: false`） | 驗證**完成**但有項目沒通過；完整報告在 `result.report`，列出哪幾張的方位角或辨識框不符 |
 | 任務 `failed`（`CLI_FAILED`） | 驗證工具本身異常結束，不是「驗證不通過」 |
 
-## 10. 日常維運
+## 10. 教學八：360 影片前處理（影片轉照片）
+
+把 Insta360 的原始影片轉成可以上傳的全景照片：**抽幀、算位置與方位角、停在方向確認、寫入中繼資料、凍結**。完成後用同一個專案名稱做 360 上傳（教學五）。
+
+> 這一節的流程需要 `ffmpeg`（映像檔已內建）。**前處理只會寫到 `output/prepare/<專案>/`，不會碰原始影片，也不會連線 GeoVisio。**
+
+### 事前準備
+
+1. **Studio 匯出**（人工，不在 API 內）：匯出整段全景 `.mp4`（7680×3840、29.97 fps），**方向鎖定必須關閉**，否則畫面中央不是車頭，方位角不成立。
+2. **放檔案**：每個專案一個資料夾，放在 `video/` 之下。
+
+```
+video\專案A\VID_20250527_105015_00_005.insv      原始影片（依時間順序，最多 8 個）
+video\專案A\VID_20250527_105015_00_006.insv
+video\專案A\20250527_105015_005_006.mp4          Studio 匯出的整段全景
+video\專案A\20250527_105015_005_006.gpx          選用，只與內嵌 GPS 比對
+```
+
+3. **影片不在 volume 裡也可以**：在 `.env` 設 `HOST_VIDEO_DIR`（底下放專案資料夾），容器會以**唯讀**掛載它，不必複製幾十 GB。**但影片必須在「固定磁碟」上**：相機記憶卡與部分外接碟（Windows 視為抽取式）Docker 無法掛載，掛進去是空的，請先複製到固定磁碟。
+4. **空間**：輸出約 7 GB，開始前會檢查剩餘空間（預設至少 15 GiB）。
+
+### 步驟 1：預演（預設）
+
+`POST /pano/prepare`
+
+```json
+{
+  "project": "專案A",
+  "insv": ["VID_20250527_105015_00_005.insv", "VID_20250527_105015_00_006.insv"],
+  "mp4": "20250527_105015_005_006.mp4",
+  "sequence_id": "pano_projA",
+  "sequence_title": "全景影像巡檢"
+}
+```
+
+`insv`、`mp4`、`gpx` 只填**檔名**（不含路徑）。預演**不執行也不寫檔**，用 `GET /jobs/{job_id}` 看 `result`：
+
+| 欄位 | 看什麼 |
+|---|---|
+| `steps` | 將執行的步驟與指令 |
+| `preflight.tools` | `ffmpeg`、`ffprobe`、`exiftool` 是否可用，要全是 `true` |
+| `preflight.inputs` | 各檔案大小，確認是你要的影片 |
+| `preflight.enough_space` | 剩餘空間是否足夠 |
+| `preflight.frozen` | 是否已凍結（已凍結的專案不能重做） |
+| `preflight.request` | `new`（新專案）、`match`（與先前相同，可續跑）、`mismatch`（輸入或參數不同，會被拒絕） |
+
+### 步驟 2：開始前處理
+
+同一個請求加上 `"dry_run": false`。任務會依序做：讀 `.insv` 的 GPS → 挑影格 → **用 `ffmpeg` 抽出照片** → 算位置與方位角，然後**停下來等你確認方向**。
+
+- 抽幀最久：逐張約 4.4 秒（原生磁碟實測），整段約 1276 張要 **1.5 小時**。容器內的速度尚未實測，請先用短片確認。
+- 進度看 `progress.done_pictures`／`total_pictures`（抽幀時每 5 秒更新）。
+- 可以取消或中斷（關機、`docker compose stop`）。**重跑同一個請求（或 `POST /jobs/{job_id}/resume`）就會接續**：已完成的步驟與已抽好的照片不會重做。
+
+任務結束時狀態是 `succeeded`，但 `result.outcome` 是 **`awaiting_direction_confirmation`**，這表示**停在方向確認**，還沒有完成。任務的 `resolved.host_output_dir` 是輸出在主機上的位置（有設定 `SERVICE_HOST_VOLUME_LABEL` 才有）。
+
+### 步驟 3：看方向檢查圖
+
+在 Swagger 裡直接看：
+
+1. `GET /pano/prepare/專案A/direction-check` 列出檢查圖（約 12 張）。每組是速度最高處、相隔約 3 秒的兩個影格（`a` 較早、`b` 較晚）。
+2. `GET /pano/prepare/專案A/direction-check/{name}`，`name` 填清單裡的檔名，按 **Execute**，圖片會顯示在回應區。
+
+怎麼判斷：
+
+| 圖 | 判斷 |
+|---|---|
+| `*_front.jpg`（畫面中央 1/4 寬） | 從 `a` 到 `b`，前方的物體應該**變大、向兩側擴張**。這代表畫面中央是車頭 |
+| `*_full.jpg`（整張縮圖） | 畫面沒有被旋轉或鏡射 |
+
+**方向不對就不要繼續**：通常是 Studio 匯出時開了方向鎖定。關閉後重新匯出，並改用新的專案名稱。方向錯的照片會被寫進檔內並上傳。
+
+這支端點**只能在 Swagger 裡看**：瀏覽器直接開網址帶不了 `X-API-Key`，所以不能直接貼網址。
+
+### 步驟 4：確認並繼續
+
+`POST /pano/prepare/{job_id}/continue`，`job_id` 填步驟 2 的任務 ID：
+
+```json
+{ "direction_confirmed": true }
+```
+
+必須明確傳 `true`，表示你已看過圖、確認畫面中央是車頭。它會建立新任務，做完：**寫入中繼資料**（GPS、拍攝時間、方位角、全景標記）→ 產出 `records.jsonl` → **凍結**（記錄全部檔案的 SHA-256 到 `SHA256SUMS.txt`）。
+
+完成時 `result.outcome` 是 `ok`、`frozen` 是 `true`，`result.upload_batch` 就是可以上傳的批次名稱。
+
+### 步驟 5：上傳
+
+凍結後，`pano` 批次直接用專案名稱，不必搬檔案：
+
+1. `POST /batches/validate`：`{"kind": "pano", "batch": "專案A"}` 預檢。
+2. `POST /pano/uploads`：`{"batch": "專案A"}` 先預演；正式上傳照教學五（**需要負責人同意**）。
+
+**凍結後不能重做**：開始上傳後不得再重產 JSONL 或 JPG（序列內的順序會變，造成 409）。需要重做請改用新的專案名稱。
+
+### 前處理常見狀況
+
+| 現象 | 原因與處理 |
+|---|---|
+| `404 BATCH_NOT_FOUND`，`available` 是空的 | `video/` 內沒有專案。影片若在抽取式磁碟，Docker 掛載不到，請先複製到固定磁碟；或沒設 `HOST_VIDEO_DIR` |
+| `409 PREPARE_OUTPUT_FROZEN` | 這個專案已凍結，不能重做。改用新的專案名稱 |
+| `409 PREPARE_PARAMS_MISMATCH` | 同一個專案名稱換了影片或參數。前處理的完成標記不記錄參數，續跑會混用舊資料，所以拒絕。改用新的專案名稱 |
+| `409 JOB_STATE_CONFLICT` | 這個專案已有進行中的前處理；或 `continue` 的任務不是停在方向確認的 |
+| `422 GUARD_REJECTED`（`direction_confirmed`） | `continue` 必須明確傳 `true` |
+| `409 PREPARE_NOT_FROZEN` | 拿還沒完成的專案去上傳。先完成步驟 4 |
+| `503 PREPARE_TOOLS_MISSING` | 找不到 `ffmpeg` 等工具；`GET /ready` 的 `prepare_tools` 可以看 |
+| `507 INSUFFICIENT_DISK_SPACE` | 輸出位置的剩餘空間不足 |
+| 任務 `failed`，`CLI_FAILED` | 看 `error.details.tail`（最後幾行）與產出檔案 `prepare_cli_output.log`；最常見是影片規格不符（解析度、影格率、長度、timecode） |
+
+## 11. 日常維運
 
 | 想做什麼 | 怎麼做 |
 |---|---|
@@ -366,7 +478,7 @@ volume 內各資料夾的用途：
 | `output\reports\` | 報告 | 是 |
 | `logs\` | 服務日誌與處理結果 CSV | 是 |
 
-## 11. 不用 Swagger：用 PowerShell 或 curl 呼叫
+## 12. 不用 Swagger：用 PowerShell 或 curl 呼叫
 
 給排程或其他系統呼叫用。以下以標準上傳預演為例。
 
@@ -406,7 +518,7 @@ curl -s -H "X-API-Key: 你的金鑰" -H "Content-Type: application/json; charset
 3. 依 `code`（錯誤碼）判斷錯誤，不要比對 `message` 文字。
 4. 完整規格可由 `http://localhost:8000/openapi.json` 取得，用來產生用戶端程式。
 
-## 12. 錯誤速查
+## 13. 錯誤速查
 
 | `code` | HTTP | 常見原因 | 處理 |
 |---|---|---|---|
@@ -420,18 +532,23 @@ curl -s -H "X-API-Key: 你的金鑰" -H "Content-Type: application/json; charset
 | `JOB_STATE_CONFLICT` | 409 | 取消已結束的任務，或接續不能接續的任務 | 看任務目前的 `status` |
 | `IDEMPOTENCY_CONFLICT` | 409 | 同一把 `Idempotency-Key` 用在內容不同的請求 | 換一個新的 key |
 | `SERVICE_STOPPING` | 503 | 服務正在關閉 | 等服務重新啟動後再送 |
+| `PREPARE_OUTPUT_FROZEN` | 409 | 前處理專案已凍結，要重做 | 改用新的專案名稱 |
+| `PREPARE_PARAMS_MISMATCH` | 409 | 同一個專案名稱換了影片或參數 | 改用新的專案名稱 |
+| `PREPARE_NOT_FROZEN` | 409 | 拿還沒完成前處理的專案去上傳 | 先完成前處理（包含確認方向） |
+| `PREPARE_TOOLS_MISSING` | 503 | 找不到 `ffmpeg`、`ffprobe` 或 `exiftool` | 看 `details.missing`；重建映像檔 |
+| `INSUFFICIENT_DISK_SPACE` | 507 | 輸出位置剩餘空間不足 | 清出空間，或調整 `SERVICE_PREPARE_MIN_FREE_GIB` |
 
 任務失敗時 `error.code` 的意思：
 
 | `error.code` | 意思 |
 |---|---|
 | `ALL_SEQUENCES_FAILED` | 所有序列都失敗（常見：token 過期、連不到 GeoVisio）。`result` 仍有完整統計 |
-| `CLI_FAILED` | 360 或驗證的子行程異常結束，`details.tail` 是最後幾行輸出 |
+| `CLI_FAILED` | 360、驗證或前處理的子行程異常結束，`details.tail` 是最後幾行輸出 |
 | `BATCH_NOT_FOUND` | 輸入資料夾裡沒有可處理的檔案 |
 | `INTERNAL_ERROR` | 未預期的錯誤，請看日誌 |
 | `SERVICE_STOPPING`／`SERVICE_RESTARTED` | 服務關閉或重啟時任務尚未完成（狀態是 `interrupted`），用 `resume` 接續 |
 
-## 13. 常見問題
+## 14. 常見問題
 
 **Q：我按了 Execute，但什麼都沒上傳？**
 A：預設是預演。確認 `dry_run` 是 `false` 才會真正寫入。預演的結果在 `GET /jobs/{id}` 的 `result.plan`。
@@ -460,7 +577,7 @@ A：不會。任務資料存在 volume 的 `state\jobs\`，重啟後所有任務
 **Q：服務網址能給同事用嗎？**
 A：預設只綁定本機（`127.0.0.1`）。要讓區網使用必須明確修改 `docker-compose.yml` 的 `ports`，並確認金鑰夠強；任何拿到金鑰的人都能觸發上傳。
 
-## 14. 上線前檢查清單
+## 15. 上線前檢查清單
 
 第一次在正式環境使用，或換了一台機器，請依序確認：
 
@@ -472,8 +589,9 @@ A：預設只綁定本機（`127.0.0.1`）。要讓區網使用必須明確修�
 - [ ] 預演的 `warnings` 是空的，`plan` 與預期一致。
 - [ ] 360 正式上傳前已取得負責人同意，並確認 `confirm_target` 與 `title_prefix`。
 - [ ] 上傳完成後用 `POST /pano/verify`（360）或抽查 GeoVisio 網頁確認結果。
+- [ ] 要做 360 前處理：`GET /ready` 的 `prepare_tools` 全是 `true`；影片在**固定磁碟**上，`video/` 看得到專案；先用短片走完整個流程（預演 → 開始 → 看圖 → 確認 → 凍結），並量一次容器內的抽幀速度。
 
-## 15. 附錄：27 支 API 速查
+## 16. 附錄：31 支 API 速查
 
 所有路徑前綴為 `/api/v1`。除了 `GET /health`，都需要 `X-API-Key`。
 
@@ -498,6 +616,10 @@ A：預設只綁定本機（`127.0.0.1`）。要讓區網使用必須明確修�
 | | `POST /pano/visibility` | 設定公開或隱藏 |
 | | `POST /pano/verify` | 逐張驗證（唯讀） |
 | | `GET /pano/collections` | 本機登記的 360 序列 |
+| 360 前處理 | `POST /pano/prepare` | 開始前處理（預設預演；停在方向確認） |
+| | `POST /pano/prepare/{job_id}/continue` | 確認方向，繼續並凍結 |
+| | `GET /pano/prepare/{project}/direction-check` | 列出方向檢查圖 |
+| | `GET /pano/prepare/{project}/direction-check/{name}` | 取得單張檢查圖（`image/jpeg`） |
 | 任務 | `GET /jobs` | 任務列表 |
 | | `GET /jobs/{job_id}` | 任務狀態、進度與結果 |
 | | `GET /jobs/{job_id}/events` | 進度事件 |
