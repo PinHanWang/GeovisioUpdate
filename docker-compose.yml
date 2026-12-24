@@ -32,6 +32,10 @@ services:
       # 唯讀保護兩道：程式層只允許寫 state/、output/、logs/；這裡再疊兩個 :ro 掛載
       - ${HOST_VOLUME_DIR}/input:/volume/input:ro
       - ${HOST_VOLUME_DIR}/images:/volume/images:ro
+      # 360 前處理的原始影片與 .insv：唯讀。放在別的磁碟時用 HOST_VIDEO_DIR 指定；沒設定就用 volume 內的 video/。
+      # 不放在 /volume/input 之下：input 是唯讀掛載，引擎無法在唯讀的上層建立巢狀掛載點（實測會啟動失敗）
+      # 注意：Docker Desktop 無法掛載「抽取式」磁碟（例如相機記憶卡、部分外接碟），那種情況掛進去是空資料夾
+      - ${HOST_VIDEO_DIR:-${HOST_VOLUME_DIR}/video}:/volume/video:ro
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health', timeout=4).status == 200 else 1)"]
       interval: 10s

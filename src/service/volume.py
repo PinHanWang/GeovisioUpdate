@@ -4,9 +4,12 @@
 
     input/{tms,standard,pano}/   輸入檔（只讀）
     images/{tms,standard,pano}/  影像（只讀）
+    video/<專案>/                360 前處理的原始影片與 .insv（只讀；由主機另外掛載）。
+                                 不放在 input/ 之下：input/ 本身是唯讀掛載，容器引擎無法在唯讀的上層建立巢狀掛載點
     state/jobs/                  任務資料夾（可寫）
     state/pano/                  360 續傳狀態（可寫，位置固定，呼叫端不能指定）
     output/reports/              報告（可寫）
+    output/prepare/<專案>/       360 前處理的輸出（可寫）；已凍結的 pano_out 也可當作 360 上傳的批次來源
     logs/                        日誌（可寫）
 
 所有外部給的路徑都先 `resolve()`（跟隨符號連結）再檢查是否在允許的根目錄之下。
@@ -23,6 +26,7 @@ from src.service.errors import (
     AMBIGUOUS_NAME,
     BATCH_NOT_FOUND,
     PATH_NOT_ALLOWED,
+    PREPARE_NOT_FROZEN,
     VALIDATION_ERROR,
     VOLUME_NOT_MOUNTED,
     ServiceError,
@@ -39,6 +43,11 @@ DATA_EXTENSIONS: dict[str, tuple[str, ...]] = {
 
 # 所有「看起來像資料檔」的副檔名；放進錯誤種類的資料夾時用來報 WRONG_FILE_TYPE
 ALL_DATA_EXTENSIONS = (".csv", ".jsonl", ".json")
+
+# 360 前處理輸出：`pano_out/` 放 JPG 與 records.jsonl；`SHA256SUMS.txt` 是前處理最後一步（凍結）寫的。
+# 上傳只認已凍結的輸出（上傳開始後不得重產 JSONL 或 JPG）
+PREPARED_PANO_DIR = "pano_out"
+PREPARED_FROZEN_FILE = "SHA256SUMS.txt"
 
 
 @dataclass(frozen=True)
@@ -76,18 +85,20 @@ class VolumeLayout:
     def __init__(self, root: Path) -> None:
         self.root = Path(root).resolve()
         self.input_root = self.root / "input"
+        self.video_root = self.root / "video"
         self.images_root = self.root / "images"
         self.state_root = self.root / "state"
         self.jobs_dir = self.state_root / "jobs"
         self.pano_state_dir = self.state_root / "pano"
         self.reports_dir = self.root / "output" / "reports"
+        self.prepare_root = self.root / "output" / "prepare"
         self.logs_dir = self.root / "logs"
 
     # ---- 結構 ----
 
     @property
     def writable_dirs(self) -> tuple[Path, ...]:
-        return (self.jobs_dir, self.pano_state_dir, self.reports_dir, self.logs_dir)
+        return (self.jobs_dir, self.pano_state_dir, self.reports_dir, self.prepare_root, self.logs_dir)
 
     def check_mount(self) -> None:
         """`root` 必須是掛載點，否則狀態會寫進容器暫存層，容器移除後遺失。"""
@@ -109,6 +120,7 @@ class VolumeLayout:
         for kind in KINDS:
             entries.append((self.input_root / kind, False))
             entries.append((self.images_root / kind, False))
+        entries.append((self.video_root, False))
         entries.extend((d, True) for d in self.writable_dirs)
         return [
             {
@@ -229,6 +241,70 @@ class VolumeLayout:
                 return None
             raise
 
+    # ---- 360 前處理輸出（當作 pano 批次的第三個來源）----
+
+    @staticmethod
+    def _is_frozen_prepare(project_dir: Path) -> bool:
+        return (project_dir / PREPARED_PANO_DIR).is_dir() and (project_dir / PREPARED_FROZEN_FILE).is_file()
+
+    def prepared_names(self) -> list[str]:
+        """已凍結、可當作 360 上傳來源的前處理專案名稱。"""
+        if not self.prepare_root.is_dir():
+            return []
+        return sorted(p.name for p in self.prepare_root.iterdir() if p.is_dir() and self._is_frozen_prepare(p))
+
+    def _prepared_dirs(self, ref: str, *, fold: bool) -> list[Path]:
+        """名稱對得上的已凍結前處理輸出（`output/prepare/<名稱>/pano_out`）。"""
+        wanted = ref.casefold() if fold else ref
+        return [
+            self.prepare_root / name / PREPARED_PANO_DIR
+            for name in self.prepared_names()
+            if (name.casefold() if fold else name) == wanted
+        ]
+
+    def _require_frozen_if_prepared(self, path: Path) -> None:
+        """路徑落在 `output/prepare/` 之下時，該專案必須已凍結；否則回 PREPARE_NOT_FROZEN。"""
+        if not _is_within(path, self.prepare_root):
+            return
+        parts = path.relative_to(self.prepare_root).parts
+        if not parts or not (self.prepare_root / parts[0] / PREPARED_FROZEN_FILE).is_file():
+            self._raise_not_frozen(parts[0] if parts else "")
+
+    @staticmethod
+    def _raise_not_frozen(project: str) -> None:
+        raise ServiceError(
+            PREPARE_NOT_FROZEN,
+            f"前處理專案 {project} 尚未完成（沒有 SHA256SUMS.txt），不能當作上傳來源。"
+            "請先完成前處理（包含確認方向）；開始上傳後不得再重產 JSONL 或 JPG。",
+            http_status=409,
+            details={"project": project},
+        )
+
+    def _raise_if_unfrozen_prepare_named(self, ref: str) -> None:
+        """名稱找不到任何來源時，若其實有同名但尚未凍結的前處理輸出，給明確的錯誤而不是「找不到」。"""
+        if not self.prepare_root.is_dir():
+            return
+        for entry in self.prepare_root.iterdir():
+            if entry.name.casefold() == ref.casefold() and (entry / PREPARED_PANO_DIR).is_dir():
+                self._raise_not_frozen(entry.name)
+
+    def _locate_for_kind(
+        self, kind: str, ref: str, allowed_root: Path, kind_root: Path, *, must_be_dir: bool
+    ) -> Optional[Path]:
+        """路徑型參數的解析。360 另外允許 `output/prepare/` 之下（且必須已凍結）。"""
+        try:
+            return self._locate(ref, allowed_root, kind_root, must_be_dir=must_be_dir)
+        except ServiceError as exc:
+            if kind != "pano" or exc.code != PATH_NOT_ALLOWED:
+                raise
+            try:
+                path = self._locate(ref, self.prepare_root, kind_root, must_be_dir=must_be_dir)
+            except ServiceError:
+                raise exc from None  # 兩邊都不允許時，維持原本的錯誤訊息
+            if path is not None:
+                self._require_frozen_if_prepared(path)
+            return path
+
     # ---- 內部 ----
 
     @staticmethod
@@ -247,18 +323,21 @@ class VolumeLayout:
                 names.add(entry.name)
             elif entry.is_file() and entry.suffix.lower() in exts:
                 names.add(entry.stem)
+        if kind == "pano":
+            names.update(self.prepared_names())
         return sorted(names)
 
     def _image_names(self, kind: str) -> list[str]:
         base = self.images_root / kind
-        if not base.is_dir():
-            return []
-        return sorted(entry.name for entry in base.iterdir() if entry.is_dir())
+        names = {entry.name for entry in base.iterdir() if entry.is_dir()} if base.is_dir() else set()
+        if kind == "pano":
+            names.update(self.prepared_names())
+        return sorted(names)
 
     def _resolve_input(self, kind: str, ref: str) -> Path:
         base = self.input_root / kind
         if not _is_name(ref):
-            path = self._locate(ref, self.input_root, base, must_be_dir=False)
+            path = self._locate_for_kind(kind, ref, self.input_root, base, must_be_dir=False)
             if path is None:
                 raise ServiceError(
                     BATCH_NOT_FOUND, f"找不到輸入: {ref}", http_status=404,
@@ -276,15 +355,21 @@ class VolumeLayout:
             return (entry.name,) if entry.is_dir() else (entry.stem, entry.name)
 
         found = [e for e in candidates if ref in names_of(e)]
+        if kind == "pano":
+            found += self._prepared_dirs(ref, fold=False)
         if not found:
             folded = ref.casefold()
             found = [e for e in candidates if any(n.casefold() == folded for n in names_of(e))]
-        return self._pick_one(found, ref, self._input_names(kind), "輸入", self.input_root)
+            if kind == "pano":
+                found += self._prepared_dirs(ref, fold=True)
+        if not found and kind == "pano":
+            self._raise_if_unfrozen_prepare_named(ref)
+        return self._pick_one(found, ref, self._input_names(kind), "輸入", (self.input_root, self.prepare_root))
 
     def _resolve_images(self, kind: str, ref: str) -> Path:
         base = self.images_root / kind
         if not _is_name(ref):
-            path = self._locate(ref, self.images_root, base, must_be_dir=True)
+            path = self._locate_for_kind(kind, ref, self.images_root, base, must_be_dir=True)
             if path is None:
                 raise ServiceError(
                     BATCH_NOT_FOUND, f"找不到影像資料夾: {ref}", http_status=404,
@@ -294,12 +379,25 @@ class VolumeLayout:
 
         dirs = [e for e in base.iterdir() if e.is_dir()] if base.is_dir() else []
         found = [d for d in dirs if d.name == ref]
+        if kind == "pano":
+            found += self._prepared_dirs(ref, fold=False)
         if not found:
             found = [d for d in dirs if d.name.casefold() == ref.casefold()]
-        return self._pick_one(found, ref, self._image_names(kind), "影像資料夾", self.images_root)
+            if kind == "pano":
+                found += self._prepared_dirs(ref, fold=True)
+        if not found and kind == "pano":
+            self._raise_if_unfrozen_prepare_named(ref)
+        return self._pick_one(found, ref, self._image_names(kind), "影像資料夾", (self.images_root, self.prepare_root))
 
-    @staticmethod
-    def _pick_one(found: list[Path], ref: str, available: list[str], what: str, allowed_root: Path) -> Path:
+    def _label(self, path: Path) -> str:
+        """候選的顯示名稱；前處理輸出標成 `prepare/<專案>`，避免與同名的批次混淆。"""
+        if _is_within(path, self.prepare_root):
+            return f"prepare/{path.relative_to(self.prepare_root).parts[0]}"
+        return str(path.name)
+
+    def _pick_one(
+        self, found: list[Path], ref: str, available: list[str], what: str, allowed_roots: tuple[Path, ...]
+    ) -> Path:
         if not found:
             raise ServiceError(
                 BATCH_NOT_FOUND,
@@ -312,14 +410,14 @@ class VolumeLayout:
                 AMBIGUOUS_NAME,
                 f"{what}名稱 {ref} 對應到多個項目，請改用路徑指定",
                 http_status=409,
-                details={"candidates": sorted(str(p.name) for p in found)},
+                details={"candidates": sorted(self._label(p) for p in found)},
             )
         resolved = found[0].resolve()
         # 名稱型的解析也要檢查：指向 volume 外的符號連結不可用（與路徑型相同）
-        if not _is_within(resolved, allowed_root):
+        if not any(_is_within(resolved, root) for root in allowed_roots):
             raise ServiceError(
                 PATH_NOT_ALLOWED,
-                f"{what} {ref} 指向 {allowed_root.name}/ 以外的位置，不允許",
+                f"{what} {ref} 指向 {allowed_roots[0].name}/ 以外的位置，不允許",
                 http_status=403,
             )
         return resolved

@@ -4,7 +4,7 @@
 # 注意：
 #   1. 必須單一 worker：任務管理器在行程內，多 worker 會各有一份、互相看不到。
 #   2. .env 不進映像（見 .dockerignore）；機密由 compose 的 env_file 在執行時傳入。
-#   3. 只裝 exiftool；不裝 ffmpeg（影片前處理不在 API 範圍）。
+#   3. 裝 exiftool（360 上傳前的中繼資料檢查）與 ffmpeg（360 影片前處理抽幀；映像檔因此增加約 630 MB）。
 
 FROM python:3.10-slim
 
@@ -14,9 +14,10 @@ ENV TZ=Asia/Taipei \
     PIP_NO_CACHE_DIR=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1
 
-# exiftool：360 上傳前的影像中繼資料檢查需要
+# exiftool：360 上傳前的影像中繼資料檢查與前處理寫入中繼資料需要
+# ffmpeg（含 ffprobe）：360 影片前處理抽幀需要
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends libimage-exiftool-perl tzdata \
+    && apt-get install -y --no-install-recommends libimage-exiftool-perl ffmpeg tzdata \
     && rm -rf /var/lib/apt/lists/*
 
 # 非 root 使用者。Windows 掛載資料夾的寫入權限列為階段 6 人工實測項

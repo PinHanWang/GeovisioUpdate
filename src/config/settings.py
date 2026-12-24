@@ -326,6 +326,8 @@ class Settings:
     SERVICE_WRITE_CONCURRENCY: int = _env_int("SERVICE_WRITE_CONCURRENCY", "service.write_concurrency", 1)
     SERVICE_READ_CONCURRENCY: int  = _env_int("SERVICE_READ_CONCURRENCY",  "service.read_concurrency",  2)
     SERVICE_STABLE_SECONDS: float  = _env_float("SERVICE_STABLE_SECONDS",  "service.stable_seconds",    3.0)
+    # 360 前處理開始前，輸出位置至少要有的剩餘空間（GiB）。輸出約 7 GB（抽幀＋寫入中繼資料後的複本），留餘裕
+    SERVICE_PREPARE_MIN_FREE_GIB: float = _env_float("SERVICE_PREPARE_MIN_FREE_GIB", "service.prepare_min_free_gib", 15.0)
 
     # ============================================================
 

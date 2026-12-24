@@ -216,3 +216,5 @@ write_concurrency = 1
 read_concurrency = 2
 # 批次預檢時，檔案大小在這幾秒內沒變動才視為複製完成
 stable_seconds = 3.0
+# 360 前處理開始前，輸出位置至少要有的剩餘空間（GiB）
+prepare_min_free_gib = 15.0
