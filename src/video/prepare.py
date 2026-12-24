@@ -94,6 +94,8 @@ def build_steps(args: argparse.Namespace) -> List[Step]:
     ]
     if args.seq_start is not None:
         ext += ["--seq-start", str(args.seq_start)]
+    if args.force:
+        ext.append("--force")  # 抽幀預設會續跑；--force 要全部重做時也得讓抽幀忽略既有紀錄
     steps.append(Step("extract", ext, ["frames/manifest.csv"]))
 
     steps.append(Step(
