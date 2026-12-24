@@ -24,6 +24,8 @@ rm -rf "$OUT"
 mkdir -p "$OUT/image"
 cp deploy/docker-compose.yml deploy/deploy.sh deploy/deploy.ps1 deploy/README.md "$OUT/"
 printf '%s\n' "$VERSION" > "$OUT/VERSION"
+# 保險：在 Windows 上 checkout 若被轉成 CRLF，Linux 的 bash 與 compose 會壞掉，這裡一律轉回 LF
+sed -i 's/\r$//' "$OUT/deploy.sh" "$OUT/docker-compose.yml" "$OUT/VERSION"
 chmod +x "$OUT/deploy.sh"
 
 echo "3/4 匯出映像檔（壓縮，需要一兩分鐘）"
