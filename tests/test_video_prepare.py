@@ -126,6 +126,16 @@ class ContractTests(Base):
             for flag in {a for a in st.args if a.startswith("--")}:
                 self.assertIn(flag, helptext, f"{module} 的 --help 找不到 {flag}")
 
+    def test_force_is_passed_to_extract_only_when_requested(self):
+        """抽幀預設會續跑，所以 prepare --force（全部重做）要讓抽幀也忽略既有紀錄；沒給 --force 時不能多傳。"""
+        def extract_args(*extra):
+            return next(st for st in p.build_steps(self.args(*extra)) if st.name == "extract").args
+
+        self.assertNotIn("--force", extract_args())
+        self.assertIn("--force", extract_args("--force"))
+        others = [st for st in p.build_steps(self.args("--force")) if st.name != "extract"]
+        self.assertTrue(all("--force" not in st.args for st in others))
+
 
 class RunPipelineTests(Base):
     def run_pipe(self, *extra, runner=None):

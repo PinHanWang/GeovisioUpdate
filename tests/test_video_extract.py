@@ -516,5 +516,169 @@ class TestVideoExtract(unittest.TestCase):
             self.assertEqual(rows_legacy[2]["utc_time"], "2025-05-27T02:50:17.002Z")
 
 
+class TestExtractResume(unittest.TestCase):
+    """抽幀中途續跑：略過簽名相符且有效的影格，其餘一律重抽（全 mock，不讀真實 mp4）"""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name)
+        self.mp4 = self.root / "sample.mp4"
+        self.mp4.write_bytes(b"mp4")
+        self.start_json = self.root / "start_time.json"
+        self.start_json.write_text(
+            json.dumps({"source_insv": "a.insv", "creation_time": "2025-05-27T02:50:15.000Z",
+                        "first_gps_utc": "2025-05-27T02:50:13.999Z", "gps_minus_creation_sec": -1.001}),
+            encoding="utf-8",
+        )
+        self.out = self.root / "frames"
+
+    def run_pipe(self, count=3, fail_on_call=None, **kw):
+        """跑一次抽幀；回傳（結果或例外, 各次 ffmpeg 指令）。fail_on_call 指第幾次 ffmpeg 呼叫失敗（從 1 起算）。"""
+        cmds = []
+
+        def fake_run(cmd, **kwargs):
+            if "ffprobe" in str(cmd[0]).lower():
+                return MagicMock(returncode=0, stdout=_ffprobe_json_from_probe(_valid_probe()), stderr="")
+            cmds.append(list(cmd))
+            if fail_on_call == len(cmds):
+                return MagicMock(returncode=1, stdout="", stderr="boom")
+            Path(cmd[-1]).write_bytes(b"\xff\xd8\xff\xe0FAKEJPG")
+            return MagicMock(returncode=0, stdout="", stderr="")
+
+        with patch("src.video.extract.subprocess.run", side_effect=fake_run):
+            try:
+                res = run_extract_pipeline(self.mp4, self.start_json, self.out, count=count, **kw)
+            except RuntimeError as exc:
+                return exc, cmds
+        return res, cmds
+
+    def test_rerun_after_complete_run_skips_every_frame(self):
+        self.run_pipe()
+        res, cmds = self.run_pipe()
+        self.assertEqual(cmds, [])
+        self.assertEqual((res["count"], res["skipped_count"], res["extracted_count"]), (3, 3, 0))
+        self.assertEqual(len(res["file_sizes_bytes"]), 3)
+        self.assertEqual(res["per_frame_elapsed_sec"], [])
+        self.assertTrue((self.out / "manifest.csv").is_file())  # 全部略過時仍要產出清單
+
+    def test_interrupted_run_only_extracts_the_remaining_frames(self):
+        err, first_cmds = self.run_pipe(fail_on_call=3)
+        self.assertIsInstance(err, RuntimeError)
+        self.assertEqual(len(first_cmds), 3)
+        self.assertEqual(sorted(p.name for p in self.out.glob("pano_*.jpg")), ["pano_000001.jpg", "pano_000002.jpg"])
+
+        res, cmds = self.run_pipe()
+        self.assertEqual(len(cmds), 1)
+        self.assertEqual(Path(cmds[0][-1]).name, ".partial_pano_000003.jpg")
+        self.assertEqual((res["skipped_count"], res["extracted_count"]), (2, 1))
+        self.assertEqual(len(list(self.out.glob("pano_*.jpg"))), 3)
+
+    def test_failed_frame_leaves_no_partial_or_final_file(self):
+        self.run_pipe(fail_on_call=1)
+        self.assertEqual(list(self.out.glob("*.jpg")), [])
+        self.assertEqual(list(self.out.glob(".partial_*")), [])
+
+    def test_ffmpeg_writes_to_partial_name_then_renames(self):
+        _, cmds = self.run_pipe(count=1)
+        self.assertTrue(Path(cmds[0][-1]).name.startswith(".partial_"))
+        self.assertTrue(cmds[0][-1].endswith(".jpg"))  # ffmpeg 靠副檔名判斷輸出格式
+        self.assertTrue((self.out / "pano_000001.jpg").is_file())
+        self.assertEqual(list(self.out.glob(".partial_*")), [])
+
+    def test_stale_partial_files_are_removed_at_start(self):
+        self.out.mkdir()
+        stale = self.out / ".partial_pano_000002.jpg"
+        stale.write_bytes(b"half")
+        self.run_pipe()
+        self.assertFalse(stale.exists())
+
+    def test_zero_byte_or_non_jpeg_frame_is_extracted_again(self):
+        self.run_pipe()
+        (self.out / "pano_000001.jpg").write_bytes(b"")
+        (self.out / "pano_000002.jpg").write_bytes(b"not a jpeg")
+        res, cmds = self.run_pipe()
+        self.assertEqual(sorted(Path(c[-1]).name for c in cmds), [".partial_pano_000001.jpg", ".partial_pano_000002.jpg"])
+        self.assertEqual(res["skipped_count"], 1)
+
+    def test_missing_file_is_extracted_again_even_if_logged(self):
+        self.run_pipe()
+        (self.out / "pano_000002.jpg").unlink()
+        res, cmds = self.run_pipe()
+        self.assertEqual(len(cmds), 1)
+        self.assertEqual(res["extracted_count"], 1)
+
+    def test_changed_video_invalidates_all_frames(self):
+        self.run_pipe()
+        self.mp4.write_bytes(b"a different video")  # 大小改變，影片身分不同
+        res, cmds = self.run_pipe()
+        self.assertEqual(len(cmds), 3)
+        self.assertEqual(res["skipped_count"], 0)
+
+    def test_changed_interval_does_not_reuse_frames_at_other_offsets(self):
+        self.run_pipe(interval_sec=1.0)
+        res, cmds = self.run_pipe(interval_sec=2.0)  # 第 2、3 張的偏移不同，第 1 張（偏移 0）相同
+        self.assertEqual(res["skipped_count"], 1)
+        self.assertEqual(len(cmds), 2)
+
+    def test_force_ignores_existing_frames_and_rewrites_the_log(self):
+        self.run_pipe()
+        res, cmds = self.run_pipe(resume=False)
+        self.assertEqual(len(cmds), 3)
+        self.assertEqual(res["skipped_count"], 0)
+        lines = (self.out / ".extract_done.jsonl").read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len(lines), 3)  # 舊紀錄已清除，只剩這次的 3 筆
+        _, cmds2 = self.run_pipe()
+        self.assertEqual(cmds2, [])  # 之後仍可續跑
+
+    def test_truncated_last_log_line_is_ignored(self):
+        self.run_pipe()
+        log = self.out / ".extract_done.jsonl"
+        log.write_text(log.read_text(encoding="utf-8") + '{"file": "pano_0000', encoding="utf-8")
+        res, cmds = self.run_pipe()
+        self.assertEqual(cmds, [])
+        self.assertEqual(res["skipped_count"], 3)
+
+    def test_two_segments_in_one_folder_resume_independently(self):
+        self.run_pipe(count=2, seq_start=1)
+        self.run_pipe(count=2, seq_start=10)
+        res, cmds = self.run_pipe(count=2, seq_start=1)
+        self.assertEqual((cmds, res["skipped_count"]), ([], 2))
+        res, cmds = self.run_pipe(count=2, seq_start=10)
+        self.assertEqual((cmds, res["skipped_count"]), ([], 2))
+
+    def test_resumed_output_matches_uninterrupted_output(self):
+        """中斷再續跑的清單與影格內容，必須和一次跑完完全一致。"""
+        self.run_pipe(fail_on_call=2)
+        self.run_pipe()
+        resumed = (self.out / "manifest.csv").read_text(encoding="utf-8")
+        resumed_files = {p.name: p.read_bytes() for p in self.out.glob("pano_*.jpg")}
+
+        self.out = self.root / "frames_clean"
+        self.run_pipe()
+        self.assertEqual((self.out / "manifest.csv").read_text(encoding="utf-8"), resumed)
+        self.assertEqual({p.name: p.read_bytes() for p in self.out.glob("pano_*.jpg")}, resumed_files)
+
+    def test_cli_force_flag_and_resume_message(self):
+        argv = ["--mp4", str(self.mp4), "--start-json", str(self.start_json), "--out", str(self.out), "--count", "2"]
+        self.assertFalse(parse_args(argv).force)
+        self.assertTrue(parse_args(argv + ["--force"]).force)
+
+        def fake_run(cmd, **kwargs):
+            if "ffprobe" in str(cmd[0]).lower():
+                return MagicMock(returncode=0, stdout=_ffprobe_json_from_probe(_valid_probe()), stderr="")
+            Path(cmd[-1]).write_bytes(b"\xff\xd8\xff\xe0FAKEJPG")
+            return MagicMock(returncode=0, stdout="", stderr="")
+
+        import contextlib
+        import io
+        with patch("src.video.extract.subprocess.run", side_effect=fake_run):
+            self.assertEqual(main(argv), 0)
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                self.assertEqual(main(argv), 0)  # 全部略過：不能因為沒有耗時資料而當掉
+        self.assertIn("續跑：略過已完成的 2 張，本次新抽 0 張", buf.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()

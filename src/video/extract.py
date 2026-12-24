@@ -19,7 +19,9 @@ import csv
 import datetime
 from dataclasses import dataclass
 from fractions import Fraction
+import hashlib
 import json
+import os
 from pathlib import Path
 import statistics
 import subprocess
@@ -34,6 +36,13 @@ DEFAULT_EXPECTED_DURATION_SEC = 2347.76
 DEFAULT_DURATION_TOLERANCE_SEC = 1.0
 DEFAULT_EXPECTED_TIMECODE = "09:05:56:21"
 DEFAULT_PER_FRAME_TIMEOUT_SEC = 60.0
+
+# 續跑用的完成紀錄：每張抽完追加一行（檔名＋簽名）。簽名變了（換影片、偏移、起點、抽幀參數）就視為未完成
+RESUME_LOG_NAME = ".extract_done.jsonl"
+# 抽幀暫存檔前綴：先寫暫存檔再改名，避免被強制中斷時留下寫到一半的 JPG
+PARTIAL_PREFIX = ".partial_"
+# 抽幀參數版本：改了 ffmpeg 品質等參數時要遞增，讓舊紀錄失效
+FRAME_PARAMS_VERSION = "q2-v1"
 
 
 class Mp4ValidationError(ValueError):
@@ -406,6 +415,8 @@ def extract_single_frame(
     不得把整支 mp4 解碼成連續影格；單張超過 timeout_sec 立即中止並拋出例外。
     """
     exe = ffmpeg_path or Settings.FFMPEG_PATH
+    # 先寫成暫存檔（副檔名仍是 .jpg，ffmpeg 才認得格式），成功後原子改名；失敗或中斷不會留下半張圖
+    partial = out_jpg.with_name(f"{PARTIAL_PREFIX}{out_jpg.name}")
     cmd = [
         exe,
         "-hide_banner",
@@ -422,28 +433,70 @@ def extract_single_frame(
         "2",
         "-update",
         "1",
-        str(out_jpg),
+        str(partial),
     ]
     t0 = time.perf_counter()
-    proc = subprocess.run(
-        cmd,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=timeout_sec,
-        check=False,
-    )
-    elapsed = time.perf_counter() - t0
-    if elapsed > timeout_sec:
-        raise TimeoutError(f"單張抽幀耗時 {elapsed:.2f} 秒超過上限 {timeout_sec:.0f} 秒: {out_jpg.name}")
-    if proc.returncode != 0:
-        raise RuntimeError(
-            f"ffmpeg 抽幀失敗 ({out_jpg.name}, exit={proc.returncode}): {proc.stderr.strip()}"
+    try:
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout_sec,
+            check=False,
         )
-    if not out_jpg.is_file() or out_jpg.stat().st_size == 0:
-        raise RuntimeError(f"ffmpeg 執行結束但未產出有效檔案: {out_jpg}")
+        elapsed = time.perf_counter() - t0
+        if elapsed > timeout_sec:
+            raise TimeoutError(f"單張抽幀耗時 {elapsed:.2f} 秒超過上限 {timeout_sec:.0f} 秒: {out_jpg.name}")
+        if proc.returncode != 0:
+            raise RuntimeError(
+                f"ffmpeg 抽幀失敗 ({out_jpg.name}, exit={proc.returncode}): {proc.stderr.strip()}"
+            )
+        if not partial.is_file() or partial.stat().st_size == 0:
+            raise RuntimeError(f"ffmpeg 執行結束但未產出有效檔案: {out_jpg}")
+        os.replace(partial, out_jpg)
+    finally:
+        partial.unlink(missing_ok=True)  # 成功時已改名，這裡什麼都不做；失敗時清掉暫存檔
     return elapsed
+
+
+def frame_signature(mp4_path: Path, spec: "FrameSpec") -> str:
+    """
+    單張抽幀的簽名：影片身分（檔名、大小、修改時間）、偏移、起點與抽幀參數版本。
+
+    為什麼要簽名：檔名只由序號決定，換了影片、間隔或起點重跑時，舊檔會被誤認為已完成。
+    簽名不符就重抽，不會把別的影格悄悄混進來。不雜湊整支 mp4（數十 GB），用大小與修改時間代表身分。
+    """
+    st = mp4_path.stat()
+    raw = f"{mp4_path.name}|{st.st_size}|{st.st_mtime_ns}|{spec.offset_sec:.6f}|{spec.start_time_utc}|{FRAME_PARAMS_VERSION}"
+    return hashlib.sha1(raw.encode("utf-8")).hexdigest()
+
+
+def load_done_signatures(log_path: Path) -> Dict[str, str]:
+    """讀完成紀錄；同一檔名以最後一筆為準。被中斷而殘缺的最後一行直接略過。"""
+    done: Dict[str, str] = {}
+    if not log_path.is_file():
+        return done
+    with log_path.open("r", encoding="utf-8", errors="replace") as f:
+        for line in f:
+            try:
+                rec = json.loads(line)
+                done[rec["file"]] = rec["sig"]
+            except (ValueError, KeyError, TypeError):
+                continue
+    return done
+
+
+def is_valid_frame(jpg: Path) -> bool:
+    """已存在的抽幀檔是否可信：大小大於 0 且以 JPEG 檔頭（FFD8）開頭。"""
+    try:
+        if not jpg.is_file() or jpg.stat().st_size == 0:
+            return False
+        with jpg.open("rb") as f:
+            return f.read(2) == b"\xff\xd8"
+    except OSError:
+        return False
 
 
 def write_manifest_csv(manifest_path: Path, specs: Sequence[FrameSpec]) -> None:
@@ -494,8 +547,14 @@ def run_extract_pipeline(
     timecode_overridden: bool = False,
     frame_numbers_file: Optional[Path] = None,
     seq_start: int = 1,
+    resume: bool = True,
 ) -> Dict[str, Any]:
-    """執行完整抽幀流程：檢查路徑安全 → 驗證 mp4 → 計算影格計畫 → 逐張抽幀 → 寫出 manifest.csv。"""
+    """
+    執行完整抽幀流程：檢查路徑安全 → 驗證 mp4 → 計算影格計畫 → 逐張抽幀 → 寫出 manifest.csv。
+
+    resume=True（預設）時，輸出資料夾內「檔案有效且完成紀錄的簽名相符」的影格會略過，中斷後重跑只補剩下的。
+    簽名不符（換影片、偏移或起點）或沒有紀錄的影格一律重抽。resume=False 忽略並清除既有紀錄，全部重抽。
+    """
     safe_out = validate_output_dir(out_dir)
 
     probe = probe_mp4_metadata(mp4_path, ffprobe_path=ffprobe_path)
@@ -566,21 +625,40 @@ def run_extract_pipeline(
             )
 
     safe_out.mkdir(parents=True, exist_ok=True)
+    # 上次被強制中斷時殘留的暫存檔一律清掉（它們不可信，也不應被後續步驟當成影格）
+    for stale in safe_out.glob(f"{PARTIAL_PREFIX}*.jpg"):
+        stale.unlink(missing_ok=True)
+
+    log_path = safe_out / RESUME_LOG_NAME
+    if not resume:
+        log_path.unlink(missing_ok=True)
+    done = load_done_signatures(log_path) if resume else {}
+
     t_all = time.perf_counter()
     per_frame_elapsed: List[float] = []
     file_sizes: List[int] = []
+    skipped = 0
 
-    for sp in specs:
-        jpg_path = safe_out / sp.filename
-        dt = extract_single_frame(
-            mp4_path=mp4_path,
-            offset_sec=sp.offset_sec,
-            out_jpg=jpg_path,
-            ffmpeg_path=ffmpeg_path,
-            timeout_sec=per_frame_timeout_sec,
-        )
-        per_frame_elapsed.append(dt)
-        file_sizes.append(jpg_path.stat().st_size)
+    with log_path.open("a", encoding="utf-8") as log:
+        for sp in specs:
+            jpg_path = safe_out / sp.filename
+            sig = frame_signature(mp4_path, sp)
+            if done.get(sp.filename) == sig and is_valid_frame(jpg_path):
+                skipped += 1
+                file_sizes.append(jpg_path.stat().st_size)
+                continue
+            dt = extract_single_frame(
+                mp4_path=mp4_path,
+                offset_sec=sp.offset_sec,
+                out_jpg=jpg_path,
+                ffmpeg_path=ffmpeg_path,
+                timeout_sec=per_frame_timeout_sec,
+            )
+            per_frame_elapsed.append(dt)
+            file_sizes.append(jpg_path.stat().st_size)
+            # 圖已就位才記一筆；中斷在兩者之間只會造成多抽一次，不會誤判為完成
+            log.write(json.dumps({"file": sp.filename, "sig": sig}) + "\n")
+            log.flush()
 
     manifest_path = safe_out / "manifest.csv"
     write_manifest_csv(manifest_path, specs)
@@ -596,6 +674,8 @@ def run_extract_pipeline(
         "manifest_csv": manifest_path,
         "probe": probe,
         "count": len(specs),
+        "extracted_count": len(specs) - skipped,
+        "skipped_count": skipped,
         "specs": specs,
         "total_elapsed_sec": total_elapsed,
         "per_frame_elapsed_sec": per_frame_elapsed,
@@ -669,6 +749,11 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         default=1,
         help="輸出檔名 pano_{seq:06d}.jpg 與 manifest.csv 的 seq 起始序號（預設 1，分段抽幀用）",
     )
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="忽略並清除既有的完成紀錄，全部重抽（預設會略過已抽好且簽名相符的影格，供中斷後續跑）",
+    )
     args = parser.parse_args(argv)
     if args.frame_numbers_file is None and args.count is None:
         args.count = 60
@@ -710,6 +795,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             timecode_overridden=timecode_overridden,
             frame_numbers_file=frame_numbers_file,
             seq_start=args.seq_start,
+            resume=not args.force,
         )
     except Mp4ValidationError as exc:
         print(f"錯誤: {exc}", file=sys.stderr)
@@ -722,15 +808,19 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 1
 
     sizes = res["file_sizes_bytes"]
-    print(f"完成！共抽出 {res['count']} 張，總耗時 {res['total_elapsed_sec']:.2f} 秒")
+    print(f"完成！共 {res['count']} 張，總耗時 {res['total_elapsed_sec']:.2f} 秒")
+    if res["skipped_count"]:
+        print(f"  續跑：略過已完成的 {res['skipped_count']} 張，本次新抽 {res['extracted_count']} 張")
     print(
         f"  檔案大小範圍: {min(sizes):,} ~ {max(sizes):,} bytes "
         f"({min(sizes)/1024/1024:.2f} ~ {max(sizes)/1024/1024:.2f} MB)"
     )
-    print(
-        f"  單張耗時範圍: {min(res['per_frame_elapsed_sec']):.2f} ~ {max(res['per_frame_elapsed_sec']):.2f} 秒 "
-        f"(平均 {statistics.mean(res['per_frame_elapsed_sec']):.2f} 秒)"
-    )
+    elapsed = res["per_frame_elapsed_sec"]
+    if elapsed:  # 全部略過時沒有本次耗時可統計
+        print(
+            f"  單張耗時範圍: {min(elapsed):.2f} ~ {max(elapsed):.2f} 秒 "
+            f"(平均 {statistics.mean(elapsed):.2f} 秒)"
+        )
     print(
         f"  相鄰張時間差: min={res['delta_sec_min']} s, max={res['delta_sec_max']} s, mean={res['delta_sec_mean']} s"
     )
