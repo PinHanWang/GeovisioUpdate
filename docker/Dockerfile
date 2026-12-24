@@ -1,6 +1,7 @@
 # GeoVisio 上傳 API（src/service）映像
 #
-# 建置：docker build -t geovisio-uploader:V2.19.0 .
+# 建置（在專案根目錄，建置內容是整個專案）：docker build -f docker/Dockerfile -t geovisio-uploader:V2.20.0-dev .
+# 通常不用手動建置：執行 docker/deploy.sh 會自動建置或載入。
 # 注意：
 #   1. 必須單一 worker：任務管理器在行程內，多 worker 會各有一份、互相看不到。
 #   2. .env 不進映像（見 .dockerignore）；機密由 compose 的 env_file 在執行時傳入。
@@ -34,7 +35,7 @@ COPY config.toml ./
 COPY src ./src
 
 # 容器內固定值：volume 位置、綁定所有介面（由 compose 只發布到主機的 127.0.0.1）、埠
-# HOME：部署包會以主機使用者的 uid 執行容器（user: 見 deploy/docker-compose.yml），該 uid 在映像內沒有家目錄，
+# HOME：部署包會以主機使用者的 uid 執行容器（user: 見 docker/docker-compose.yml），該 uid 在映像內沒有家目錄，
 # 給一個任何 uid 都能寫的位置，避免 exiftool、Python 找不到可寫的 HOME
 ENV HOME=/tmp \
     SERVICE_VOLUME_DIR=/volume \

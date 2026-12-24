@@ -7,8 +7,8 @@ output/
 logs/
 data/
 dist/
-deploy/.env
-deploy/image/
+docker/.env
+docker/image/
 logs/
 projects/
 **/*.log

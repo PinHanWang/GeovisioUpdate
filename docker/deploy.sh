@@ -15,7 +15,8 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 PROJECT="geovisio-uploader"
-VERSION="$(tr -d '[:space:]' < VERSION 2>/dev/null || true)"
+VERSION=""
+[ -f VERSION ] && VERSION="$(tr -d '[:space:]' < VERSION)"   # 部署包才有 VERSION；從 git 專案執行時用預設值
 VERSION="${VERSION:-V2.20.0-dev}"
 IMAGE="geovisio-uploader:${VERSION}"
 CMD="${1:-up}"
@@ -23,7 +24,16 @@ CMD="${1:-up}"
 say() { printf '%s\n' "$*"; }
 die() { printf '錯誤：%s\n' "$*" >&2; exit 1; }
 # 映像檔標籤只以 VERSION 檔為準（覆蓋 .env），升級時複製舊的 .env 也不會誤用舊版本
-dc() { IMAGE_TAG="$VERSION" docker compose -p "$PROJECT" "$@"; }
+dc() {
+  local run_user
+  run_user="$(env_get RUN_USER)"
+  if [ -z "$run_user" ]; then
+    if [ "$(uname -s)" = "Linux" ]; then run_user="$(id -u):$(id -g)"; else run_user="1000:1000"; fi
+  fi
+  RUN_USER="$run_user" IMAGE_TAG="$VERSION" docker compose -p "$PROJECT" "$@"
+}
+# 手動建立的 .env 可以不寫埠：compose 的預設是 8000，這裡要一致
+host_port() { local p; p="$(env_get SERVICE_HOST_PORT)"; printf '%s' "${p:-8000}"; }
 env_get() { [ -f .env ] && grep -E "^$1=" .env | head -1 | cut -d= -f2- || true; }
 port_in_use() { (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null; }
 
@@ -42,9 +52,9 @@ ensure_image() {
   archive="$(ls image/*.tar.gz image/*.tar 2>/dev/null | head -1 || true)"
   if [ -z "$archive" ]; then
     # 從 git 取得專案（沒有部署包）時：旁邊就有 Dockerfile，直接建置
-    [ -f ../Dockerfile ] || die "找不到映像檔 $IMAGE，也沒有 image/*.tar.gz。請用 deploy/make-bundle.sh 產生完整的部署包。"
+    [ -f Dockerfile ] || die "找不到映像檔 $IMAGE，也沒有 image/*.tar.gz。請用 docker/make-bundle.sh 產生完整的部署包。"
     say "沒有映像檔壓縮檔，改用專案原始碼建置 $IMAGE（需要連外網下載套件，第一次約數分鐘）"
-    docker build -t "$IMAGE" .. || die "建置失敗，請看上面的輸出。"
+    docker build -t "$IMAGE" -f Dockerfile .. || die "建置失敗，請看上面的輸出。"
     return
   fi
   say "載入映像檔：$archive（約 1.2 GB，需要一兩分鐘）"
@@ -52,12 +62,20 @@ ensure_image() {
   docker image inspect "$IMAGE" >/dev/null 2>&1 || die "載入後仍找不到 $IMAGE；部署包的 VERSION 與映像檔標籤不一致。"
 }
 
+# 資料資料夾：.env 的 HOST_VOLUME_DIR（相對路徑以這個資料夾為準），沒設定就用 ./data
+volume_dir() { local v; v="$(env_get HOST_VOLUME_DIR)"; printf '%s' "${v:-data}"; }
+
 ensure_dirs() {
-  mkdir -p data/input/{tms,standard,pano} data/images/{tms,standard,pano} data/video data/state data/output data/logs
+  local v
+  v="$(volume_dir)"
+  mkdir -p "$v"/input/{tms,standard,pano} "$v"/images/{tms,standard,pano} "$v"/state "$v"/output "$v"/logs
+  # 影片資料夾：有指定 HOST_VIDEO_DIR 就由使用者自己管理，否則放在資料資料夾裡
+  [ -n "$(env_get HOST_VIDEO_DIR)" ] || mkdir -p "$v/video"
 }
 
 ensure_env() {
   if [ -f .env ]; then
+    [ -n "$(env_get SERVICE_API_KEY)" ] || die ".env 沒有設定 SERVICE_API_KEY（服務沒有金鑰會拒絕啟動）。請填一組隨機字串（openssl rand -hex 24），或刪掉 .env 讓腳本重新產生。"
     say ".env：沿用既有的"
     return
   fi
@@ -76,6 +94,8 @@ SERVICE_API_KEY=${key}
 SERVICE_HOST_PORT=${port}
 RUN_USER=${run_user}
 HOST_VOLUME_LABEL=$(pwd)/data
+# 資料要放別的地方（例如 F 槽）時改這一行並取消註解（用正斜線）：
+# HOST_VOLUME_DIR=F:/geovisio_volume
 
 # GeoVisio 網址（正式機的 api-gunicorn）。沒有 token 與資料庫連線，所以只能預演與測試，寫不進去
 TMS_GEOVISIO_URL=http://192.168.61.1:3000
@@ -102,11 +122,11 @@ check_container_name() {
   fi
 }
 
-api() { curl -fsS --max-time 10 -H "X-API-Key: $(env_get SERVICE_API_KEY)" "http://127.0.0.1:$(env_get SERVICE_HOST_PORT)/api/v1/$1"; }
+api() { curl -fsS --max-time 10 -H "X-API-Key: $(env_get SERVICE_API_KEY)" "http://127.0.0.1:$(host_port)/api/v1/$1"; }
 
 self_check() {
   local port ready
-  port="$(env_get SERVICE_HOST_PORT)"
+  port="$(host_port)"; port="${port:-8000}"
   say "自我檢查："
   curl -fsS --max-time 10 "http://127.0.0.1:${port}/api/v1/health" >/dev/null && say "  健康檢查       OK" || die "健康檢查失敗，請看 ./deploy.sh logs"
   ready="$(api ready 2>/dev/null || true)"
@@ -122,12 +142,12 @@ self_check() {
 
 summary() {
   local port
-  port="$(env_get SERVICE_HOST_PORT)"
+  port="$(host_port)"
   cat <<EOF
 
 完成。
   Swagger：   http://127.0.0.1:${port}/docs（右上角 Authorize，金鑰用 ./deploy.sh key 查看）
-  資料位置：  $(pwd)/data
+  資料位置：  $(cd "$(volume_dir)" && pwd)
               input/、images/ 放要上傳的檔案（容器內唯讀）；video/ 放前處理的原始影片
   從別台電腦連（SSH 通道，不需要開放埠）：
               ssh -N -L ${port}:127.0.0.1:${port} <使用者>@<這台機器的 IP>
@@ -140,8 +160,8 @@ case "$CMD" in
   up)
     need_docker
     ensure_image
-    ensure_dirs
     ensure_env
+    ensure_dirs
     check_container_name
     dc up -d --wait
     self_check
@@ -168,13 +188,18 @@ case "$CMD" in
     ;;
   purge)
     need_docker
-    printf '這會刪除容器、映像檔 %s 與 ./data（含所有任務與前處理輸出）。輸入 yes 確認：' "$IMAGE"
+    custom="$(env_get HOST_VOLUME_DIR)"
+    if [ -n "$custom" ]; then
+      printf '資料在 .env 指定的 %s，purge 不會刪它（避免誤刪）。這會刪除容器與映像檔 %s。輸入 yes 確認：' "$custom" "$IMAGE"
+    else
+      printf '這會刪除容器、映像檔 %s 與 ./data（含所有任務與前處理輸出）。輸入 yes 確認：' "$IMAGE"
+    fi
     read -r answer
     [ "$answer" = "yes" ] || die "已取消。"
     dc down --remove-orphans || true
     docker rmi "$IMAGE" >/dev/null 2>&1 || true
-    rm -rf data
-    say "已清除。.env 與部署包本身保留；要連同刪除請刪掉這個資料夾。"
+    if [ -z "$custom" ]; then rm -rf data; say "已清除容器、映像檔與 ./data。"; else say "已清除容器與映像檔；資料保留在 $custom。"; fi
+    say ".env 與這個資料夾本身保留；要連同刪除請自己刪掉。"
     ;;
   *)
     die "不認得的指令：$CMD（可用：up、status、logs、key、down、purge）"

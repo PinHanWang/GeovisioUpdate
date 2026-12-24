@@ -1,4 +1,14 @@
-# GeoVisio 上傳 API 部署包
+# GeoVisio 上傳 API 部署（`docker/`）
+
+這個資料夾放**所有容器相關的檔案**：`Dockerfile`、`docker-compose.yml`、部署腳本、`.env.example`，以及部署後產生的 `.env` 與 `data/`（都已被 `.gitignore` 排除）。專案根目錄不放任何容器檔案。
+
+兩種用法，同一套腳本：
+
+| 用法 | 做法 |
+|---|---|
+| 從 git 專案部署 | `cd docker && ./deploy.sh`（沒有映像檔時用 `Dockerfile` 建置，需要連外網，第一次約數分鐘） |
+| 複製部署包到別台機器 | 在開發機執行 `docker/make-bundle.sh` 產生 `dist/geovisio-uploader-bundle-<版本>.tar.gz`，複製過去解開後 `./deploy.sh`（不需要原始碼、不需要外網） |
+
 
 **三步完成：解開、執行、開 Swagger。** 這個資料夾自成一體，不需要專案原始碼、不需要連外網。
 
@@ -18,6 +28,14 @@ cd geovisio-uploader-bundle-<版本>
 4. 啟動容器並等到健康，然後自我檢查（健康、就緒、`ffmpeg`）。
 
 可重複執行：已經建立的東西會沿用。
+
+## `.env` 在哪裡
+
+在**這個資料夾**（與 `deploy.sh` 同一層），檔名開頭是點，預設是隱藏檔（`ls -a`；Windows 檔案總管要開啟「顯示隱藏的項目」）。
+
+1. 第一次執行 `./deploy.sh` 時自動產生；解開部署包時**還沒有**。
+2. 想先自己改再部署：`cp .env.example .env`，填 `SERVICE_API_KEY`（`openssl rand -hex 24`）與其他設定，再執行 `./deploy.sh`。
+3. 改完 `.env` 後再執行一次 `./deploy.sh` 才會套用；腳本不會覆蓋已經存在的 `.env`。
 
 ## 預設是安全的
 

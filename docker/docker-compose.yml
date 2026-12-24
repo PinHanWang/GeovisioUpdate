@@ -1,13 +1,13 @@
-# GeoVisio 上傳 API：部署包用的 compose（只用現成的映像檔，不需要原始碼）
+# GeoVisio 上傳 API 的 compose（只用現成的映像檔；映像檔不存在時由 deploy.sh 建置或載入）
 #
-# 不要直接用這個檔案：請執行同一個資料夾的 deploy.sh（Windows 用 deploy.ps1），
-# 它會載入映像檔、建立資料夾與 .env（含隨機金鑰）、啟動並自我檢查。
+# 不要直接 `docker compose up`：請執行同一個資料夾的 deploy.sh（Windows 用 deploy.ps1），
+# 它會載入或建置映像檔、建立資料夾與 .env（含隨機金鑰）、啟動並自我檢查。
 #
-# 與專案根目錄的 docker-compose.yml 的差別：
-#   1. 只用映像檔，不 build；
-#   2. 資料都在這個資料夾旁的 ./data，不需要先設定 HOST_VOLUME_DIR；
-#   3. 以「主機使用者」的 uid 執行容器（RUN_USER，由 deploy.sh 寫入 .env），
-#      所以 ./data 底下的資料夾不需要 chown，主機上看到的檔案也屬於你自己。
+# 設計：
+#   1. 資料預設在這個資料夾旁的 ./data；要放別的地方（例如 F 槽）在 .env 設 HOST_VOLUME_DIR；
+#   2. 以「主機使用者」的 uid 執行容器（RUN_USER，由 deploy.sh 寫入 .env），
+#      所以資料夾不需要 chown，主機上看到的檔案也屬於你自己；
+#   3. 不 build：建置交給 deploy.sh（`docker build -f Dockerfile ..`），部署包因此不需要原始碼。
 
 name: geovisio-uploader
 
@@ -27,15 +27,15 @@ services:
         required: false
     environment:
       # 主機端 volume 的位置，GET /mounts 顯示給人核對（容器內無法得知）
-      SERVICE_HOST_VOLUME_LABEL: ${HOST_VOLUME_LABEL:-./data}
+      SERVICE_HOST_VOLUME_LABEL: ${HOST_VOLUME_LABEL:-${HOST_VOLUME_DIR:-./data}}
     volumes:
-      - ./data:/volume
+      - ${HOST_VOLUME_DIR:-./data}:/volume
       # 唯讀保護兩道：程式層只允許寫 state/、output/、logs/；這裡再疊 :ro 掛載
-      - ./data/input:/volume/input:ro
-      - ./data/images:/volume/images:ro
+      - ${HOST_VOLUME_DIR:-./data}/input:/volume/input:ro
+      - ${HOST_VOLUME_DIR:-./data}/images:/volume/images:ro
       # 360 前處理的原始影片：放在別的磁碟時在 .env 設 HOST_VIDEO_DIR。必須是固定磁碟（抽取式磁碟掛不進容器）
       # 掛在 /volume/video，不放在 /volume/input 之下：input 是唯讀掛載，其下不能再巢狀掛載
-      - ${HOST_VIDEO_DIR:-./data/video}:/volume/video:ro
+      - ${HOST_VIDEO_DIR:-${HOST_VOLUME_DIR:-./data}/video}:/volume/video:ro
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health', timeout=4).status == 200 else 1)"]
       interval: 10s

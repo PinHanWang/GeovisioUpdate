@@ -1,8 +1,8 @@
 # Shell 腳本與 compose 必須是 LF：Windows 的 core.autocrlf=true 會在 checkout 時轉成 CRLF，
 # 轉了之後 bash 會報「\r: command not found」，部署腳本直接壞掉（容器內與 Linux 主機都用 LF）。
 *.sh text eol=lf
-deploy/docker-compose.yml text eol=lf
-Dockerfile text eol=lf
+docker/docker-compose.yml text eol=lf
+docker/Dockerfile text eol=lf
 
 # PowerShell 腳本：UTF-8 含 BOM（Windows PowerShell 5.1 才不會把中文當 ANSI 讀），行尾不限；不要讓 git 動內容
-deploy/deploy.ps1 -text
+docker/deploy.ps1 -text

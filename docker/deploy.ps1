@@ -41,6 +41,9 @@ function Get-EnvValue($name) {
   return $null
 }
 
+# 手動建立的 .env 可以不寫埠：compose 的預設是 8000，這裡要一致
+function Get-Port { $p = Get-EnvValue "SERVICE_HOST_PORT"; if ($p) { return $p } else { return "8000" } }
+
 function Test-PortInUse($port) {
   $listeners = [System.Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners()
   return [bool]($listeners | Where-Object { $_.Port -eq $port })
@@ -57,9 +60,9 @@ function Ensure-Image {
   $archive = Get-ChildItem -Path "image\*" -Include *.tar.gz, *.tar -File -ErrorAction SilentlyContinue | Select-Object -First 1
   if (-not $archive) {
     # 從 git 取得專案（沒有部署包）時：上一層就有 Dockerfile，直接建置
-    if (-not (Test-Path "..\Dockerfile")) { Die "找不到映像檔 $Image，也沒有 image\*.tar.gz。請用 deploy\make-bundle.sh 產生完整的部署包。" }
+    if (-not (Test-Path "Dockerfile")) { Die "找不到映像檔 $Image，也沒有 image\*.tar.gz。請用 docker/make-bundle.sh 產生完整的部署包。" }
     Say "沒有映像檔壓縮檔，改用專案原始碼建置 $Image（需要連外網下載套件，第一次約數分鐘）"
-    & docker build -t $Image ..
+    & docker build -t $Image -f Dockerfile ..
     if ($LASTEXITCODE -ne 0) { Die "建置失敗，請看上面的輸出。" }
     return
   }
@@ -68,14 +71,22 @@ function Ensure-Image {
   if ((Test-Native { docker image inspect $Image }) -ne 0) { Die "載入後仍找不到 $Image；部署包的 VERSION 與映像檔標籤不一致。" }
 }
 
+# 資料資料夾：.env 的 HOST_VOLUME_DIR（相對路徑以這個資料夾為準），沒設定就用 .\data
+function Get-VolumeDir { $v = Get-EnvValue "HOST_VOLUME_DIR"; if ($v) { return $v } else { return "data" } }
+
 function Ensure-Dirs {
-  foreach ($d in "input\tms", "input\standard", "input\pano", "images\tms", "images\standard", "images\pano", "video", "state", "output", "logs") {
-    New-Item -ItemType Directory -Force -Path (Join-Path "data" $d) | Out-Null
-  }
+  $volume = Get-VolumeDir
+  $dirs = "input\tms", "input\standard", "input\pano", "images\tms", "images\standard", "images\pano", "state", "output", "logs"
+  # 影片資料夾：有指定 HOST_VIDEO_DIR 就由使用者自己管理，否則放在資料資料夾裡
+  if (-not (Get-EnvValue "HOST_VIDEO_DIR")) { $dirs += "video" }
+  foreach ($d in $dirs) { New-Item -ItemType Directory -Force -Path (Join-Path $volume $d) | Out-Null }
 }
 
 function Ensure-Env {
-  if (Test-Path ".env") { Say ".env：沿用既有的"; return }
+  if (Test-Path ".env") {
+    if (-not (Get-EnvValue "SERVICE_API_KEY")) { Die ".env 沒有設定 SERVICE_API_KEY（服務沒有金鑰會拒絕啟動）。請填一組隨機字串，或刪掉 .env 讓腳本重新產生。" }
+    Say ".env：沿用既有的"; return
+  }
   $bytes = New-Object byte[] 24
   [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
   $key = -join ($bytes | ForEach-Object { $_.ToString("x2") })
@@ -97,6 +108,8 @@ function Ensure-Env {
     "# DATABASE_URL=postgresql://...",
     "# ENABLE_AUTH=true",
     "# GEOVISIO_API_TOKEN=...",
+    "# 資料要放別的地方（例如 F 槽）時取消註解（用正斜線）：",
+    "# HOST_VOLUME_DIR=F:/geovisio_volume",
     "# 影片在別的固定磁碟時（用正斜線；抽取式磁碟掛不進容器）：",
     "# HOST_VIDEO_DIR=F:/videos"
   )
@@ -119,12 +132,12 @@ function Assert-ContainerName {
 }
 
 function Invoke-Api($path) {
-  $port = Get-EnvValue "SERVICE_HOST_PORT"
+  $port = Get-Port
   Invoke-RestMethod -Uri "http://127.0.0.1:$port/api/v1/$path" -Headers @{ "X-API-Key" = (Get-EnvValue "SERVICE_API_KEY") } -TimeoutSec 10
 }
 
 function Self-Check {
-  $port = Get-EnvValue "SERVICE_HOST_PORT"
+  $port = Get-Port
   Say "自我檢查："
   try { Invoke-RestMethod -Uri "http://127.0.0.1:$port/api/v1/health" -TimeoutSec 10 | Out-Null; Say "  健康檢查       OK" }
   catch { Die "健康檢查失敗，請看 .\deploy.ps1 logs" }
@@ -137,11 +150,11 @@ function Self-Check {
 }
 
 function Show-Summary {
-  $port = Get-EnvValue "SERVICE_HOST_PORT"
+  $port = Get-Port
   Say ""
   Say "完成。"
   Say "  Swagger：   http://127.0.0.1:$port/docs（右上角 Authorize，金鑰用 .\deploy.ps1 key 查看）"
-  Say "  資料位置：  $((Get-Location).Path)\data"
+  Say "  資料位置：  $((Resolve-Path (Get-VolumeDir)).Path)"
   Say "              input、images 放要上傳的檔案（容器內唯讀）；video 放前處理的原始影片"
   Say "  從別台電腦連（SSH 通道，不需要開放埠）："
   Say "              ssh -N -L ${port}:127.0.0.1:${port} <使用者>@<這台機器的 IP>"
@@ -150,7 +163,7 @@ function Show-Summary {
 
 switch ($Command) {
   "up" {
-    Assert-Docker; Ensure-Image; Ensure-Dirs; Ensure-Env; Assert-ContainerName
+    Assert-Docker; Ensure-Image; Ensure-Env; Ensure-Dirs; Assert-ContainerName
     Dc up -d --wait
     Self-Check; Show-Summary
   }
@@ -160,12 +173,16 @@ switch ($Command) {
   "down"   { Assert-Docker; Dc down; Say "已停止並移除容器。資料還在 .\data；再次執行 .\deploy.ps1 即可啟動。" }
   "purge"  {
     Assert-Docker
-    $answer = Read-Host "這會刪除容器、映像檔 $Image 與 .\data（含所有任務與前處理輸出）。輸入 yes 確認"
+    $custom = Get-EnvValue "HOST_VOLUME_DIR"
+    if ($custom) { $prompt = "資料在 .env 指定的 $custom，purge 不會刪它（避免誤刪）。這會刪除容器與映像檔 $Image。輸入 yes 確認" }
+    else { $prompt = "這會刪除容器、映像檔 $Image 與 .\data（含所有任務與前處理輸出）。輸入 yes 確認" }
+    $answer = Read-Host $prompt
     if ($answer -ne "yes") { Die "已取消。" }
     $null = Test-Native { docker compose -p $Project down --remove-orphans }
     $null = Test-Native { docker rmi $Image }
-    Remove-Item -Recurse -Force "data" -ErrorAction SilentlyContinue
-    Say "已清除。.env 與部署包本身保留；要連同刪除請刪掉這個資料夾。"
+    if (-not $custom) { Remove-Item -Recurse -Force "data" -ErrorAction SilentlyContinue; Say "已清除容器、映像檔與 .\data。" }
+    else { Say "已清除容器與映像檔；資料保留在 $custom。" }
+    Say ".env 與這個資料夾本身保留；要連同刪除請自己刪掉。"
   }
   default { Die "不認得的指令：$Command（可用：up、status、logs、key、down、purge）" }
 }

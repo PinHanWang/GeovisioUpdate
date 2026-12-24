@@ -38,7 +38,7 @@
 | [Docker部署手冊.md](guides/Docker部署手冊.md) | 上傳 API 的 Docker 部署清單、volume 結構、使用流程、疑難排解與 2026-12-23 實測紀錄 | 現行 |
 | [上傳API操作手冊.md](guides/上傳API操作手冊.md) | 用 Swagger 操作上傳 API 的教學：觀念、八個教學（平面、中斷接續、回填、360 上傳與補寫、驗證、影片前處理）、錯誤速查、常見問題、上線前檢查清單、31 支 API 速查 | 現行 |
 | [61.2測試容器部署步驟.md](guides/61.2測試容器部署步驟.md) | 在 61.2 建立獨立測試容器的逐步清單：安全邊界、取得映像檔、資料夾權限、`.env`（第一次不放資料庫與 token）、啟動與自我檢查、SSH 通道、疑難排解與清理 | 現行 |
-| [deploy/README.md](../deploy/README.md) | **一鍵部署包**：`deploy.sh`／`deploy.ps1` 自動載入映像檔、建立資料夾與含隨機金鑰的 `.env`、啟動並自我檢查；`make-bundle.sh` 產生可複製的完整部署包 | 現行 |
+| [docker/README.md](../docker/README.md) | **一鍵部署包**：`deploy.sh`／`deploy.ps1` 自動載入映像檔、建立資料夾與含隨機金鑰的 `.env`、啟動並自我檢查；`make-bundle.sh` 產生可複製的完整部署包 | 現行 |
 | [技術架構分析.md](guides/技術架構分析.md) | 專案技術架構（2026-10-22） | **部分過時**：寫於 Adapter 拆分之前，未涵蓋 Adapter 與 UploadSet。現況以專案根目錄 `CLAUDE.md` 為準 |
 | [Panoramax平台能力調查.md](guides/Panoramax平台能力調查.md) | Panoramax 平台功能調查（2026-10-22） | 外部資料研究。撰寫當時無法確認自架伺服器版本 |
 

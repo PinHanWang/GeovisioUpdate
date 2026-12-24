@@ -1,7 +1,7 @@
 # Docker 部署手冊（上傳 API）
 
 > 適用：上傳 API（`src/service`），映像檔 `geovisio-uploader:V2.20.0-dev（開發中，尚未打標籤；V2.19.0 是前處理 API 之前的建置）`。設計見 [上傳API服務設計](../plans/2026-12-23-上傳API服務設計.md)。
-> 環境：Windows 11＋Docker Desktop（WSL2 後端，Linux 容器）。容器**不常駐**，需要上傳時才啟動。
+> 環境：Windows 11＋Docker Desktop（WSL2 後端，Linux 容器）已實測；Linux 主機用同一套腳本（以主機使用者的 uid 執行容器，尚未在真正的 Linux 主機上驗證）。容器**不常駐**，需要上傳時才啟動。
 
 ## 1. 它是什麼
 
@@ -11,29 +11,37 @@
 - **所有寫入請求一律回傳 `202` 與 `job_id`**；`dry_run` 預設 `true`（只預覽，不寫入）。
 - 檔案不經由 API 上傳：把檔案放進主機的 volume 資料夾，API 只收批次名稱或路徑。
 
-## 2. 每台機器的部署清單
+## 2. 部署（一個指令）
 
-1. 安裝 Docker Desktop（WSL2 後端）。
-2. 取得映像檔：建置機執行 `docker save -o geovisio-uploader-V2.20.0-dev.tar geovisio-uploader:V2.20.0-dev`（約 120 MB），搬到目標機器後 `docker load -i geovisio-uploader-V2.20.0-dev.tar`。
-3. 建立主機 volume 資料夾（建議放在 F 槽，例如 `F:\geovisio_volume`）。
-4. 複製 `docker-compose.yml` 與 `.env.example` 到同一個資料夾，把 `.env.example` 改名為 `.env`，填入：
-   - `SERVICE_API_KEY`：自訂一組長的隨機字串。**未設定服務拒絕啟動。**
-   - `HOST_VOLUME_DIR`：第 3 步的資料夾，**用正斜線**，例如 `F:/geovisio_volume`。
-   - `TMS_GEOVISIO_URL`：`http://192.168.61.1:3000`（強制認證的 api-gunicorn，不是 5000）。
-   - `DATABASE_URL`：`postgresql://…@192.168.61.1:5446/geovisio`（去重與回填需要）。
-   - `ENABLE_AUTH=true` 與 `GEOVISIO_API_TOKEN`（正式機需要認證）。
-5. 確認這台機器連得到 `192.168.61.1:3000` 與 `:5446`。
-6. **（要做 360 影片前處理才需要）** 影片放在 `HOST_VOLUME_DIR/video/<專案>/`，或在 `.env` 設 `HOST_VIDEO_DIR` 指向別的固定磁碟（底下放專案資料夾）。**抽取式磁碟（相機記憶卡、部分外接碟）Docker 無法掛載**，掛進去是空的；先複製到固定磁碟。見第 3 節。
-7. `docker compose up -d --wait`，再開 `http://localhost:8000/docs`，按 **Authorize** 輸入金鑰後呼叫 `GET /ready` 檢查（瀏覽器網址列無法帶金鑰標頭，所以不能直接開 `/ready`）。
+**所有容器相關的檔案都在專案的 `docker/` 資料夾**：`Dockerfile`、`docker-compose.yml`、部署腳本、`.env.example`，以及部署後產生的 `.env` 與 `data/`。完整說明見 [docker/README.md](../../docker/README.md)。
 
-> **`.env` 含正式環境機密，絕不放進映像檔、不提交到 git。** `.dockerignore` 已排除。
+| 情境 | 做法 |
+|---|---|
+| 機器上有這個專案（git） | `cd docker && ./deploy.sh`（Windows：`.\deploy.ps1`）。沒有映像檔時用 `Dockerfile` 自動建置，需要連外網，第一次約數分鐘 |
+| 機器上沒有專案（複製部署包） | 開發機執行 `docker/make-bundle.sh` 產生 `dist/geovisio-uploader-bundle-<版本>.tar.gz`（約 280 MB），複製過去解開後 `./deploy.sh`。不需要原始碼、不需要外網 |
+
+`deploy.sh` 第一次執行會自動：載入或建置映像檔、建立資料夾、產生含**隨機金鑰**的 `.env`、啟動並自我檢查（健康、就緒、`ffmpeg`），最後印出網址。可重複執行。其他子指令：`status`、`logs`、`key`（顯示金鑰）、`down`、`purge`。
+
+**`.env` 可以自己改**（腳本不會覆蓋已經存在的）：在 `docker/` 資料夾（隱藏檔，`ls -a`）；想先自己改再部署，`cp .env.example .env`，填 `SERVICE_API_KEY`（`openssl rand -hex 24`）後再執行 `./deploy.sh`。常改的項目：
+
+| 設定 | 說明 |
+|---|---|
+| `SERVICE_API_KEY` | 自訂一組長的隨機字串。**未設定服務拒絕啟動。** |
+| `HOST_VOLUME_DIR` | 資料資料夾，**用正斜線**，例如 `F:/geovisio_volume`；沒設定就用 `docker/data` |
+| `TMS_GEOVISIO_URL` | `http://192.168.61.1:3000`（強制認證的 api-gunicorn，不是 5000） |
+| `HOST_VIDEO_DIR` | 360 影片前處理的影片位置（**固定磁碟**；抽取式磁碟掛不進容器）；沒設定就用資料資料夾裡的 `video/` |
+| `DATABASE_URL`、`ENABLE_AUTH=true`、`GEOVISIO_API_TOKEN` | **預設不放**（第一次產生的 `.env` 沒有寫入正式環境的能力）。要真的上傳與回填才加，加之前請先確認 |
+
+部署完成後：開 `http://localhost:8000/docs`（埠以 `.env` 的 `SERVICE_HOST_PORT` 為準），按 **Authorize** 輸入金鑰（`./deploy.sh key`），呼叫 `GET /ready` 檢查（瀏覽器網址列無法帶金鑰標頭，所以不能直接開 `/ready`）。確認這台機器連得到 `192.168.61.1:3000` 與 `:5446`（要連資料庫與 GeoVisio 才需要）。
+
+> **`.env` 含機密，絕不放進映像檔、不提交到 git。** `docker/Dockerfile.dockerignore` 與 `.gitignore` 都已排除，Dockerfile 也只複製 `src/`、`config.toml`、`requirements.txt`（已實測映像檔內沒有 `.env`）。
 
 ## 3. Volume 結構與放檔
 
 啟動時服務會自動建立可寫的資料夾；`input/`、`images/` 由你放檔案。
 
 ```
-HOST_VOLUME_DIR/
+資料資料夾（HOST_VOLUME_DIR，預設 docker/data）/
 ├── input/                    輸入檔（容器內唯讀）
 │   ├── tms/                  交工 CSV（.csv）
 │   ├── standard/             標準 JSONL（.jsonl、.json）
@@ -54,19 +62,19 @@ HOST_VOLUME_DIR/
 
 影像放進 volume 要複製或搬移；**建議搬移**（複製佔雙倍空間）。
 
-**影片（360 前處理）不必放進 volume**：在 `.env` 設 `HOST_VIDEO_DIR`，容器以**唯讀**掛載它（`/volume/video`），不複製幾十 GB。沒設定時用 `HOST_VOLUME_DIR/video`。
+**影片（360 前處理）不必放進 volume**：在 `docker/.env` 設 `HOST_VIDEO_DIR`，容器以**唯讀**掛載它（`/volume/video`），不複製幾十 GB。沒設定時用 `HOST_VOLUME_DIR/video`。
 
 > **為什麼不是 `input/video`：** `input/` 本身是唯讀掛載，Docker 無法在唯讀的上層建立巢狀掛載點，容器會啟動失敗（`mkdirat ... read-only file system`）。所以 `video/` 與 `input/` 平行。
 
 ## 4. 使用流程
 
-1. `docker compose up -d --wait`
+1. `cd docker && ./deploy.sh`（第一次會自動建立 `.env` 與資料夾；之後只是重新啟動）
 2. 開 `http://localhost:8000/docs`，右上角 **Authorize** 輸入 `SERVICE_API_KEY`。
 3. `POST /batches/validate` 預檢（副檔名、keyname 與影像是否對得上、檔案是否還在複製）。
 4. `POST /standard/uploads`（或 `/tms/uploads`、`/pano/uploads`）：**先用預設的 `dry_run: true`**，看 `GET /jobs/{id}` 的 `result.plan`（每個序列會新建、續傳或略過、各幾張）。
 5. 確認無誤後，同樣的請求改 `dry_run: false` 正式上傳。
 6. 輪詢 `GET /jobs/{id}`（`progress`）、`GET /jobs/{id}/events`、`GET /jobs/{id}/logs`。
-7. 用完 `docker compose down`。狀態都在 volume，下次啟動可直接 `POST /jobs/{id}/resume`。
+7. 用完 `./deploy.sh down`。狀態都在 volume，下次啟動可直接 `POST /jobs/{id}/resume`。
 
 360 正式上傳（`dry_run: false`）需要 `confirm_target`（須與設定的網址完全相同）與非空的 `title_prefix`，不通過會立刻回傳 `422 GUARD_REJECTED`，`details.guard` 指出哪一道護欄。**360 的正式上傳會影響正式環境，執行前須先取得負責人同意。**
 
@@ -74,7 +82,7 @@ HOST_VOLUME_DIR/
 
 ## 5. 中斷與接續
 
-- 上傳中途 `docker compose stop`（或電腦關機）：進行中與排隊的任務會標成 `interrupted`（約 2 秒內完成）。
+- 上傳中途 `./deploy.sh down`、`docker compose stop`（或電腦關機）：進行中與排隊的任務會標成 `interrupted`（約 2 秒內完成）。
 - 重新啟動後 `POST /jobs/{id}/resume` 建立新任務接續，**已上傳的不會重傳**（平面靠資料庫去重；360 靠狀態檔）。
 - 任務資料夾不會自動清除，需要時在主機端手動整理 `state/jobs/`：直接刪掉某個任務的資料夾即可，服務最久 5 秒內就會看到。
 - `state/jobs/_index.json` 是任務列表的索引快取，讓重新啟動不必讀全部任務檔（任務累積到上千個時，沒有它的第一次啟動要數秒到十幾秒）。**可以安全刪除**，下次啟動會重建（只是第一次要讀全部）。
@@ -83,15 +91,15 @@ HOST_VOLUME_DIR/
 
 | 現象 | 原因與處理 |
 |---|---|
-| 容器啟動後立刻結束 | `docker compose logs`：通常是 `SERVICE_API_KEY` 未設定，或 `HOST_VOLUME_DIR` 沒設（compose 會提示） |
+| 容器啟動後立刻結束 | `./deploy.sh logs`：通常是 `docker/.env` 的 `SERVICE_API_KEY` 未設定（`deploy.sh` 會先擋下），或手動建立的 `.env` 路徑不對 |
 | `GET /ready` 回 503 | 看 `checks` 哪一項是 `false`：`volume_mounted`（volume 沒掛上）、`state_writable`（寫入權限）、`exiftool`、`geovisio_url_set` |
 | 回應 `401 UNAUTHORIZED` | 缺少或錯誤的 `X-API-Key` |
 | `404 BATCH_NOT_FOUND` | 回應的 `details.available` 列出現有批次名稱；確認檔案放在對的種類資料夾 |
 | `409 AMBIGUOUS_NAME` | 同名同時有資料夾與檔案；改填完整檔名（`dup.csv`）或路徑 |
 | `422 GUARD_REJECTED` | 360 護欄擋下；`details.guard` 指出是哪一道，訊息說明缺什麼 |
 | 預檢說 `FILES_CHANGING` | 檔案還在複製，等複製完再試 |
-| 8000 埠被占用 | `.env` 設 `SERVICE_HOST_PORT=其他埠` |
-| 想開放區網存取 | 預設只發布到 `127.0.0.1`；必須明確修改 `docker-compose.yml` 的 `ports`，並確認金鑰夠強 |
+| 8000 埠被占用 | `deploy.sh` 第一次會自動找空的埠；也可以在 `docker/.env` 設 `SERVICE_HOST_PORT=其他埠` 後重新執行 |
+| 想開放區網存取 | 預設只發布到 `127.0.0.1`；必須明確修改 `docker/docker-compose.yml` 的 `ports`，並確認金鑰夠強 |
 
 ## 7. 2026-12-23 實測紀錄（Docker Desktop 29.9、Windows 11、WSL2）
 

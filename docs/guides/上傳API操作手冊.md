@@ -460,14 +460,14 @@ video\專案A\20250527_105015_005_006.gpx          選用，只與內嵌 GPS 比
 
 | 想做什麼 | 怎麼做 |
 |---|---|
-| 啟動服務 | `docker compose up -d --wait`，等 healthy 後開 `/docs` |
+| 啟動服務 | `cd docker && ./deploy.sh`，等 healthy 後開 `/docs` |
 | 停止服務 | `docker compose down`。進行中的任務會標成 `interrupted`，下次 `resume` |
 | 看有哪些任務 | `GET /jobs`；`?status=running` 看執行中、`?status=failed` 看失敗的 |
 | 任務卡住或很慢 | `GET /jobs/{id}/events` 看有沒有新事件；`GET /jobs/{id}/logs` 看日誌；`GET /geovisio/status` 看連線 |
 | 看目前設定 | `GET /config`（機密已遮蔽） |
 | 確認檔案放對位置 | `GET /files?path=input/standard`（只能看 `input/`、`images/`） |
 | 清理舊任務 | 任務資料不會自動清除。要整理就在主機上刪 `state\jobs\` 下舊任務的資料夾（先確認不需要再 `resume`） |
-| 更新版本 | 取得新映像檔（`docker load`），`docker compose up -d`。任務資料在 volume，不會遺失 |
+| 更新版本 | 取得新的部署包，解開後把舊的 `.env` 與 `data` 複製過去再執行 `./deploy.sh`（見 `docker/README.md`）。任務資料在 volume，不會遺失 |
 | 同時間只會有一個寫入任務 | 其他寫入任務會排隊（`queued`），預演與驗證可以並行 |
 
 volume 內各資料夾的用途：
@@ -577,7 +577,7 @@ A：掛載資料夾讀取比原生磁碟慢。預檢會等 3 秒確認檔案沒�
 A：不會。任務資料存在 volume 的 `state\jobs\`，重啟後所有任務紀錄都還在；原本排隊中或執行中的任務會標成 `interrupted`，已結束的任務維持原狀態。
 
 **Q：服務網址能給同事用嗎？**
-A：預設只綁定本機（`127.0.0.1`）。要讓區網使用必須明確修改 `docker-compose.yml` 的 `ports`，並確認金鑰夠強；任何拿到金鑰的人都能觸發上傳。
+A：預設只綁定本機（`127.0.0.1`）。要讓區網使用必須明確修改 `docker/docker-compose.yml` 的 `ports`，並確認金鑰夠強；任何拿到金鑰的人都能觸發上傳。
 
 ## 15. 上線前檢查清單
 

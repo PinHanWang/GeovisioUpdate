@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 在開發機產生「完整部署包」：映像檔＋compose＋部署腳本，整包複製到目標機器即可部署。
 #
-#   deploy/make-bundle.sh [版本標籤]        例如 deploy/make-bundle.sh V2.20.0-dev（預設）
+#   docker/make-bundle.sh [版本標籤]        例如 docker/make-bundle.sh V2.20.0-dev（預設）
 #
 # 產出：dist/geovisio-uploader-bundle-<版本>.tar.gz（解開後執行 ./deploy.sh）
 # 需要：docker、gzip、tar（Windows 請用 Git Bash）
@@ -17,12 +17,12 @@ OUT="dist/${NAME}"
 command -v docker >/dev/null 2>&1 || { echo "錯誤：找不到 docker" >&2; exit 1; }
 
 echo "1/4 建置映像檔 ${IMAGE}"
-docker build -q -t "$IMAGE" . >/dev/null
+docker build -q -t "$IMAGE" -f docker/Dockerfile . >/dev/null
 
 echo "2/4 組裝部署包 ${OUT}"
 rm -rf "$OUT"
 mkdir -p "$OUT/image"
-cp deploy/docker-compose.yml deploy/deploy.sh deploy/deploy.ps1 deploy/README.md "$OUT/"
+cp docker/docker-compose.yml docker/deploy.sh docker/deploy.ps1 docker/README.md docker/.env.example "$OUT/"
 printf '%s\n' "$VERSION" > "$OUT/VERSION"
 # 保險：在 Windows 上 checkout 若被轉成 CRLF，Linux 的 bash 與 compose 會壞掉，這裡一律轉回 LF
 sed -i 's/\r$//' "$OUT/deploy.sh" "$OUT/docker-compose.yml" "$OUT/VERSION"

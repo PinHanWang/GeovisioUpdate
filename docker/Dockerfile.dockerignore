@@ -12,9 +12,9 @@ raw/
 *.csv
 BrokenMarking_*.json
 
-# 部署包的產出與腳本（不屬於映像內容）
+# 部署包的產出與容器相關檔案（不屬於映像內容；.env、data/ 也在 docker/ 底下）
 dist/
-deploy/
+docker/
 
 # 開發環境與版本控制
 .venv/
