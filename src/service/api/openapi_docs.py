@@ -545,7 +545,7 @@ ENDPOINTS: dict[tuple[str, str], EndpointDoc] = {
             "把 Insta360 的原始影片轉成可上傳的全景照片。原始檔放在 `video/<專案>/`（只收**檔名**，不收路徑），"
             "輸出固定寫到 `output/prepare/<專案>/`，請求不能指定輸出位置。\n\n"
             "**預設是預演**：只列出將執行的步驟與前置檢查結果（工具是否可用、輸入檔大小、剩餘空間、是否已凍結、輸入與參數是否與先前相同），"
-            "**不執行也不寫檔**。\n\n"
+            "**不執行也不寫檔**。預覽和真正執行一樣停在方向確認為止，所以只會列出前四步（`result.will_stop_at_direction_check` 為 `true`）。\n\n"
             "**真正開始（`dry_run: false`）會依序做：**\n\n"
             "1. `telemetry`：讀 `.insv` 內嵌的 GPS。\n"
             "2. `select_frames`：依軌跡挑出要抽的影格（略過靜止的）。\n"

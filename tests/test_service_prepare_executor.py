@@ -51,8 +51,14 @@ FAKE_PREPARE = textwrap.dedent('''
     mode = os.environ.get("FAKE_MODE", "normal")
     print("ARGS=" + "\\x1f".join(args), flush=True)
     if "--dry-run" in args:
-        for step in ("telemetry", "select_frames", "extract", "geo_align", "embed_metadata"):
+        # 與真實 CLI 相同：預覽到方向確認閘門為止並以結束碼 3 結束；已確認方向時才預覽閘門之後的步驟並以 0 結束
+        for step in ("telemetry", "select_frames", "extract", "geo_align"):
             print(f"[預覽] {step}: python -m src.video.{step}", flush=True)
+        if "--direction-confirmed" not in args:
+            print("已停在方向確認閘門", flush=True)
+            sys.exit(3)
+        print("[預覽] embed_metadata: python -m src.video.embed_metadata", flush=True)
+        print("[預覽] 凍結：記錄 pano_out 內 JSONL 與 JPG 的 SHA-256 → SHA256SUMS.txt", flush=True)
         sys.exit(0)
     if mode == "fail":
         print("步驟 telemetry 失敗（結束碼 1），已停止。", file=sys.stderr, flush=True)
@@ -203,6 +209,22 @@ class TestArgv(PrepareCase):
             with self.subTest(overrides=overrides):
                 self.assertEqual(self.error_of(normalized_params, {**PARAMS, **overrides}).code, VALIDATION_ERROR)
 
+    def test_every_flag_exists_in_the_real_cli(self):
+        """服務產生的旗標必須真的存在於 `src.video.prepare --help`；單元測試用假 CLI，拼錯旗標只有這裡會發現。"""
+        import subprocess
+
+        help_text = subprocess.run(
+            [sys.executable, "-m", "src.video.prepare", "--help"], capture_output=True, text=True,
+            encoding="utf-8", env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+        ).stdout
+        self.assertIn("--insv", help_text)
+        argv = self.argv(dry_run=False, gpx="t.gpx", min_move_m=2.5, direction_confirmed=True)
+        argv_dry = self.argv()
+        flags = {a.split("=", 1)[0] for a in [*argv, *argv_dry] if a.startswith("--")}
+        self.assertGreaterEqual(len(flags), 9)  # insv、mp4、out、sequence-id、sequence-title、interval-sec、gpx、min-move-m、direction-confirmed、dry-run
+        for flag in flags:
+            self.assertIn(flag, help_text, f"src.video.prepare 的 --help 找不到 {flag}")
+
     def test_defaults_are_filled_in(self):
         params = {k: v for k, v in PARAMS.items() if k != "interval_sec"}
         self.assertEqual(normalized_params(params)["interval_sec"], 1.0)
@@ -215,13 +237,19 @@ class TestExecutor(PrepareCase):
     def test_dry_run_checks_everything_but_writes_nothing(self):
         result = self.run_job(self.job())
         self.assertEqual(result["outcome"], OUTCOME_DRY_RUN)
-        self.assertEqual(len(result["steps"]), 5)
+        self.assertEqual(len(result["steps"]), 4)  # 預覽到方向確認閘門為止
+        self.assertTrue(result["will_stop_at_direction_check"])
         self.assertTrue(result["steps"][0].startswith("[預覽] telemetry"))
         self.assertIn("--dry-run", self.args_of(result))
         pre = result["preflight"]
         self.assertEqual((pre["request"], pre["frozen"], pre["enough_space"]), ("new", False, True))
         self.assertEqual(pre["inputs"]["mp4"], {"name": "x.mp4", "size_bytes": 4})
         self.assertFalse((self.volume.prepare_root / "p").exists())  # 沒有輸出資料夾、沒有指紋
+
+    def test_dry_run_with_confirmation_previews_the_steps_after_the_gate_too(self):
+        result = self.run_job(self.job(direction_confirmed=True))
+        self.assertEqual(len(result["steps"]), 6)  # 五個步驟加凍結
+        self.assertFalse(result["will_stop_at_direction_check"])
 
     def test_exit_code_3_is_success_awaiting_direction_confirmation(self):
         result = self.run_job(self.job(dry_run=False))

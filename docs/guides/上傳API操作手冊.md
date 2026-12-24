@@ -384,7 +384,7 @@ video\專案A\20250527_105015_005_006.gpx          選用，只與內嵌 GPS 比
 
 | 欄位 | 看什麼 |
 |---|---|
-| `steps` | 將執行的步驟與指令 |
+| `steps` | 將執行的步驟與指令。預覽和真正執行一樣停在方向確認為止，所以只有前四步（`will_stop_at_direction_check` 為 `true`） |
 | `preflight.tools` | `ffmpeg`、`ffprobe`、`exiftool` 是否可用，要全是 `true` |
 | `preflight.inputs` | 各檔案大小，確認是你要的影片 |
 | `preflight.enough_space` | 剩餘空間是否足夠 |

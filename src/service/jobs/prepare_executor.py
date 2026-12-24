@@ -230,11 +230,16 @@ def make_prepare_executor(
         env = _child_env(volume)
 
         if dry_run:
-            output = await run_cli(argv, env=env, sink=sink, output_log=output_log, own_process_group=True)
+            # 真實 CLI 的預覽也會在方向確認閘門停下，並以結束碼 3 結束（與真正執行一樣），所以 0 與 3 都是正常的預覽
+            output = await run_cli(
+                argv, env=env, sink=sink, output_log=output_log,
+                ok_exit_codes=(EXIT_OK, EXIT_GATE), own_process_group=True,
+            )
             return {
                 "outcome": OUTCOME_DRY_RUN,
                 "dry_run": True,
                 "project": inputs.project,
+                "will_stop_at_direction_check": output["exit_code"] == EXIT_GATE,
                 "steps": _plan_lines(output_log),
                 "preflight": prepare.preflight(volume, inputs, fingerprint, min_free_gib),
                 "tail": output["tail"],

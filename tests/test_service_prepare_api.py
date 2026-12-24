@@ -114,7 +114,7 @@ class TestAuthAndValidation(PrepareApiCase):
             job = self.finish(client, job_id)
         self.assertEqual(job["status"], "succeeded", job)
         self.assertEqual(job["result"]["outcome"], "dry_run")
-        self.assertEqual(len(job["result"]["steps"]), 5)
+        self.assertEqual(len(job["result"]["steps"]), 4)  # 預覽到方向確認為止
         self.assertFalse((self.root / "output" / "prepare" / "專案A").exists())
 
     def test_request_models_reject_unknown_fields_so_no_guard_can_be_loosened(self):
