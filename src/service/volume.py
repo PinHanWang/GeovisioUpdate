@@ -68,6 +68,12 @@ class ResolvedBatch:
         }
 
 
+def _reject_control_chars(value: str) -> None:
+    """路徑含 NUL 等控制字元一律拒絕（否則 Path.resolve() 會拋 ValueError，變成 500）。"""
+    if any(ord(ch) < 32 for ch in value):
+        raise ServiceError(PATH_NOT_ALLOWED, "路徑不可含控制字元", http_status=403)
+
+
 def _is_within(path: Path, root: Path) -> bool:
     try:
         path.relative_to(root)
@@ -164,6 +170,7 @@ class VolumeLayout:
 
         相對路徑視為相對於 volume 根目錄；拒絕含 `..` 的路徑與逃出根目錄的符號連結。
         """
+        _reject_control_chars(value)
         raw = Path(value)
         if ".." in raw.parts:
             raise ServiceError(PATH_NOT_ALLOWED, f"路徑不可含 '..': {value}", http_status=403)
@@ -184,6 +191,7 @@ class VolumeLayout:
         （2）相對於該種類的根目錄（例如 `b1/sub`，等同 `input/tms/b1/sub`），取第一個存在的。
         回傳 None 表示路徑都在允許範圍內但不存在；所有候選都逃出允許範圍則拒絕。
         """
+        _reject_control_chars(value)
         raw = Path(value)
         if ".." in raw.parts:
             raise ServiceError(PATH_NOT_ALLOWED, f"路徑不可含 '..': {value}", http_status=403)

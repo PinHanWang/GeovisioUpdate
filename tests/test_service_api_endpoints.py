@@ -182,6 +182,16 @@ class TestBatchEndpoints(EndpointCase):
             self.assertEqual(response.status_code, 403)
             self.assertIn("..", response.json()["message"])
 
+    def test_control_characters_in_paths_are_rejected_not_a_500(self):
+        with TestClient(self.app) as client:
+            for bad in ("input/\x00", "video/a\x00b", "images/\x1f"):
+                with self.subTest(path=bad):
+                    response = client.get(f"{P}/files", params={"path": bad}, headers=HEADERS)
+                    self.assertEqual((response.status_code, response.json()["code"]), (403, "PATH_NOT_ALLOWED"))
+            response = client.post(f"{P}/batches/validate", headers=HEADERS,
+                                   json={"kind": "tms", "batch": "x", "input": "input/\x00"})
+            self.assertEqual(response.status_code, 403)
+
     def test_files_does_not_follow_a_video_symlink_out_of_the_volume(self):
         import os
         import tempfile
