@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import logging
+import threading
 from typing import Any, Awaitable, Callable, Mapping, Optional
 
 from src.service.errors import (
@@ -72,6 +73,7 @@ class JobManager:
         self._write_sem = asyncio.Semaphore(write_concurrency)  # asyncio.Semaphore 依等待順序喚醒，即 FIFO
         self._read_sem = asyncio.Semaphore(read_concurrency)
         self._prepare_sem = asyncio.Semaphore(1)
+        self._submit_lock = threading.Lock()  # 冪等查詢與建立任務之間不可被另一個請求插入（提交的阻塞部分會在執行緒內執行）
         self._jobs: dict[str, Job] = {}
         self._tasks: dict[str, asyncio.Task] = {}
         self._shutting_down = False
@@ -93,6 +95,53 @@ class JobManager:
 
     # ---- 提交與查詢 ----
 
+    def _register(
+        self,
+        job_type: str,
+        params: dict[str, Any],
+        resolved: Optional[dict[str, Any]],
+        idempotency_key: Optional[str],
+        resumed_from: Optional[str],
+    ) -> tuple[Job, bool]:
+        """提交的阻塞部分（驗證、冪等查詢、建立任務資料夾與 `job.json`，含 `fsync`）。
+
+        不碰事件迴圈，所以可以放在執行緒內執行。回傳（任務, 是否新建）；冪等重送回傳既有任務與 False。
+        """
+        if self._shutting_down:
+            raise ServiceError(SERVICE_STOPPING, "服務正在關閉，不接受新任務", http_status=503)
+        if job_type not in JOB_TYPES or job_type not in self._executors:
+            raise ServiceError(VALIDATION_ERROR, f"不支援的任務類型: {job_type}", http_status=422)
+        fingerprint = request_fingerprint(job_type, params, resumed_from)
+        with self._submit_lock:
+            if idempotency_key:
+                existing = self.store.find_by_idempotency_key(idempotency_key)
+                if existing is not None:
+                    if existing.request_hash is not None and existing.request_hash != fingerprint:
+                        raise ServiceError(
+                            IDEMPOTENCY_CONFLICT,
+                            "這個 Idempotency-Key 已用於內容不同的請求；請換一個新的 key",
+                            http_status=409,
+                            details={"existing_job_id": existing.id},
+                        )
+                    return self._jobs.get(existing.id, existing), False
+
+            job = Job(
+                id=new_job_id(),
+                type=job_type,
+                params=params,
+                resolved=resolved or {},
+                resumed_from=resumed_from,
+                idempotency_key=idempotency_key,
+                request_hash=fingerprint,
+            )
+            self.store.create(job)
+        return job, True
+
+    def _launch(self, job: Job) -> None:
+        """在事件迴圈上啟動任務（`asyncio.create_task` 必須在迴圈的執行緒內呼叫）。"""
+        self._jobs[job.id] = job
+        self._tasks[job.id] = asyncio.create_task(self._run(job))
+
     def submit(
         self,
         job_type: str,
@@ -102,35 +151,26 @@ class JobManager:
         idempotency_key: Optional[str] = None,
         resumed_from: Optional[str] = None,
     ) -> Job:
-        if self._shutting_down:
-            raise ServiceError(SERVICE_STOPPING, "服務正在關閉，不接受新任務", http_status=503)
-        if job_type not in JOB_TYPES or job_type not in self._executors:
-            raise ServiceError(VALIDATION_ERROR, f"不支援的任務類型: {job_type}", http_status=422)
-        fingerprint = request_fingerprint(job_type, params, resumed_from)
-        if idempotency_key:
-            existing = self.store.find_by_idempotency_key(idempotency_key)
-            if existing is not None:
-                if existing.request_hash is not None and existing.request_hash != fingerprint:
-                    raise ServiceError(
-                        IDEMPOTENCY_CONFLICT,
-                        "這個 Idempotency-Key 已用於內容不同的請求；請換一個新的 key",
-                        http_status=409,
-                        details={"existing_job_id": existing.id},
-                    )
-                return self._jobs.get(existing.id, existing)
+        job, created = self._register(job_type, params, resolved, idempotency_key, resumed_from)
+        if created:
+            self._launch(job)
+        return job
 
-        job = Job(
-            id=new_job_id(),
-            type=job_type,
-            params=params,
-            resolved=resolved or {},
-            resumed_from=resumed_from,
-            idempotency_key=idempotency_key,
-            request_hash=fingerprint,
+    async def submit_async(
+        self,
+        job_type: str,
+        params: dict[str, Any],
+        resolved: Optional[dict[str, Any]] = None,
+        *,
+        idempotency_key: Optional[str] = None,
+        resumed_from: Optional[str] = None,
+    ) -> Job:
+        """與 `submit` 相同，但阻塞的檔案 I/O 在執行緒內做，不卡住事件迴圈（API 端點用這個）。"""
+        job, created = await asyncio.to_thread(
+            self._register, job_type, params, resolved, idempotency_key, resumed_from
         )
-        self.store.create(job)
-        self._jobs[job.id] = job
-        self._tasks[job.id] = asyncio.create_task(self._run(job))
+        if created:
+            self._launch(job)
         return job
 
     def get(self, job_id: str) -> Job:
@@ -139,6 +179,10 @@ class JobManager:
     def list_jobs(self, **filters: Any) -> list[Job]:
         listed = self.store.list_jobs(**filters)
         return [self._jobs.get(j.id, j) for j in listed]
+
+    def list_page(self, **filters: Any) -> tuple[list[Job], Optional[str]]:
+        jobs, next_cursor = self.store.list_page(**filters)
+        return [self._jobs.get(j.id, j) for j in jobs], next_cursor
 
     async def wait(self, job_id: str) -> Job:
         """等任務結束（給測試與同步呼叫端用）。"""
@@ -157,6 +201,15 @@ class JobManager:
         task.cancel()
         return job
 
+    @staticmethod
+    def _check_resumable(old: Job) -> None:
+        if old.status not in RESUMABLE_STATUSES:
+            raise ServiceError(
+                JOB_STATE_CONFLICT,
+                f"任務 {old.id} 狀態為 {old.status.value}，不能接續（只有 interrupted、failed、cancelled 可以）",
+                http_status=409,
+            )
+
     def resume(self, job_id: str, *, idempotency_key: Optional[str] = None) -> Job:
         """為 `interrupted`／`failed`／`cancelled` 的任務建立新任務接續。
 
@@ -164,13 +217,16 @@ class JobManager:
         依賴既有的去重與 360 狀態檔，已完成的部分不會重傳。
         """
         old = self.get(job_id)
-        if old.status not in RESUMABLE_STATUSES:
-            raise ServiceError(
-                JOB_STATE_CONFLICT,
-                f"任務 {job_id} 狀態為 {old.status.value}，不能接續（只有 interrupted、failed、cancelled 可以）",
-                http_status=409,
-            )
+        self._check_resumable(old)
         return self.submit(
+            old.type, dict(old.params), dict(old.resolved),
+            idempotency_key=idempotency_key, resumed_from=old.id,
+        )
+
+    async def resume_async(self, job_id: str, *, idempotency_key: Optional[str] = None) -> Job:
+        old = await asyncio.to_thread(self.get, job_id)
+        self._check_resumable(old)
+        return await self.submit_async(
             old.type, dict(old.params), dict(old.resolved),
             idempotency_key=idempotency_key, resumed_from=old.id,
         )
@@ -218,6 +274,10 @@ class JobManager:
                 log_handler.close()
             job.finished_at = utc_now_iso()
             self.store.save(job)
+            # 結束的任務不留在記憶體：`result`（預演的整份計畫、驗證報告）可能數 MB，行程可能連續執行數天。
+            # 之後要看再從磁碟載入（`get` 會處理）
+            self._jobs.pop(job.id, None)
+            self._tasks.pop(job.id, None)
 
     def _attach_log(self, job: Job) -> logging.Handler:
         """執行期間把 `src.*` 的日誌同時寫進該任務的 `job.log`。"""

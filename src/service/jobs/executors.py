@@ -357,7 +357,7 @@ async def run_cli(
     try:
         with output_log.open("w", encoding="utf-8", newline="\n") as handle:
             assert proc.stdout is not None
-            async for raw in proc.stdout:
+            async for raw in _read_lines(proc.stdout):
                 line = raw.decode("utf-8", errors="replace").rstrip("\r\n")
                 handle.write(line + "\n")
                 handle.flush()
@@ -368,7 +368,9 @@ async def run_cli(
                 if on_line is not None:
                     on_line(line)
         exit_code = await proc.wait()
-    except asyncio.CancelledError:
+    except BaseException:
+        # 取消，或任何讀取、寫檔、回呼的例外：一律終止子行程再往上拋。
+        # 否則子行程的輸出沒人讀，管線（約 64 KB）一滿它就卡住，變成還在耗 CPU 與磁碟的孤兒行程
         _stop(proc, signal.SIGTERM, group)
         try:
             await asyncio.wait_for(proc.wait(), timeout=10)
@@ -379,6 +381,36 @@ async def run_cli(
     if exit_code not in ok_exit_codes:
         raise _cli_failed(exit_code, list(tail))
     return {"exit_code": exit_code, "tail": list(tail), "output_log": str(output_log)}
+
+
+MAX_LINE_BYTES = 1 << 20  # 單行上限；子行程印出超長行（例如沒有換行的進度條）時，每滿這麼多就切成一行
+
+
+async def _read_lines(stream: "asyncio.StreamReader"):
+    """逐行讀取子行程輸出。
+
+    不用 `async for line in stream`：它遇到超過緩衝上限的行會拋 `ValueError`，讀取迴圈中斷、子行程失去讀者。
+    這裡分塊讀取自己切行，超長行以 `MAX_LINE_BYTES` 為單位切開。
+    """
+    buffer = bytearray()
+    while True:
+        chunk = await stream.read(1 << 16)
+        if not chunk:
+            break
+        buffer += chunk
+        start = 0
+        while True:
+            newline = buffer.find(b"\n", start)
+            if newline == -1:
+                break
+            yield bytes(buffer[start:newline + 1])
+            start = newline + 1
+        del buffer[:start]
+        if len(buffer) >= MAX_LINE_BYTES:
+            yield bytes(buffer)
+            buffer.clear()
+    if buffer:
+        yield bytes(buffer)
 
 
 def _stop(proc: "asyncio.subprocess.Process", sig: int, group: bool) -> None:

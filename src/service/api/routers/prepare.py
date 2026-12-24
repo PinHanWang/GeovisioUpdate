@@ -22,7 +22,7 @@ from src.service.api.requests import PanoPrepareContinueIn, PanoPrepareIn
 from src.service.api.schemas import DirectionCheckList, JobAccepted
 from src.service.api.state import ServiceState, accepted_body, get_state, require_api_key, submit_job
 from src.service.errors import GUARD_REJECTED, JOB_STATE_CONFLICT, ServiceError
-from src.service.jobs.models import ACTIVE_STATUSES, JobStatus
+from src.service.jobs.models import JobStatus
 from src.service.jobs.prepare_executor import OUTCOME_GATE, normalized_params, resolve_params
 
 router = APIRouter(tags=["360 前處理"], dependencies=[Depends(require_api_key)])
@@ -45,11 +45,8 @@ def _resolved(state: ServiceState, inputs: prepare.PrepareInputs) -> dict[str, A
 
 
 def _active_prepare_job(state: ServiceState, project: str) -> Optional[str]:
-    """同一個專案已有進行中（排隊或執行）的真正前處理任務就回傳它的 ID。"""
-    for job in state.manager.list_jobs(job_type=PREPARE_TYPE, limit=10_000):
-        if job.status in ACTIVE_STATUSES and job.params.get("project") == project and not job.params.get("dry_run", True):
-            return job.id
-    return None
+    """同一個專案已有進行中（排隊或執行）的真正前處理任務就回傳它的 ID（查任務索引，不讀任何 job.json）。"""
+    return state.store.find_active(PREPARE_TYPE, project)
 
 
 def _precheck(state: ServiceState, inputs: prepare.PrepareInputs, params: dict[str, Any], idempotency_key: Optional[str]) -> None:
@@ -84,7 +81,7 @@ async def pano_prepare(
     params["direction_confirmed"] = False  # 初次一定是 false；只有 continue 能設成 true
     if not body.dry_run:
         await asyncio.to_thread(_precheck, state, inputs, params, idempotency_key or None)
-    return submit_job(state, PREPARE_TYPE, params, _resolved(state, inputs), idempotency_key)
+    return await submit_job(state, PREPARE_TYPE, params, _resolved(state, inputs), idempotency_key)
 
 
 @router.post("/pano/prepare/{job_id}/continue", response_model=JobAccepted, status_code=202,
@@ -102,7 +99,7 @@ async def pano_prepare_continue(
             http_status=422,
             details={"guard": "direction_confirmed"},
         )
-    old = state.manager.get(job_id)
+    old = await asyncio.to_thread(state.manager.get, job_id)
     result = old.result or {}
     if (
         old.type != PREPARE_TYPE
@@ -119,7 +116,7 @@ async def pano_prepare_continue(
     inputs = await asyncio.to_thread(resolve_params, old.params, state.volume)
     params = {**old.params, "direction_confirmed": True}
     await asyncio.to_thread(_precheck, state, inputs, params, idempotency_key or None)
-    job = state.manager.submit(
+    job = await state.manager.submit_async(
         PREPARE_TYPE, params, dict(old.resolved), idempotency_key=idempotency_key or None, resumed_from=old.id
     )
     return accepted_body(job)

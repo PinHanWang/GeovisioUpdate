@@ -161,10 +161,15 @@ def summarize_batch(volume: VolumeLayout, kind: str, name: str, *, detailed: boo
     images_dir = volume.find_images(kind, name)
     files: list[Path] = []
     if input_path is not None:
-        files = [input_path] if input_path.is_file() else sorted(p for p in input_path.iterdir() if p.is_file())
+        if input_path.is_file():
+            files = [input_path]
+        else:
+            with os.scandir(input_path) as entries:
+                files = sorted(Path(e.path) for e in entries if e.is_file())
     data_files = [f for f in files if f.suffix.lower() in ALL_DATA_EXTENSIONS]
     image_names = scan_images(images_dir)[0] if images_dir is not None else []
-    measured = [f.stat() for f in data_files] + ([images_dir.stat()] if images_dir is not None else [])
+    data_stats = [f.stat() for f in data_files]  # 每個資料檔只量一次，大小與修改時間共用
+    measured = data_stats + ([images_dir.stat()] if images_dir is not None else [])
     summary = {
         "kind": kind,
         "name": name,
@@ -172,28 +177,43 @@ def summarize_batch(volume: VolumeLayout, kind: str, name: str, *, detailed: boo
         "input_files": [f.name for f in data_files],
         "has_images": images_dir is not None,
         "image_count": len(image_names),
-        "input_size_bytes": sum(f.stat().st_size for f in data_files),
+        "input_size_bytes": sum(st.st_size for st in data_stats),
         "modified": _iso(max(st.st_mtime for st in measured)) if measured else None,
     }
     if detailed:
-        summary["images_size_bytes"] = sum((images_dir / n).stat().st_size for n in image_names) if images_dir else 0
+        summary["images_size_bytes"] = _images_size(images_dir) if images_dir else 0
     return summary
 
 
+def _images_size(images_dir: Path) -> int:
+    """影像總大小。用 scandir 的項目取大小（Windows 上來自目錄列表，不必逐檔另外 `stat`）。"""
+    total = 0
+    with os.scandir(images_dir) as entries:
+        for entry in entries:
+            if entry.is_file() and os.path.splitext(entry.name)[1].lower() in IMAGE_EXTENSIONS:
+                total += entry.stat().st_size
+    return total
+
+
 def list_directory(path: Path, limit: int = 1000) -> dict:
-    """唯讀列出一個資料夾（不遞迴）。"""
+    """唯讀列出一個資料夾（不遞迴）。
+
+    先用單次 `scandir` 的類型資訊排序（資料夾在前、再依名稱），只對**要回傳的那些**項目取大小與時間；
+    不在排序時逐項 `stat`（一個有兩萬張影像的資料夾會多出兩萬次 `stat`，掛載資料夾上要數分鐘）。
+    """
+    with os.scandir(path) as scanned:
+        listing = sorted(scanned, key=lambda e: (not e.is_dir(), e.name.casefold()))
     entries = []
-    for entry in sorted(path.iterdir(), key=lambda p: (not p.is_dir(), p.name.casefold())):
+    for entry in listing[:limit]:
+        is_dir = entry.is_dir()
         stat = entry.stat()
         entries.append({
             "name": entry.name,
-            "type": "dir" if entry.is_dir() else "file",
-            "size": None if entry.is_dir() else stat.st_size,
+            "type": "dir" if is_dir else "file",
+            "size": None if is_dir else stat.st_size,
             "modified": _iso(stat.st_mtime),
         })
-        if len(entries) >= limit:
-            break
-    return {"entries": entries, "truncated": len(entries) >= limit}
+    return {"entries": entries, "truncated": len(listing) > limit}
 
 
 def _inspect(resolved: ResolvedBatch) -> tuple[PreflightReport, list[Path]]:

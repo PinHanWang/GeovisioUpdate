@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import Any, Optional
 
@@ -74,14 +75,17 @@ def _params(body: BaseModel, **overrides: Any) -> dict[str, Any]:
     return params
 
 
-def _resolve(state: ServiceState, body: BaseModel, *, need_images: bool) -> dict[str, Any]:
-    return state.volume.resolve_batch(
+async def _resolve(state: ServiceState, body: BaseModel, *, need_images: bool) -> dict[str, Any]:
+    # 解析批次要列資料夾、逐一 stat（掛載資料夾上很慢），放到執行緒
+    resolved = await asyncio.to_thread(
+        state.volume.resolve_batch,
         "pano",
         batch=getattr(body, "batch", None),
         input=getattr(body, "input", None),
         images=getattr(body, "images", None),
         need_images=need_images,
-    ).to_dict()
+    )
+    return resolved.to_dict()
 
 
 @router.post("/pano/uploads", response_model=JobAccepted, status_code=202,
@@ -91,9 +95,9 @@ async def pano_upload(
     idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"),
     state: ServiceState = Depends(get_state),
 ) -> dict:
-    resolved = _resolve(state, body, need_images=True)
+    resolved = await _resolve(state, body, need_images=True)
     precheck_guards(body, mode="upload", limit=body.limit, concurrency=body.concurrency)
-    return submit_job(state, "pano_upload", _params(body), resolved, idempotency_key)
+    return await submit_job(state, "pano_upload", _params(body), resolved, idempotency_key)
 
 
 @router.post("/pano/annotate", response_model=JobAccepted, status_code=202, summary="補寫辨識框")
@@ -102,9 +106,9 @@ async def pano_annotate(
     idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"),
     state: ServiceState = Depends(get_state),
 ) -> dict:
-    resolved = _resolve(state, body, need_images=False)
+    resolved = await _resolve(state, body, need_images=False)
     precheck_guards(body, mode="annotate")
-    return submit_job(state, "pano_annotate", _params(body), resolved, idempotency_key)
+    return await submit_job(state, "pano_annotate", _params(body), resolved, idempotency_key)
 
 
 @router.post("/pano/heading", response_model=JobAccepted, status_code=202, summary="修正方位角")
@@ -113,9 +117,9 @@ async def pano_heading(
     idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"),
     state: ServiceState = Depends(get_state),
 ) -> dict:
-    resolved = _resolve(state, body, need_images=False)
+    resolved = await _resolve(state, body, need_images=False)
     precheck_guards(body, mode="heading")
-    return submit_job(state, "pano_heading", _params(body), resolved, idempotency_key)
+    return await submit_job(state, "pano_heading", _params(body), resolved, idempotency_key)
 
 
 @router.post("/pano/visibility", response_model=JobAccepted, status_code=202,
@@ -125,7 +129,7 @@ async def pano_visibility(
     idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"),
     state: ServiceState = Depends(get_state),
 ) -> dict:
-    resolved = _resolve(state, body, need_images=False)
+    resolved = await _resolve(state, body, need_images=False)
     if body.visible and not body.confirm_publish and not body.dry_run:
         raise ServiceError(
             GUARD_REJECTED, "公開序列必須明確傳 confirm_publish=true", http_status=422,
@@ -134,7 +138,7 @@ async def pano_visibility(
     precheck_guards(body, mode="visibility")
     # CLI 的 --visible 是字串 'true' / 'false'
     params = _params(body, visible="true" if body.visible else "false")
-    return submit_job(state, "pano_visibility", params, resolved, idempotency_key)
+    return await submit_job(state, "pano_visibility", params, resolved, idempotency_key)
 
 
 @router.post("/pano/verify", response_model=JobAccepted, status_code=202,
@@ -144,24 +148,29 @@ async def pano_verify(
     idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"),
     state: ServiceState = Depends(get_state),
 ) -> dict:
-    resolved = _resolve(state, body, need_images=False)
-    return submit_job(state, "pano_verify", _params(body), resolved, idempotency_key)
+    resolved = await _resolve(state, body, need_images=False)
+    return await submit_job(state, "pano_verify", _params(body), resolved, idempotency_key)
 
 
 @router.get("/pano/collections", summary="本機註冊表登記的 360 序列（含是否受保護；唯讀本機檔）")
 async def pano_collections(state: ServiceState = Depends(get_state)) -> dict[str, Any]:
     protected = set(guards.get_protected_collection_ids(config=AppConfig.default()))
     registry = state.volume.pano_state_dir / "pano_collections.jsonl"
-    items: list[dict[str, Any]] = []
-    unreadable = 0
-    if registry.is_file():
-        for line in registry.read_text(encoding="utf-8").splitlines():
-            if not line.strip():
-                continue
-            try:
-                entry = json.loads(line)
-            except json.JSONDecodeError:
-                unreadable += 1
-                continue
-            items.append({**entry, "protected": str(entry.get("collection_id", "")).strip().lower() in protected})
+
+    def read_registry() -> tuple[list[dict[str, Any]], int]:
+        items: list[dict[str, Any]] = []
+        unreadable = 0
+        if registry.is_file():
+            for line in registry.read_text(encoding="utf-8").splitlines():
+                if not line.strip():
+                    continue
+                try:
+                    entry = json.loads(line)
+                except json.JSONDecodeError:
+                    unreadable += 1
+                    continue
+                items.append({**entry, "protected": str(entry.get("collection_id", "")).strip().lower() in protected})
+        return items, unreadable
+
+    items, unreadable = await asyncio.to_thread(read_registry)  # 註冊表可能有數千行，不在事件迴圈上讀
     return {"items": items, "unreadable_lines": unreadable, "protected_ids": sorted(protected)}

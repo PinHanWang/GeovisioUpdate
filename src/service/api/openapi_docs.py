@@ -669,12 +669,18 @@ ENDPOINTS: dict[tuple[str, str], EndpointDoc] = {
         summary="進度事件（以序號輪詢）",
         description=(
             "取得任務的進度事件，每個事件有遞增的序號 `seq`。\n\n"
-            "輪詢方式：第一次不帶 `after`；之後把上一次回傳的 `last_seq` 當作 `after`，就只會拿到新的事件。\n\n"
+            "輪詢方式：第一次不帶 `after`；之後把上一次回傳的 `last_seq` 當作 `after`，就只會拿到新的事件。"
+            "一次最多回傳 `limit` 筆（預設 1000）；`has_more` 為 `true` 表示後面還有，請立刻用 `last_seq` 再取一次。"
+            "取新事件的成本與新事件的數量成正比，不會隨事件總數變大。\n\n"
             "事件種類：`run_started`、`date_started`、`sequence_started`、`sequence_finished`、`sequence_error`、`pictures_progress`（360 的張數進度）、`run_finished`。"
         ),
         errors=("UNAUTHORIZED", "JOB_NOT_FOUND", "VALIDATION_ERROR"),
         ok_description="事件列表",
-        params={"job_id": JOB_ID, "after": "只回傳序號大於此值的事件；不填或 0 表示從頭開始。"},
+        params={
+            "job_id": JOB_ID,
+            "after": "只回傳序號大於此值的事件；不填或 0 表示從頭開始。",
+            "limit": "最多回傳幾筆（1 到 5000，預設 1000）。還有更多時 `has_more` 為 `true`。",
+        },
     ),
     ("get", "/jobs/{job_id}/logs"): EndpointDoc(
         summary="日誌尾端（純文字）",

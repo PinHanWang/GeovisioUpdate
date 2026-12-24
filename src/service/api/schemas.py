@@ -50,6 +50,7 @@ class EventsOut(BaseModel):
     job_id: str = Field(..., description="任務 ID")
     events: list[dict[str, Any]] = Field(..., description="進度事件，依序號遞增；每個有 `seq`、`ts`、`kind`、`data`")
     last_seq: int = Field(..., description="本次回傳的最後一個序號；下次輪詢把它當作 `after`")
+    has_more: bool = Field(..., description="後面還有沒回傳的事件（超過 `limit`）；為 true 時請立刻用 `last_seq` 再取一次")
 
 
 class ArtifactOut(BaseModel):

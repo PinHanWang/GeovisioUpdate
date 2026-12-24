@@ -473,7 +473,7 @@ volume 內各資料夾的用途：
 | 資料夾 | 內容 | 服務可寫入 |
 |---|---|---|
 | `input\`、`images\` | 你放的輸入檔與影像 | 否（唯讀） |
-| `state\jobs\` | 每個任務一個資料夾：`job.json`、`events.jsonl`、`job.log`、`artifacts\` | 是 |
+| `state\jobs\` | 每個任務一個資料夾：`job.json`、`events.jsonl`、`job.log`、`artifacts\`；另有 `_index.json`（列表索引，可刪除，會自動重建） | 是 |
 | `state\pano\` | 360 的續傳狀態（已上傳哪些照片）。**不要手動改或刪**，會讓 360 重傳 | 是 |
 | `output\reports\` | 報告 | 是 |
 | `logs\` | 服務日誌與處理結果 CSV | 是 |
@@ -514,7 +514,7 @@ curl -s -H "X-API-Key: 你的金鑰" -H "Content-Type: application/json; charset
 寫成程式或排程時的建議：
 
 1. 每次送出都帶新的 `Idempotency-Key`，避免重試造成重複任務。
-2. 輪詢間隔 3 到 5 秒即可；用 `GET /jobs/{id}/events?after=<last_seq>` 只取新事件。
+2. 輪詢間隔 3 到 5 秒即可；用 `GET /jobs/{id}/events?after=<last_seq>` 只取新事件（一次最多 1000 筆，`has_more` 為 `true` 時立刻再取一次）。
 3. 依 `code`（錯誤碼）判斷錯誤，不要比對 `message` 文字。
 4. 完整規格可由 `http://localhost:8000/openapi.json` 取得，用來產生用戶端程式。
 

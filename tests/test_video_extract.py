@@ -659,6 +659,22 @@ class TestExtractResume(unittest.TestCase):
         self.assertEqual((self.out / "manifest.csv").read_text(encoding="utf-8"), resumed)
         self.assertEqual({p.name: p.read_bytes() for p in self.out.glob("pano_*.jpg")}, resumed_files)
 
+    def test_resuming_a_complete_run_does_not_stat_every_frame(self):
+        """續跑一個已完成的 100 張：影片身分只量一次、影格大小來自單次 scandir，不逐張 stat（掛載資料夾上每次約 6 毫秒）。"""
+        self.run_pipe(count=100)
+        stats = []
+        real_stat = Path.stat
+
+        def counting(path, *args, **kwargs):
+            stats.append(path.name)
+            return real_stat(path, *args, **kwargs)
+
+        with patch.object(Path, "stat", counting):
+            res, cmds = self.run_pipe(count=100)
+        self.assertEqual((cmds, res["skipped_count"], res["extracted_count"]), ([], 100, 0))
+        self.assertEqual(len(res["file_sizes_bytes"]), 100)
+        self.assertLess(len(stats), 20, f"stat 次數 {len(stats)}，不應隨影格數成長")
+
     def test_cli_force_flag_and_resume_message(self):
         argv = ["--mp4", str(self.mp4), "--start-json", str(self.start_json), "--out", str(self.out), "--count", "2"]
         self.assertFalse(parse_args(argv).force)

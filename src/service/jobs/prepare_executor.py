@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -126,16 +127,38 @@ def _count_frame_numbers(path: Path) -> Optional[int]:
 
 
 def _count_frames(frames: Path) -> int:
-    return sum(1 for _ in frames.glob("pano_*.jpg")) if frames.is_dir() else 0
+    """已抽出的影格數（單次 `scandir`；不含 `.partial_` 暫存檔）。"""
+    if not frames.is_dir():
+        return 0
+    with os.scandir(frames) as entries:
+        return sum(1 for e in entries if e.name.startswith("pano_") and e.name.endswith(".jpg"))
+
+
+def _file_signature(path: Path) -> Optional[tuple[int, int]]:
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    return st.st_size, st.st_mtime_ns
 
 
 async def watch_frames(out_dir: Path, sink: ProgressSink, poll_seconds: float = PROGRESS_POLL_SECONDS) -> None:
-    """輪詢抽幀進度：已抽出的張數 / 預定張數。取消時直接結束。"""
+    """輪詢抽幀進度：已抽出的張數 / 預定張數。取消時直接結束。
+
+    預定張數來自 `frame_numbers.txt`，寫好之後不會再變，所以只在檔案的大小或修改時間變了才重新解析，
+    每輪只剩一次 `stat` 與一次 `scandir`（掛載資料夾上有數千張影格時，glob 加解析每輪要數百毫秒）。
+    """
+    numbers_path = out_dir / "frame_numbers.txt"
+    seen_signature: Optional[tuple[int, int]] = None
+    total: Optional[int] = None
     last: Optional[tuple[int, int]] = None
     while True:
         await asyncio.sleep(poll_seconds)
         try:
-            total = await asyncio.to_thread(_count_frame_numbers, out_dir / "frame_numbers.txt")
+            signature = await asyncio.to_thread(_file_signature, numbers_path)
+            if signature is not None and signature != seen_signature:
+                total = await asyncio.to_thread(_count_frame_numbers, numbers_path)
+                seen_signature = signature
             done = await asyncio.to_thread(_count_frames, out_dir / "frames")
         except OSError:
             continue  # 檔案正好被寫入或整理，下一輪再看
@@ -196,11 +219,15 @@ def build_result(project: str, out_dir: Path, exit_code: int, output: dict[str, 
         })
     else:
         pano_out = out_dir / "pano_out"
+        jpg_count = 0
+        if pano_out.is_dir():
+            with os.scandir(pano_out) as entries:
+                jpg_count = sum(1 for e in entries if e.name.endswith(".jpg"))
         result.update({
             "outcome": OUTCOME_OK,
             "frozen": prepare.is_frozen(out_dir),
             "pano_out": {
-                "jpg_count": sum(1 for _ in pano_out.glob("*.jpg")) if pano_out.is_dir() else 0,
+                "jpg_count": jpg_count,
                 "records": "pano_out/records.jsonl",
             },
             "upload_batch": project,
@@ -222,11 +249,16 @@ def make_prepare_executor(
     async def execute(job: Job, sink: ProgressSink) -> dict:
         params = job.params
         dry_run = bool(params.get("dry_run", True))
-        inputs = resolve_params(params, volume)
-        normalized = normalized_params(params)
-        fingerprint = prepare.request_fingerprint(inputs, normalized)
-        argv = build_prepare_argv(job, cli_prefix, inputs, normalized)
-        output_log = store.artifacts_dir(job.id) / "prepare_cli_output.log"
+
+        def prepare_context():
+            """解析輸入檔（列資料夾、stat）與指紋、建立產出資料夾：阻塞的檔案工作，放在執行緒內。"""
+            inputs = resolve_params(params, volume)
+            normalized = normalized_params(params)
+            fingerprint = prepare.request_fingerprint(inputs, normalized)
+            argv = build_prepare_argv(job, cli_prefix, inputs, normalized)
+            return inputs, normalized, fingerprint, argv, store.artifacts_dir(job.id) / "prepare_cli_output.log"
+
+        inputs, normalized, fingerprint, argv, output_log = await asyncio.to_thread(prepare_context)
         env = _child_env(volume)
 
         if dry_run:
@@ -235,29 +267,35 @@ def make_prepare_executor(
                 argv, env=env, sink=sink, output_log=output_log,
                 ok_exit_codes=(EXIT_OK, EXIT_GATE), own_process_group=True,
             )
+            steps, preflight = await asyncio.to_thread(
+                lambda: (_plan_lines(output_log), prepare.preflight(volume, inputs, fingerprint, min_free_gib))
+            )
             return {
                 "outcome": OUTCOME_DRY_RUN,
                 "dry_run": True,
                 "project": inputs.project,
                 "will_stop_at_direction_check": output["exit_code"] == EXIT_GATE,
-                "steps": _plan_lines(output_log),
-                "preflight": prepare.preflight(volume, inputs, fingerprint, min_free_gib),
+                "steps": steps,
+                "preflight": preflight,
                 "tail": output["tail"],
                 "output_log": output["output_log"],
             }
 
-        # 真正執行前的檢查（請求提交時已檢查過一次；這裡再看一次，因為排隊期間狀況可能已變）
-        prepare.check_not_frozen(inputs.out_dir)
-        prepare.check_request_matches(inputs.out_dir, fingerprint)
-        prepare.check_disk_space(volume.prepare_root, min_free_gib)
-        prepare.check_tools()
-        prepare.write_request(inputs.out_dir, fingerprint, {
-            "project": inputs.project,
-            "insv": [p.name for p in inputs.insv],
-            "mp4": inputs.mp4.name,
-            "gpx": inputs.gpx.name if inputs.gpx else None,
-            "sequence_id": normalized["sequence_id"],
-        })
+        def guard_and_record() -> None:
+            # 真正執行前的檢查（請求提交時已檢查過一次；這裡再看一次，因為排隊期間狀況可能已變）
+            prepare.check_not_frozen(inputs.out_dir)
+            prepare.check_request_matches(inputs.out_dir, fingerprint)
+            prepare.check_disk_space(volume.prepare_root, min_free_gib)
+            prepare.check_tools()
+            prepare.write_request(inputs.out_dir, fingerprint, {
+                "project": inputs.project,
+                "insv": [p.name for p in inputs.insv],
+                "mp4": inputs.mp4.name,
+                "gpx": inputs.gpx.name if inputs.gpx else None,
+                "sequence_id": normalized["sequence_id"],
+            })
+
+        await asyncio.to_thread(guard_and_record)
 
         watcher = asyncio.create_task(watch_frames(inputs.out_dir, sink, poll_seconds))
         try:
@@ -269,6 +307,6 @@ def make_prepare_executor(
             watcher.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await watcher
-        return build_result(inputs.project, inputs.out_dir, output["exit_code"], output)
+        return await asyncio.to_thread(build_result, inputs.project, inputs.out_dir, output["exit_code"], output)
 
     return execute

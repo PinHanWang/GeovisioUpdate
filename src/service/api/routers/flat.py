@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, Header
@@ -24,17 +25,19 @@ def _params(body: BaseModel) -> dict[str, Any]:
     }
 
 
-def _submit(
+async def _submit(
     state: ServiceState, kind: str, job_type: str, body: BaseModel, idempotency_key: Optional[str], *, need_images: bool
 ) -> dict[str, Any]:
-    resolved = state.volume.resolve_batch(
+    # 解析批次要列資料夾、逐一 stat（掛載資料夾上很慢），放到執行緒
+    resolved = await asyncio.to_thread(
+        state.volume.resolve_batch,
         kind,
         batch=getattr(body, "batch", None),
         input=getattr(body, "input", None),
         images=getattr(body, "images", None),
         need_images=need_images,
     )
-    return submit_job(state, job_type, _params(body), resolved.to_dict(), idempotency_key)
+    return await submit_job(state, job_type, _params(body), resolved.to_dict(), idempotency_key)
 
 
 @router.post("/tms/uploads", response_model=JobAccepted, status_code=202, tags=["平面：交工"],
@@ -44,7 +47,7 @@ async def tms_upload(
     idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"),
     state: ServiceState = Depends(get_state),
 ) -> dict:
-    return _submit(state, "tms", "tms_upload", body, idempotency_key, need_images=True)
+    return await _submit(state, "tms", "tms_upload", body, idempotency_key, need_images=True)
 
 
 @router.post("/tms/backfills", response_model=JobAccepted, status_code=202, tags=["平面：交工"],
@@ -54,7 +57,7 @@ async def tms_backfill(
     idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"),
     state: ServiceState = Depends(get_state),
 ) -> dict:
-    return _submit(state, "tms", "tms_backfill", body, idempotency_key, need_images=False)
+    return await _submit(state, "tms", "tms_backfill", body, idempotency_key, need_images=False)
 
 
 @router.post("/standard/uploads", response_model=JobAccepted, status_code=202, tags=["平面：標準"],
@@ -64,7 +67,7 @@ async def standard_upload(
     idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"),
     state: ServiceState = Depends(get_state),
 ) -> dict:
-    return _submit(state, "standard", "standard_upload", body, idempotency_key, need_images=True)
+    return await _submit(state, "standard", "standard_upload", body, idempotency_key, need_images=True)
 
 
 @router.post("/standard/backfills", response_model=JobAccepted, status_code=202, tags=["平面：標準"],
@@ -74,4 +77,4 @@ async def standard_backfill(
     idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key"),
     state: ServiceState = Depends(get_state),
 ) -> dict:
-    return _submit(state, "standard", "standard_backfill", body, idempotency_key, need_images=False)
+    return await _submit(state, "standard", "standard_backfill", body, idempotency_key, need_images=False)

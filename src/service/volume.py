@@ -20,7 +20,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 from src.service.errors import (
     AMBIGUOUS_NAME,
@@ -74,6 +74,24 @@ def _is_within(path: Path, root: Path) -> bool:
         return True
     except ValueError:
         return False
+
+
+def _scan(base: Path) -> list[tuple[Path, bool, bool]]:
+    """單次 `scandir`：回傳（路徑, 是資料夾, 是檔案）。
+
+    類型資訊來自目錄列表本身，**不對每個項目另外 `stat`**。實測 Windows 掛載資料夾每次 `stat` 約 6 毫秒，
+    一個有 100 個批次的資料夾逐項 `stat` 一次就是 0.6 秒，而名稱解析每個批次要做好幾次。
+    """
+    if not base.is_dir():
+        return []
+    found = []
+    with os.scandir(base) as entries:
+        for entry in entries:
+            try:
+                found.append((Path(entry.path), entry.is_dir(), entry.is_file()))
+            except OSError:
+                continue  # 掃描當下被移走或無法存取的項目略過
+    return found
 
 
 def _is_name(value: str) -> bool:
@@ -249,16 +267,14 @@ class VolumeLayout:
 
     def prepared_names(self) -> list[str]:
         """已凍結、可當作 360 上傳來源的前處理專案名稱。"""
-        if not self.prepare_root.is_dir():
-            return []
-        return sorted(p.name for p in self.prepare_root.iterdir() if p.is_dir() and self._is_frozen_prepare(p))
+        return sorted(p.name for p, is_dir, _ in _scan(self.prepare_root) if is_dir and self._is_frozen_prepare(p))
 
-    def _prepared_dirs(self, ref: str, *, fold: bool) -> list[Path]:
-        """名稱對得上的已凍結前處理輸出（`output/prepare/<名稱>/pano_out`）。"""
+    def _prepared_dirs(self, ref: str, *, fold: bool, names: Optional[list[str]] = None) -> list[Path]:
+        """名稱對得上的已凍結前處理輸出（`output/prepare/<名稱>/pano_out`）。`names` 給了就不再掃描。"""
         wanted = ref.casefold() if fold else ref
         return [
             self.prepare_root / name / PREPARED_PANO_DIR
-            for name in self.prepared_names()
+            for name in (self.prepared_names() if names is None else names)
             if (name.casefold() if fold else name) == wanted
         ]
 
@@ -283,11 +299,9 @@ class VolumeLayout:
     def _raise_if_unfrozen_prepare_named(self, ref: str) -> None:
         """名稱找不到任何來源時，若 `output/prepare/` 有同名的專案（前處理進行中，或停在方向確認），
         給明確的錯誤而不是「找不到」。能走到這裡的專案一定尚未凍結（已凍結的已列入來源）。"""
-        if not self.prepare_root.is_dir():
-            return
-        for entry in self.prepare_root.iterdir():
-            if entry.is_dir() and entry.name.casefold() == ref.casefold():
-                self._raise_not_frozen(entry.name)
+        for path, is_dir, _ in _scan(self.prepare_root):
+            if is_dir and path.name.casefold() == ref.casefold():
+                self._raise_not_frozen(path.name)
 
     def _locate_for_kind(
         self, kind: str, ref: str, allowed_root: Path, kind_root: Path, *, must_be_dir: bool
@@ -319,10 +333,10 @@ class VolumeLayout:
             return []
         exts = DATA_EXTENSIONS[kind]
         names = set()
-        for entry in base.iterdir():
-            if entry.is_dir():
+        for entry, is_dir, is_file in _scan(base):
+            if is_dir:
                 names.add(entry.name)
-            elif entry.is_file() and entry.suffix.lower() in exts:
+            elif is_file and entry.suffix.lower() in exts:
                 names.add(entry.stem)
         if kind == "pano":
             names.update(self.prepared_names())
@@ -330,7 +344,7 @@ class VolumeLayout:
 
     def _image_names(self, kind: str) -> list[str]:
         base = self.images_root / kind
-        names = {entry.name for entry in base.iterdir() if entry.is_dir()} if base.is_dir() else set()
+        names = {entry.name for entry, is_dir, _ in _scan(base) if is_dir}
         if kind == "pano":
             names.update(self.prepared_names())
         return sorted(names)
@@ -347,25 +361,26 @@ class VolumeLayout:
             return path
 
         exts = DATA_EXTENSIONS[kind]
-        entries = list(base.iterdir()) if base.is_dir() else []
-        # 候選：資料夾，或副檔名符合該種類的資料檔
-        candidates = [e for e in entries if e.is_dir() or (e.is_file() and e.suffix.lower() in exts)]
+        # 候選：資料夾，或副檔名符合該種類的資料檔。單次 scandir，不逐項 stat
+        candidates = [(e, is_dir) for e, is_dir, is_file in _scan(base) if is_dir or (is_file and e.suffix.lower() in exts)]
 
-        def names_of(entry: Path) -> tuple[str, ...]:
+        def names_of(entry: Path, is_dir: bool) -> tuple[str, ...]:
             """資料夾只用全名；檔案可用「不含副檔名」或「完整檔名」（b2 與 b2.csv 都找得到 b2.csv）。"""
-            return (entry.name,) if entry.is_dir() else (entry.stem, entry.name)
+            return (entry.name,) if is_dir else (entry.stem, entry.name)
 
-        found = [e for e in candidates if ref in names_of(e)]
-        if kind == "pano":
-            found += self._prepared_dirs(ref, fold=False)
+        prepared = self.prepared_names() if kind == "pano" else []  # 只掃一次
+        found = [e for e, d in candidates if ref in names_of(e, d)]
+        found += self._prepared_dirs(ref, fold=False, names=prepared)
         if not found:
             folded = ref.casefold()
-            found = [e for e in candidates if any(n.casefold() == folded for n in names_of(e))]
-            if kind == "pano":
-                found += self._prepared_dirs(ref, fold=True)
+            found = [e for e, d in candidates if any(n.casefold() == folded for n in names_of(e, d))]
+            found += self._prepared_dirs(ref, fold=True, names=prepared)
         if not found and kind == "pano":
             self._raise_if_unfrozen_prepare_named(ref)
-        return self._pick_one(found, ref, self._input_names(kind), "輸入", (self.input_root, self.prepare_root))
+        # 可用名稱清單只在要報錯時才建立（成功的路徑不必再掃描一次）
+        return self._pick_one(
+            found, ref, lambda: self._input_names(kind), "輸入", (self.input_root, self.prepare_root)
+        )
 
     def _resolve_images(self, kind: str, ref: str) -> Path:
         base = self.images_root / kind
@@ -378,17 +393,18 @@ class VolumeLayout:
                 )
             return path
 
-        dirs = [e for e in base.iterdir() if e.is_dir()] if base.is_dir() else []
+        dirs = [e for e, is_dir, _ in _scan(base) if is_dir]
+        prepared = self.prepared_names() if kind == "pano" else []  # 只掃一次
         found = [d for d in dirs if d.name == ref]
-        if kind == "pano":
-            found += self._prepared_dirs(ref, fold=False)
+        found += self._prepared_dirs(ref, fold=False, names=prepared)
         if not found:
             found = [d for d in dirs if d.name.casefold() == ref.casefold()]
-            if kind == "pano":
-                found += self._prepared_dirs(ref, fold=True)
+            found += self._prepared_dirs(ref, fold=True, names=prepared)
         if not found and kind == "pano":
             self._raise_if_unfrozen_prepare_named(ref)
-        return self._pick_one(found, ref, self._image_names(kind), "影像資料夾", (self.images_root, self.prepare_root))
+        return self._pick_one(
+            found, ref, lambda: self._image_names(kind), "影像資料夾", (self.images_root, self.prepare_root)
+        )
 
     def _label(self, path: Path) -> str:
         """候選的顯示名稱；前處理輸出標成 `prepare/<專案>`，避免與同名的批次混淆。"""
@@ -397,14 +413,14 @@ class VolumeLayout:
         return str(path.name)
 
     def _pick_one(
-        self, found: list[Path], ref: str, available: list[str], what: str, allowed_roots: tuple[Path, ...]
+        self, found: list[Path], ref: str, available: Callable[[], list[str]], what: str, allowed_roots: tuple[Path, ...]
     ) -> Path:
         if not found:
             raise ServiceError(
                 BATCH_NOT_FOUND,
                 f"找不到{what}: {ref}",
                 http_status=404,
-                details={"available": available},
+                details={"available": available()},
             )
         if len(found) > 1:
             raise ServiceError(

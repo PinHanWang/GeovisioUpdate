@@ -222,7 +222,8 @@ class GeoVisioUploadPipeline(ConfigHolder):
         if self.config.features.enable_deduplication or self.pipeline_mode == "backfill":
             try:
                 self.dedup_checker = get_duplicate_checker(self._config)
-                await self.dedup_checker.initialize(db_pool=self.db_pool)
+                # 預演不預載快取：預演用的查詢本來就不走快取，省下一次對 pictures 表的排序查詢
+                await self.dedup_checker.initialize(db_pool=self.db_pool, preload=not self.plan_only)
             except Exception as e:
                 logger.error("去重檢查器初始化失敗: %s", str(e))
                 self.dedup_checker = None

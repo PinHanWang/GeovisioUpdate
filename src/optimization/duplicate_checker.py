@@ -181,18 +181,21 @@ class DuplicateChecker(ConfigHolder):
             'md5_skipped': 0
         }
     
-    async def initialize(self, db_pool: Optional[asyncpg.Pool] = None):
+    async def initialize(self, db_pool: Optional[asyncpg.Pool] = None, preload: bool = True):
         """
         初始化資料庫連線池並載入快取
         
         Args:
             db_pool: 可選的外部共用 asyncpg.Pool 實例
+            preload: 是否預載最近的 KeyName 快取。快取只是加速：未命中一定會回頭查資料庫，
+                所以結果不受影響。預演（plan_only）不需要，略過可省下一次對 pictures 表的排序查詢。
         """
         if db_pool is not None:
             self.db_pool = db_pool
             self._owns_pool = False
             logger.info("重複性檢查 - 使用外部注入的共用資料庫連線池")
-            await self._load_keyname_cache()
+            if preload:
+                await self._load_keyname_cache()
             return
 
         if not self.db_url:
@@ -211,7 +214,8 @@ class DuplicateChecker(ConfigHolder):
             logger.info("重複性檢查 - 資料庫連線池建立成功")
             
             # 載入現有的 KeyName 快取
-            await self._load_keyname_cache()
+            if preload:
+                await self._load_keyname_cache()
             
         except Exception as e:
             logger.error("重複性檢查 - 資料庫連線失敗: %s", str(e))

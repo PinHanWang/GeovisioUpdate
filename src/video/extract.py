@@ -461,15 +461,20 @@ def extract_single_frame(
     return elapsed
 
 
-def frame_signature(mp4_path: Path, spec: "FrameSpec") -> str:
+def mp4_identity(mp4_path: Path) -> str:
+    """影片的身分：檔名、大小、修改時間。不雜湊整支 mp4（數十 GB）。整次執行只量一次。"""
+    st = mp4_path.stat()
+    return f"{mp4_path.name}|{st.st_size}|{st.st_mtime_ns}"
+
+
+def frame_signature(identity: str, spec: "FrameSpec") -> str:
     """
-    單張抽幀的簽名：影片身分（檔名、大小、修改時間）、偏移、起點與抽幀參數版本。
+    單張抽幀的簽名：影片身分、偏移、起點與抽幀參數版本。
 
     為什麼要簽名：檔名只由序號決定，換了影片、間隔或起點重跑時，舊檔會被誤認為已完成。
-    簽名不符就重抽，不會把別的影格悄悄混進來。不雜湊整支 mp4（數十 GB），用大小與修改時間代表身分。
+    簽名不符就重抽，不會把別的影格悄悄混進來。
     """
-    st = mp4_path.stat()
-    raw = f"{mp4_path.name}|{st.st_size}|{st.st_mtime_ns}|{spec.offset_sec:.6f}|{spec.start_time_utc}|{FRAME_PARAMS_VERSION}"
+    raw = f"{identity}|{spec.offset_sec:.6f}|{spec.start_time_utc}|{FRAME_PARAMS_VERSION}"
     return hashlib.sha1(raw.encode("utf-8")).hexdigest()
 
 
@@ -488,15 +493,32 @@ def load_done_signatures(log_path: Path) -> Dict[str, str]:
     return done
 
 
-def is_valid_frame(jpg: Path) -> bool:
-    """已存在的抽幀檔是否可信：大小大於 0 且以 JPEG 檔頭（FFD8）開頭。"""
+def is_valid_frame(jpg: Path, size: Optional[int] = None) -> bool:
+    """已存在的抽幀檔是否可信：大小大於 0 且以 JPEG 檔頭（FFD8）開頭。
+
+    呼叫端已經從目錄列表拿到大小時傳 `size`，就不再另外 `stat`（掛載資料夾上每次約 6 毫秒）。
+    """
     try:
-        if not jpg.is_file() or jpg.stat().st_size == 0:
+        if size is None:
+            if not jpg.is_file():
+                return False
+            size = jpg.stat().st_size
+        if size == 0:
             return False
         with jpg.open("rb") as f:
             return f.read(2) == b"\xff\xd8"
     except OSError:
         return False
+
+
+def existing_frame_sizes(folder: Path) -> Dict[str, int]:
+    """輸出資料夾內已有的影格（檔名 → 大小）。單次 `scandir`，不含暫存檔。"""
+    sizes: Dict[str, int] = {}
+    with os.scandir(folder) as entries:
+        for entry in entries:
+            if entry.name.endswith(".jpg") and not entry.name.startswith(PARTIAL_PREFIX) and entry.is_file():
+                sizes[entry.name] = entry.stat().st_size
+    return sizes
 
 
 def write_manifest_csv(manifest_path: Path, specs: Sequence[FrameSpec]) -> None:
@@ -633,6 +655,8 @@ def run_extract_pipeline(
     if not resume:
         log_path.unlink(missing_ok=True)
     done = load_done_signatures(log_path) if resume else {}
+    identity = mp4_identity(mp4_path)  # 整次執行只量一次
+    existing = existing_frame_sizes(safe_out) if done else {}  # 單次 scandir，不逐張 stat
 
     t_all = time.perf_counter()
     per_frame_elapsed: List[float] = []
@@ -642,10 +666,10 @@ def run_extract_pipeline(
     with log_path.open("a", encoding="utf-8") as log:
         for sp in specs:
             jpg_path = safe_out / sp.filename
-            sig = frame_signature(mp4_path, sp)
-            if done.get(sp.filename) == sig and is_valid_frame(jpg_path):
+            sig = frame_signature(identity, sp)
+            if done.get(sp.filename) == sig and sp.filename in existing and is_valid_frame(jpg_path, existing[sp.filename]):
                 skipped += 1
-                file_sizes.append(jpg_path.stat().st_size)
+                file_sizes.append(existing[sp.filename])
                 continue
             dt = extract_single_frame(
                 mp4_path=mp4_path,

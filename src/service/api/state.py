@@ -65,12 +65,13 @@ def accepted_body(job: Job) -> dict[str, Any]:
     }
 
 
-def submit_job(
+async def submit_job(
     state: ServiceState,
     job_type: str,
     params: dict[str, Any],
     resolved: dict[str, Any],
     idempotency_key: Optional[str],
 ) -> dict[str, Any]:
-    job = state.manager.submit(job_type, params, resolved, idempotency_key=idempotency_key or None)
+    """提交任務。建立任務資料夾與 `fsync` 在執行緒內做，不卡住事件迴圈（健康檢查與進度輪詢在同一個迴圈）。"""
+    job = await state.manager.submit_async(job_type, params, resolved, idempotency_key=idempotency_key or None)
     return accepted_body(job)
