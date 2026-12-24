@@ -32,6 +32,7 @@ from typing import Any, Optional, Sequence
 from src.service.errors import (
     BATCH_NOT_FOUND,
     INSUFFICIENT_DISK_SPACE,
+    JOB_STATE_CONFLICT,
     PATH_NOT_ALLOWED,
     PREPARE_OUTPUT_FROZEN,
     PREPARE_PARAMS_MISMATCH,
@@ -49,6 +50,7 @@ DIRECTION_FILE = re.compile(r"^pair(\d+)_(a|b)_(front|full)\.jpg$")
 
 FROZEN_FILE = PREPARED_FROZEN_FILE
 REQUEST_FILE = "prepare_request.json"
+MARKER_DIR = ".prepare_done"  # src/video/prepare.py 的步驟完成標記資料夾
 REQUIRED_TOOLS = ("ffmpeg", "ffprobe", "exiftool")
 MAX_INSV = 8
 GIB = 1024 ** 3
@@ -129,13 +131,16 @@ def resolve_inputs(
     if len(set(insv)) != len(insv):
         raise ServiceError(VALIDATION_ERROR, "insv 不可重複", http_status=422)
     project_dir = _project_video_dir(volume, project)
+    out_dir = volume.prepare_root / project
+    if out_dir.exists() and out_dir.resolve() != volume.prepare_root.resolve() / project:
+        raise ServiceError(PATH_NOT_ALLOWED, f"output/prepare/{project} 不是一般資料夾（指向別處），不允許", http_status=403)
     return PrepareInputs(
         project=project,
         project_dir=project_dir,
         insv=tuple(_resolve_file(project_dir, name, ".insv", "insv") for name in insv),  # 保持給定的順序
         mp4=_resolve_file(project_dir, mp4, ".mp4", "mp4"),
         gpx=_resolve_file(project_dir, gpx, ".gpx", "gpx") if gpx else None,
-        out_dir=volume.prepare_root / project,
+        out_dir=out_dir,
     )
 
 
@@ -176,10 +181,14 @@ def check_not_frozen(out_dir: Path) -> None:
 
 
 def request_status(out_dir: Path, fingerprint: str) -> str:
-    """`new`（沒有紀錄）、`match`（與先前相同）或 `mismatch`（不同或紀錄損毀）。"""
+    """`new`（沒有紀錄）、`match`（與先前相同）或 `mismatch`（不同、紀錄損毀，或不是由本服務產生）。
+
+    沒有指紋檔但已有步驟完成標記（例如用命令列跑過一半的資料夾）也算 `mismatch`：
+    續跑會略過那些步驟，把來路不明的舊輸出與這次的輸入混在一起。
+    """
     path = out_dir / REQUEST_FILE
     if not path.is_file():
-        return "new"
+        return "mismatch" if _has_markers(out_dir) else "new"
     try:
         stored = json.loads(path.read_text(encoding="utf-8")).get("fingerprint")
     except (OSError, ValueError, AttributeError):
@@ -187,11 +196,50 @@ def request_status(out_dir: Path, fingerprint: str) -> str:
     return "match" if stored == fingerprint else "mismatch"
 
 
+def _has_markers(out_dir: Path) -> bool:
+    try:
+        return (out_dir / MARKER_DIR).is_dir() and any((out_dir / MARKER_DIR).iterdir())
+    except OSError:
+        return False
+
+
+def _has_direction_images(out_dir: Path) -> bool:
+    directory = out_dir / "geo" / "direction_check"
+    try:
+        with os.scandir(directory) as entries:
+            return any(DIRECTION_FILE.fullmatch(e.name) and e.is_file() for e in entries)
+    except OSError:
+        return False
+
+
+def check_ready_to_continue(out_dir: Path, fingerprint: str) -> None:
+    """方向確認之後才能繼續：輸出資料夾必須真的停在閘門。
+
+    原任務停在閘門不代表資料夾現在還是那個狀態（可能被人刪掉重建、換成別的內容）。沒有這道檢查，
+    資料夾被清空後送 `continue`，CLI 會帶著 `--direction-confirmed` 一路跑完，從來沒有產生過、也沒有人看過方向檢查圖。
+    """
+    problems = []
+    if request_status(out_dir, fingerprint) != "match":
+        problems.append("輸入與參數的指紋不存在或不符")
+    if not (out_dir / MARKER_DIR / "geo_align").is_file():
+        problems.append("尚未完成 geo_align（方向檢查圖的來源步驟）")
+    if not _has_direction_images(out_dir):
+        problems.append("沒有方向檢查圖可供確認")
+    if problems:
+        raise ServiceError(
+            JOB_STATE_CONFLICT,
+            f"專案 {out_dir.name} 的輸出資料夾目前不在方向確認的狀態（{'；'.join(problems)}），不能繼續。"
+            "請重新開始前處理，看過新產生的方向檢查圖後再確認",
+            http_status=409,
+            details={"project": out_dir.name, "problems": problems},
+        )
+
+
 def check_request_matches(out_dir: Path, fingerprint: str) -> None:
     if request_status(out_dir, fingerprint) == "mismatch":
         raise ServiceError(
             PREPARE_PARAMS_MISMATCH,
-            f"專案 {out_dir.name} 的輸出資料夾是用不同的輸入檔或參數產生的。"
+            f"專案 {out_dir.name} 的輸出資料夾是用不同的輸入檔或參數產生的，或不是由本服務產生（沒有請求指紋）。"
             "前處理的完成標記不記錄參數，直接續跑會混用舊資料；請改用新的專案名稱",
             http_status=409,
             details={"project": out_dir.name},
@@ -274,10 +322,13 @@ def host_path(label: str, *parts: str) -> Optional[str]:
 
 def _direction_dir(volume: VolumeLayout, project: str) -> Path:
     check_project_name(project)
-    project_dir = volume.prepare_root / project
+    root = volume.prepare_root.resolve()
+    project_dir = (volume.prepare_root / project).resolve()
     directory = (project_dir / "geo" / "direction_check").resolve()
-    if not _is_within(directory, volume.prepare_root.resolve()):
-        raise ServiceError(PATH_NOT_ALLOWED, "方向檢查圖的位置不在 output/prepare/ 之下，不允許", http_status=403)
+    # 專案資料夾必須是 output/prepare 的直接子資料夾（不能是指向兄弟專案或別處的符號連結），
+    # 檢查圖資料夾也必須在這個專案資料夾之內
+    if project_dir.parent != root or project_dir.name != project or not _is_within(directory, project_dir):
+        raise ServiceError(PATH_NOT_ALLOWED, "方向檢查圖的位置不在這個專案的資料夾內，不允許", http_status=403)
     if not directory.is_dir():
         raise ServiceError(
             BATCH_NOT_FOUND,

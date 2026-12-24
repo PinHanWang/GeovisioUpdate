@@ -12,7 +12,7 @@
 from __future__ import annotations
 
 import asyncio
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from fastapi import APIRouter, Depends, Header
 from fastapi.responses import FileResponse
@@ -53,18 +53,34 @@ def _precheck(state: ServiceState, inputs: prepare.PrepareInputs, params: dict[s
     """真正執行前的同步檢查，不通過就立刻回錯誤、不建立任務。同一把 Idempotency-Key 的重送略過（交給排程器驗證內容）。"""
     if idempotency_key and state.store.find_by_idempotency_key(idempotency_key) is not None:
         return
+    fingerprint = prepare.request_fingerprint(inputs, normalized_params(params))
     prepare.check_not_frozen(inputs.out_dir)
-    prepare.check_request_matches(inputs.out_dir, prepare.request_fingerprint(inputs, normalized_params(params)))
-    active = _active_prepare_job(state, inputs.project)
-    if active is not None:
-        raise ServiceError(
-            JOB_STATE_CONFLICT,
-            f"專案 {inputs.project} 已有進行中的前處理任務 {active}；請等它結束或先取消",
-            http_status=409,
-            details={"job_id": active},
-        )
+    prepare.check_request_matches(inputs.out_dir, fingerprint)
+    if params.get("direction_confirmed"):
+        # 確認方向只對「真的停在閘門」的資料夾有意義（資料夾可能被人刪掉重建；沒看過新的檢查圖就不能確認）
+        prepare.check_ready_to_continue(inputs.out_dir, fingerprint)
     prepare.check_disk_space(state.volume.prepare_root, state.config.prepare_min_free_gib)
     prepare.check_tools()
+
+
+def _no_active_guard(state: ServiceState, project: str) -> Callable[[], None]:
+    """交給排程器在**提交的鎖內**執行的檢查：同一專案同時只能有一個進行中的前處理。
+
+    放在鎖內才是原子的：只在鎖外先查再提交，兩個同時到達的請求會都通過，第二個之後才在執行時失敗，
+    而且錯誤會被記成使用者的問題。冪等重送（同一把 Idempotency-Key）在排程器內早於這個檢查就回傳原任務。
+    """
+
+    def guard() -> None:
+        active = _active_prepare_job(state, project)
+        if active is not None:
+            raise ServiceError(
+                JOB_STATE_CONFLICT,
+                f"專案 {project} 已有進行中的前處理任務 {active}；請等它結束或先取消",
+                http_status=409,
+                details={"job_id": active},
+            )
+
+    return guard
 
 
 @router.post("/pano/prepare", response_model=JobAccepted, status_code=202,
@@ -81,7 +97,8 @@ async def pano_prepare(
     params["direction_confirmed"] = False  # 初次一定是 false；只有 continue 能設成 true
     if not body.dry_run:
         await asyncio.to_thread(_precheck, state, inputs, params, idempotency_key or None)
-    return await submit_job(state, PREPARE_TYPE, params, _resolved(state, inputs), idempotency_key)
+    guard = None if body.dry_run else _no_active_guard(state, inputs.project)
+    return await submit_job(state, PREPARE_TYPE, params, _resolved(state, inputs), idempotency_key, guard=guard)
 
 
 @router.post("/pano/prepare/{job_id}/continue", response_model=JobAccepted, status_code=202,
@@ -117,7 +134,8 @@ async def pano_prepare_continue(
     params = {**old.params, "direction_confirmed": True}
     await asyncio.to_thread(_precheck, state, inputs, params, idempotency_key or None)
     job = await state.manager.submit_async(
-        PREPARE_TYPE, params, dict(old.resolved), idempotency_key=idempotency_key or None, resumed_from=old.id
+        PREPARE_TYPE, params, dict(old.resolved), idempotency_key=idempotency_key or None, resumed_from=old.id,
+        guard=_no_active_guard(state, inputs.project),
     )
     return accepted_body(job)
 

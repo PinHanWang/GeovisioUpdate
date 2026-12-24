@@ -170,9 +170,13 @@ def freeze(out: Path) -> Path:
     if not any(p.suffix.lower() == ".jsonl" for p in files):
         raise FileNotFoundError(f"{pano} 內沒有 JSONL，無法凍結")
     sums = out / "SHA256SUMS.txt"
-    with open(sums, "w", encoding="utf-8", newline="\n") as f:
+    # 先寫暫存檔、全部雜湊完再改名：SHA256SUMS.txt 的「存在」就是「已凍結」的唯一訊號，
+    # 雜湊要花一分鐘以上，中途被終止不能留下寫到一半的檔案（否則整個專案會被永久視為已凍結）
+    partial = out / ".SHA256SUMS.txt.partial"
+    with open(partial, "w", encoding="utf-8", newline="\n") as f:
         for p in files:
             f.write(f"{file_sha256(p)}  pano_out/{p.name}\n")
+    os.replace(partial, sums)
     return sums
 
 

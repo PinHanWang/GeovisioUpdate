@@ -71,7 +71,14 @@ async def submit_job(
     params: dict[str, Any],
     resolved: dict[str, Any],
     idempotency_key: Optional[str],
+    *,
+    guard: Optional[Callable[[], None]] = None,
 ) -> dict[str, Any]:
-    """提交任務。建立任務資料夾與 `fsync` 在執行緒內做，不卡住事件迴圈（健康檢查與進度輪詢在同一個迴圈）。"""
-    job = await state.manager.submit_async(job_type, params, resolved, idempotency_key=idempotency_key or None)
+    """提交任務。建立任務資料夾與 `fsync` 在執行緒內做，不卡住事件迴圈（健康檢查與進度輪詢在同一個迴圈）。
+
+    `guard` 會在提交的鎖內、建立任務之前執行（冪等重送不會執行它），用來做必須與建立任務原子的檢查。
+    """
+    job = await state.manager.submit_async(
+        job_type, params, resolved, idempotency_key=idempotency_key or None, guard=guard
+    )
     return accepted_body(job)

@@ -591,6 +591,9 @@ ENDPOINTS: dict[tuple[str, str], EndpointDoc] = {
             "`job_id` 必須是**結果為 `awaiting_direction_confirmation` 的真正前處理任務**（不是預演），否則回傳 `409`。"
             "請求必須明確傳 `direction_confirmed: true`；不是 `true` 回傳 `422 GUARD_REJECTED`（`details.guard` 為 `direction_confirmed`）。"
             "方向錯了（通常是 Studio 匯出時開了方向鎖定）不要繼續：關閉方向鎖定重新匯出，並改用新的專案名稱。\n\n"
+            "**輸出資料夾也必須仍然停在方向確認**：指紋相符、`geo_align` 的完成標記與方向檢查圖都還在。"
+            "資料夾被刪掉或重建過（沒有新的檢查圖給你看）會回傳 `409 JOB_STATE_CONFLICT`，`details.problems` 列出缺少什麼；"
+            "請重新開始前處理，看過新的檢查圖再確認。\n\n"
             "會建立**新任務**，`resumed_from` 指向原任務；確認的時間就是新任務的建立時間。"
         ),
         errors=("UNAUTHORIZED", "VALIDATION_ERROR", "GUARD_REJECTED", "JOB_NOT_FOUND", "JOB_STATE_CONFLICT", "PREPARE_OUTPUT_FROZEN", "PREPARE_PARAMS_MISMATCH", "IDEMPOTENCY_CONFLICT", "SERVICE_STOPPING", "PREPARE_TOOLS_MISSING", "INSUFFICIENT_DISK_SPACE"),

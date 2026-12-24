@@ -51,8 +51,7 @@ async def get_events(
 ) -> dict:
     def read() -> dict:
         state.manager.get(job_id)  # 不存在就 404
-        events = state.store.read_events(job_id, after_seq=after, limit=limit)
-        last_seq = events[-1]["seq"] if events else after
+        events, last_seq = state.store.read_events_page(job_id, after_seq=after, limit=limit)
         return {"job_id": job_id, "events": events, "last_seq": last_seq, "has_more": last_seq < state.store.event_count(job_id)}
 
     return await asyncio.to_thread(read)

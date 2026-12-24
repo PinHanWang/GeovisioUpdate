@@ -169,9 +169,9 @@ class TestArgv(PrepareCase):
         return build_prepare_argv(job, self.prefix, inputs, normalized_params(job.params))
 
     def test_every_value_is_a_single_key_equals_value_argument(self):
-        argv = self.argv(dry_run=False, gpx="t.gpx", min_move_m=2.5, sequence_title="--direction-confirmed", direction_confirmed=False)
+        argv = self.argv(dry_run=False, gpx="t.gpx", min_move_m=2.5, sequence_title="全景 --direction-confirmed", direction_confirmed=False)
         self.assertEqual(argv[:2], self.prefix)
-        self.assertIn("--sequence-title=--direction-confirmed", argv)  # 標題看起來像選項時，仍只是值
+        self.assertIn("--sequence-title=全景 --direction-confirmed", argv)  # 標題裡含選項字樣時，仍只是值
         self.assertNotIn("--direction-confirmed", argv)
         self.assertEqual([a for a in argv if a.startswith("--insv=")][0].split("/")[-1].split("\\")[-1], "a.insv")
         self.assertEqual(sum(a.startswith("--insv=") for a in argv), 2)

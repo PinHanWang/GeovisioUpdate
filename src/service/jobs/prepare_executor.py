@@ -16,6 +16,8 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import logging
+import math
 import os
 import re
 import sys
@@ -31,13 +33,15 @@ from src.service.jobs.progress import ProgressSink
 from src.service.jobs.store import JobStore
 from src.service.volume import VolumeLayout
 
+logger = logging.getLogger(__name__)
+
 PREPARE_PARAMS = frozenset({
     "project", "insv", "mp4", "gpx", "sequence_id", "sequence_title",
     "interval_sec", "min_move_m", "dry_run", "direction_confirmed",
 })
 # 前處理步驟的順序（與 src/video/prepare.py 一致）；用來整理「已完成的步驟」
 STEP_ORDER = ("telemetry", "select_frames", "extract", "geo_align", "embed_metadata", "convert_detections")
-SEQUENCE_ID = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
+SEQUENCE_ID = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$")  # 不可以 - 開頭
 EXIT_OK, EXIT_GATE = 0, 3  # 與 src/video/prepare.py 的結束碼一致
 PROGRESS_POLL_SECONDS = 5.0
 OUTCOME_OK = "ok"
@@ -51,7 +55,7 @@ def _number(params: dict[str, Any], key: str, *, minimum: float, maximum: Option
     value = params.get(key)
     if value is None:
         return None
-    ok = isinstance(value, (int, float)) and not isinstance(value, bool)
+    ok = isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
     if ok:
         ok = value > minimum if exclusive else value >= minimum
         ok = ok and (maximum is None or value <= maximum)
@@ -74,10 +78,15 @@ def normalized_params(params: dict[str, Any]) -> dict[str, Any]:
     """檢查並整理會影響輸出的參數（請求模型已檢查過；這裡是執行層的第二道，避免被繞過）。"""
     sequence_id = params.get("sequence_id")
     if not isinstance(sequence_id, str) or SEQUENCE_ID.fullmatch(sequence_id) is None:
-        raise ServiceError(VALIDATION_ERROR, "sequence_id 只能含英數、底線、`.`、`-`，長度 1 到 64", http_status=422)
+        raise ServiceError(VALIDATION_ERROR, "sequence_id 只能含英數、底線、`.`、`-`，長度 1 到 64，且不能以 `.` 或 `-` 開頭", http_status=422)
     title = params.get("sequence_title")
-    if not isinstance(title, str) or not title.strip() or len(title) > 200 or any(ord(c) < 32 for c in title):
-        raise ServiceError(VALIDATION_ERROR, "sequence_title 必須是 1 到 200 字且不含控制字元", http_status=422)
+    if (
+        not isinstance(title, str) or not title.strip() or len(title) > 200
+        or any(ord(c) < 32 for c in title) or title.startswith("-")
+    ):
+        raise ServiceError(
+            VALIDATION_ERROR, "sequence_title 必須是 1 到 200 字、不含控制字元，且不能以 - 開頭", http_status=422
+        )
     interval = _number(params, "interval_sec", minimum=0, maximum=60, exclusive=True)
     return {
         "sequence_id": sequence_id,
@@ -163,7 +172,11 @@ async def watch_frames(out_dir: Path, sink: ProgressSink, poll_seconds: float = 
         except OSError:
             continue  # 檔案正好被寫入或整理，下一輪再看
         if total and (done, total) != last:
-            sink.event("pictures_progress", done=done, total=total)
+            try:
+                sink.event("pictures_progress", done=done, total=total)
+            except Exception as exc:  # noqa: BLE001 - 進度只是參考；寫事件失敗（磁碟滿等）不能讓監看器死掉或影響前處理
+                logger.warning("抽幀進度事件寫入失敗: %s", exc)
+                continue
             last = (done, total)
 
 
@@ -285,6 +298,9 @@ def make_prepare_executor(
             # 真正執行前的檢查（請求提交時已檢查過一次；這裡再看一次，因為排隊期間狀況可能已變）
             prepare.check_not_frozen(inputs.out_dir)
             prepare.check_request_matches(inputs.out_dir, fingerprint)
+            if params.get("direction_confirmed"):
+                # 含 `POST /jobs/{id}/resume` 接續一個已確認的任務：資料夾若已被清掉重建，就不能帶著舊的確認跑下去
+                prepare.check_ready_to_continue(inputs.out_dir, fingerprint)
             prepare.check_disk_space(volume.prepare_root, min_free_gib)
             prepare.check_tools()
             prepare.write_request(inputs.out_dir, fingerprint, {
@@ -305,7 +321,8 @@ def make_prepare_executor(
             )
         finally:
             watcher.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
+            # 只是進度監看：它若因任何原因結束，都不能蓋掉 CLI 的結果（CLI 成功並已凍結時變成失敗，會誤導使用者）
+            with contextlib.suppress(asyncio.CancelledError, Exception):
                 await watcher
         return await asyncio.to_thread(build_result, inputs.project, inputs.out_dir, output["exit_code"], output)
 

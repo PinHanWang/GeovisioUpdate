@@ -102,6 +102,7 @@ class JobManager:
         resolved: Optional[dict[str, Any]],
         idempotency_key: Optional[str],
         resumed_from: Optional[str],
+        guard: Optional[Callable[[], None]] = None,
     ) -> tuple[Job, bool]:
         """提交的阻塞部分（驗證、冪等查詢、建立任務資料夾與 `job.json`，含 `fsync`）。
 
@@ -125,6 +126,9 @@ class JobManager:
                         )
                     return self._jobs.get(existing.id, existing), False
 
+            if guard is not None:
+                guard()  # 在鎖內、建立任務之前：與「建立任務」原子，兩個同時到達的請求不會都通過
+
             job = Job(
                 id=new_job_id(),
                 type=job_type,
@@ -139,6 +143,13 @@ class JobManager:
 
     def _launch(self, job: Job) -> None:
         """在事件迴圈上啟動任務（`asyncio.create_task` 必須在迴圈的執行緒內呼叫）。"""
+        if self._shutting_down:
+            # 登記（在執行緒內）完成時服務已經開始關閉：不能再啟動子行程，直接標為中斷，重新啟動後可以 resume
+            job.status = JobStatus.INTERRUPTED
+            job.finished_at = utc_now_iso()
+            job.error = {"code": "SERVICE_STOPPING", "message": "服務關閉時，這個任務尚未開始"}
+            self._persist_final(job)
+            return
         self._jobs[job.id] = job
         self._tasks[job.id] = asyncio.create_task(self._run(job))
 
@@ -150,8 +161,9 @@ class JobManager:
         *,
         idempotency_key: Optional[str] = None,
         resumed_from: Optional[str] = None,
+        guard: Optional[Callable[[], None]] = None,
     ) -> Job:
-        job, created = self._register(job_type, params, resolved, idempotency_key, resumed_from)
+        job, created = self._register(job_type, params, resolved, idempotency_key, resumed_from, guard)
         if created:
             self._launch(job)
         return job
@@ -164,14 +176,22 @@ class JobManager:
         *,
         idempotency_key: Optional[str] = None,
         resumed_from: Optional[str] = None,
+        guard: Optional[Callable[[], None]] = None,
     ) -> Job:
         """與 `submit` 相同，但阻塞的檔案 I/O 在執行緒內做，不卡住事件迴圈（API 端點用這個）。"""
-        job, created = await asyncio.to_thread(
-            self._register, job_type, params, resolved, idempotency_key, resumed_from
-        )
-        if created:
-            self._launch(job)
-        return job
+
+        async def register_and_launch() -> Job:
+            job, created = await asyncio.to_thread(
+                self._register, job_type, params, resolved, idempotency_key, resumed_from, guard
+            )
+            if created:
+                self._launch(job)
+            return job
+
+        # shield：請求被取消（客戶端斷線、逾時）時，執行緒內的登記照樣會完成並寫入磁碟。
+        # 「登記」與「啟動」必須一起完成，否則會留下沒有任何任務在跑、卻被索引視為進行中的 QUEUED 任務，
+        # 它會擋住同專案的後續請求，`cancel` 與 `resume` 也都無法處理，只能等重新啟動
+        return await asyncio.shield(asyncio.ensure_future(register_and_launch()))
 
     def get(self, job_id: str) -> Job:
         return self._jobs.get(job_id) or self.store.load(job_id)
@@ -268,16 +288,35 @@ class JobManager:
             job.status = JobStatus.FAILED
             job.error = {"code": "INTERNAL_ERROR", "message": f"{type(exc).__name__}: {str(exc)[:300]}"}
         finally:
-            CURRENT_JOB.reset(token)
-            if log_handler is not None:
-                logging.getLogger("src").removeHandler(log_handler)
-                log_handler.close()
-            job.finished_at = utc_now_iso()
-            self.store.save(job)
-            # 結束的任務不留在記憶體：`result`（預演的整份計畫、驗證報告）可能數 MB，行程可能連續執行數天。
-            # 之後要看再從磁碟載入（`get` 會處理）
-            self._jobs.pop(job.id, None)
-            self._tasks.pop(job.id, None)
+            persisted = False
+            try:
+                CURRENT_JOB.reset(token)
+                if log_handler is not None:
+                    logging.getLogger("src").removeHandler(log_handler)
+                    log_handler.close()
+                job.finished_at = utc_now_iso()
+                persisted = self._persist_final(job)
+            finally:
+                # 結束的任務不留在記憶體：`result`（預演的整份計畫、驗證報告）可能數 MB，行程可能連續執行數天。
+                # 之後要看再從磁碟載入（`get` 會處理）。**寫不進磁碟時**任務留在記憶體，API 才看得到真實狀態
+                if persisted:
+                    self._jobs.pop(job.id, None)
+                self._tasks.pop(job.id, None)
+
+    def _persist_final(self, job: Job) -> bool:
+        """寫入任務的最終狀態。失敗（磁碟滿、資料夾被移走）時重試一次；仍失敗就只更新記憶體中的索引並回傳 False，
+        讓「進行中」的判斷反映真實狀態，不會永遠擋住同專案的後續請求。"""
+        for _ in range(2):
+            try:
+                self.store.save(job)
+                return True
+            except Exception as exc:  # noqa: BLE001 - 任何寫入失敗都不能讓收尾中斷
+                logger.error("任務 %s 的最終狀態寫入失敗: %s", job.id, exc)
+        try:
+            self.store.update_index(job)
+        except Exception:  # noqa: BLE001
+            logger.error("任務 %s 的索引更新失敗", job.id, exc_info=True)
+        return False
 
     def _attach_log(self, job: Job) -> logging.Handler:
         """執行期間把 `src.*` 的日誌同時寫進該任務的 `job.log`。"""

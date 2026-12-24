@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Annotated, Literal, Optional
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
 
 from src.service.prepare import PROJECT_PATTERN
 
@@ -127,13 +127,33 @@ class PanoPrepareIn(Strict):
     )
     mp4: str = Field(..., description="Studio 匯出的整段全景 `.mp4` 檔名（方向鎖定必須關閉），放在 `video/<專案>/` 內")
     gpx: Optional[str] = Field(None, description="選用：外部 `.gpx` 檔名，只與內嵌 GPS 比對，不參與計算")
-    sequence_id: Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_.-]{1,64}$")] = Field(
-        ..., description="寫進 `records.jsonl` 的序列識別。上傳後不得重產資料，需要重做就用新的 ID 與新的專案名稱"
+    sequence_id: Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$")] = Field(
+        ...,
+        description=(
+            "寫進 `records.jsonl` 的序列識別（英數、底線、`.`、`-`，不能以 `.` 或 `-` 開頭）。"
+            "上傳後不得重產資料，需要重做就用新的 ID 與新的專案名稱"
+        ),
     )
-    sequence_title: str = Field(..., min_length=1, max_length=200, description="序列標題，上傳後顯示在平台上")
-    interval_sec: float = Field(1.0, gt=0, le=60, description="選幀間隔（秒）；預設 1 秒抽一張")
-    min_move_m: Optional[float] = Field(None, ge=0, description="距離上一張不足這個公尺數就略過；不給則用模組預設")
+    sequence_title: str = Field(
+        ..., min_length=1, max_length=200, description="序列標題，上傳後顯示在平台上；不能以 `-` 開頭"
+    )
+    interval_sec: float = Field(1.0, gt=0, le=60, allow_inf_nan=False, description="選幀間隔（秒）；預設 1 秒抽一張")
+    min_move_m: Optional[float] = Field(
+        None, ge=0, allow_inf_nan=False, description="距離上一張不足這個公尺數就略過；不給則用模組預設"
+    )
     dry_run: bool = Field(True, description="預設 true：只列出將執行的步驟與前置檢查結果，不執行也不寫檔。要真正開始必須明確傳 false。")
+
+
+    @field_validator("sequence_title")
+    @classmethod
+    def _title_is_safe(cls, value: str) -> str:
+        """標題會以獨立的 argv 項目傳給 `embed_metadata`：以 `-` 開頭會被當成選項，要等到方向確認之後才失敗。
+        控制字元（換行等）也不收。"""
+        if value.startswith("-"):
+            raise ValueError("sequence_title 不能以 - 開頭")
+        if any(ord(char) < 32 for char in value):
+            raise ValueError("sequence_title 不能含控制字元")
+        return value
 
 
 class PanoPrepareContinueIn(Strict):

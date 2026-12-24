@@ -362,7 +362,7 @@ class TestEventOffsets(StoreCase):
                 self.store.create(job)
                 self.store.append_event(job.id, "tick", {})
                 ids.append(job.id)
-            self.assertLessEqual(len(self.store._event_offsets), 3)
+            self.assertLessEqual(len(self.store._event_state), 3)
             self.assertEqual([e["seq"] for e in self.store.read_events(ids[0])], [1])  # 被擠掉的重新掃描即可
 
     def test_missing_events_file(self):

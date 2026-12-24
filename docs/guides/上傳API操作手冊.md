@@ -447,7 +447,9 @@ video\專案A\20250527_105015_005_006.gpx          選用，只與內嵌 GPS 比
 | `404 BATCH_NOT_FOUND`，`available` 是空的 | `video/` 內沒有專案。影片若在抽取式磁碟，Docker 掛載不到，請先複製到固定磁碟；或沒設 `HOST_VIDEO_DIR` |
 | `409 PREPARE_OUTPUT_FROZEN` | 這個專案已凍結，不能重做。改用新的專案名稱 |
 | `409 PREPARE_PARAMS_MISMATCH` | 同一個專案名稱換了影片或參數。前處理的完成標記不記錄參數，續跑會混用舊資料，所以拒絕。改用新的專案名稱 |
-| `409 JOB_STATE_CONFLICT` | 這個專案已有進行中的前處理；或 `continue` 的任務不是停在方向確認的 |
+| `409 JOB_STATE_CONFLICT` | 這個專案已有進行中的前處理；`continue` 的任務不是停在方向確認的；或輸出資料夾已不在方向確認的狀態（被刪掉、重建，`details.problems` 會列出缺少什麼）。請重新開始前處理，看過新的檢查圖再確認 |
+| `409 PREPARE_PARAMS_MISMATCH`（沒有請求指紋） | 資料夾有前處理的完成標記但不是本服務產生的（例如用命令列跑到一半）。改用新的專案名稱 |
+| `422`（`sequence_id`、`sequence_title`） | `sequence_id` 不能以 `.` 或 `-` 開頭；`sequence_title` 不能以 `-` 開頭、不能含換行。`min_move_m`、`interval_sec` 不接受無限大或 NaN |
 | `422 GUARD_REJECTED`（`direction_confirmed`） | `continue` 必須明確傳 `true` |
 | `409 PREPARE_NOT_FROZEN` | 拿還沒完成的專案去上傳。先完成步驟 4 |
 | `503 PREPARE_TOOLS_MISSING` | 找不到 `ffmpeg` 等工具；`GET /ready` 的 `prepare_tools` 可以看 |

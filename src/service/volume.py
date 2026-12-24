@@ -263,7 +263,12 @@ class VolumeLayout:
 
     @staticmethod
     def _is_frozen_prepare(project_dir: Path) -> bool:
-        return (project_dir / PREPARED_PANO_DIR).is_dir() and (project_dir / PREPARED_FROZEN_FILE).is_file()
+        # 專案資料夾本身不能是符號連結：指向兄弟專案時，會把別的專案的輸出當成這個專案的
+        return (
+            not project_dir.is_symlink()
+            and (project_dir / PREPARED_PANO_DIR).is_dir()
+            and (project_dir / PREPARED_FROZEN_FILE).is_file()
+        )
 
     def prepared_names(self) -> list[str]:
         """已凍結、可當作 360 上傳來源的前處理專案名稱。"""
@@ -279,12 +284,21 @@ class VolumeLayout:
         ]
 
     def _require_frozen_if_prepared(self, path: Path) -> None:
-        """路徑落在 `output/prepare/` 之下時，該專案必須已凍結；否則回 PREPARE_NOT_FROZEN。"""
+        """路徑落在 `output/prepare/` 之下時：只能是 `<專案>/pano_out` 之內，而且該專案必須已凍結。
+
+        前處理的其他輸出（`frames/` 的原始影格沒有位置與方位角、`geo/` 的中間檔等）都不是上傳來源。
+        """
         if not _is_within(path, self.prepare_root):
             return
         parts = path.relative_to(self.prepare_root).parts
-        if not parts or not (self.prepare_root / parts[0] / PREPARED_FROZEN_FILE).is_file():
-            self._raise_not_frozen(parts[0] if parts else "")
+        if len(parts) < 2 or parts[1] != PREPARED_PANO_DIR:
+            raise ServiceError(
+                PATH_NOT_ALLOWED,
+                f"前處理的輸出只有 {PREPARED_PANO_DIR}/ 可以當作上傳來源，不能用 output/prepare/ 底下的其他位置",
+                http_status=403,
+            )
+        if not (self.prepare_root / parts[0] / PREPARED_FROZEN_FILE).is_file():
+            self._raise_not_frozen(parts[0])
 
     @staticmethod
     def _raise_not_frozen(project: str) -> None:
@@ -379,7 +393,8 @@ class VolumeLayout:
             self._raise_if_unfrozen_prepare_named(ref)
         # 可用名稱清單只在要報錯時才建立（成功的路徑不必再掃描一次）
         return self._pick_one(
-            found, ref, lambda: self._input_names(kind), "輸入", (self.input_root, self.prepare_root)
+            found, ref, lambda: self._input_names(kind), "輸入",
+            (self.input_root, self.prepare_root) if kind == "pano" else (self.input_root,),  # 平面種類不能借道 output/prepare
         )
 
     def _resolve_images(self, kind: str, ref: str) -> Path:
@@ -403,7 +418,8 @@ class VolumeLayout:
         if not found and kind == "pano":
             self._raise_if_unfrozen_prepare_named(ref)
         return self._pick_one(
-            found, ref, lambda: self._image_names(kind), "影像資料夾", (self.images_root, self.prepare_root)
+            found, ref, lambda: self._image_names(kind), "影像資料夾",
+            (self.images_root, self.prepare_root) if kind == "pano" else (self.images_root,),
         )
 
     def _label(self, path: Path) -> str:

@@ -53,6 +53,15 @@ def new_job_id() -> str:
 
 
 @dataclass
+class _EventIndex:
+    """某任務事件檔的位移索引：第 n 行（非空白）在 `offsets[n-1]`；`size` 是建立索引時的檔案大小。"""
+
+    offsets: list[int]
+    size: int
+    ends_with_newline: bool
+
+
+@dataclass
 class _Entry:
     """索引裡的一筆：只放篩選與排序要用的欄位，不放 `result` 等大欄位。"""
 
@@ -105,8 +114,9 @@ class JobStore:
         self._index: Optional[dict[str, _Entry]] = None  # 第一次需要時才建立
         self._idem: dict[str, str] = {}                   # 冪等金鑰 → 任務 ID
         self._dir_mtime: Optional[int] = None
+        self._unpersisted: dict[str, _Entry] = {}  # 最終狀態寫不進磁碟的任務：以記憶體中的真實狀態為準
         self._scanned_at = 0.0  # 上次對照資料夾名稱的時間（monotonic）
-        self._event_offsets: "OrderedDict[str, list[int]]" = OrderedDict()
+        self._event_state: "OrderedDict[str, _EventIndex]" = OrderedDict()
 
     # ---- 路徑 ----
 
@@ -151,6 +161,7 @@ class JobStore:
                 os.fsync(handle.fileno())
         os.replace(temp, target)
         with self._lock:
+            self._unpersisted.pop(job.id, None)  # 寫進去了，不再需要記憶體中的覆蓋值
             if self._index is not None:
                 changed = self._set_entry(_entry_of(job))
                 if changed and durable:  # 進度更新（durable=False）不改變索引內容，不重寫索引檔
@@ -227,6 +238,14 @@ class JobStore:
             return {e.name for e in entries if e.is_dir() and _ID_PATTERN.match(e.name)}
 
     def _ensure_index(self) -> dict[str, _Entry]:
+        with self._lock:
+            index = self._build_index()
+            for entry in self._unpersisted.values():  # 通常是空的
+                if entry.id in index:
+                    self._set_entry(entry)
+            return index
+
+    def _build_index(self) -> dict[str, _Entry]:
         """第一次呼叫時掃描全部任務一次；之後只在資料夾修改時間變了（有人新增或刪除）才對照名稱。"""
         with self._lock:
             if self._index is None:
@@ -291,10 +310,21 @@ class JobStore:
             fresh = _entry_of(job)
             if fresh != entry:  # 索引落後（例如上次當機）：用這個任務的實際內容修正
                 with self._lock:
-                    if self._index is not None and self._set_entry(fresh):
+                    # 讀檔是在鎖外做的：這段時間內 `save()` 可能已經把索引推進到更新的狀態（例如 running 到 succeeded）。
+                    # 只有索引項目仍是當初的快照時才修正，否則會把新狀態蓋回舊狀態，已結束的任務又變成「進行中」
+                    if self._index is not None and self._index.get(entry.id) == entry and self._set_entry(fresh):
                         self._persist_index()
             jobs.append(job)
         return jobs
+
+    def update_index(self, job: Job) -> None:
+        """只更新記憶體中的索引（不寫檔）。`job.json` 寫不進去時用：讓「是否進行中」的判斷反映真實狀態。"""
+        with self._lock:
+            entry = _entry_of(job)
+            # 索引可能還沒建好：之後建立時會讀到磁碟上舊的「進行中」，所以要另外記下，建好後覆蓋回來
+            self._unpersisted[job.id] = entry
+            if self._index is not None:
+                self._set_entry(entry)
 
     # ---- 查詢 ----
 
@@ -347,63 +377,90 @@ class JobStore:
 
     # ---- 事件 ----
 
-    def _offsets(self, job_id: str, path: Path) -> list[int]:
-        """某任務每筆事件在檔案內的起始位置（第 n 筆事件在 `offsets[n-1]`）。沒有就掃描一次建立。"""
-        offsets = self._event_offsets.get(job_id)
-        if offsets is None:
-            offsets = []
-            if path.is_file():
+    def _event_index(self, job_id: str, path: Path) -> _EventIndex:
+        """某任務的事件位移索引。
+
+        每次呼叫都用檔案大小驗證快取：大小與記錄的不同（檔案被人在主機端截斷、整理，或另一個行程寫過），
+        就重新掃描一次，不會拿過期的位移去 `seek`。呼叫端要持有鎖。
+        """
+        try:
+            size = path.stat().st_size
+        except OSError:
+            size = 0
+        state = self._event_state.get(job_id)
+        if state is None or state.size != size:
+            state = _EventIndex([], size, True)
+            if size:
                 position = 0
                 with path.open("rb") as handle:
                     for line in handle:
                         if line.strip():
-                            offsets.append(position)
+                            state.offsets.append(position)
                         position += len(line)
-            self._event_offsets[job_id] = offsets
-            while len(self._event_offsets) > EVENT_INDEX_CACHE:
-                self._event_offsets.popitem(last=False)
+                        state.ends_with_newline = line.endswith(b"\n")
+            self._event_state[job_id] = state
+            while len(self._event_state) > EVENT_INDEX_CACHE:
+                self._event_state.popitem(last=False)
         else:
-            self._event_offsets.move_to_end(job_id)
-        return offsets
+            self._event_state.move_to_end(job_id)
+        return state
 
     def append_event(self, job_id: str, kind: str, data: dict[str, Any]) -> dict[str, Any]:
         path = self.job_dir(job_id) / "events.jsonl"
         with self._lock:
-            offsets = self._offsets(job_id, path)
-            event = {"seq": len(offsets) + 1, "ts": utc_now_iso(), "kind": kind, "data": data}
+            state = self._event_index(job_id, path)
+            event = {"seq": len(state.offsets) + 1, "ts": utc_now_iso(), "kind": kind, "data": data}
             line = (json.dumps(event, ensure_ascii=False, default=str) + "\n").encode("utf-8")
+            # 上次寫到一半被中斷會留下沒有換行的半行；先補一個換行，新事件才不會接在半行後面變成一行壞資料
+            prefix = b"" if state.ends_with_newline else b"\n"
             with path.open("ab") as handle:
-                position = handle.tell()  # 追加模式一開始就在檔尾
-                handle.write(line)
-            offsets.append(position)
+                start = handle.tell() + len(prefix)  # 追加模式一開始就在檔尾
+                handle.write(prefix + line)
+            state.offsets.append(start)
+            state.size = start + len(line)
+            state.ends_with_newline = True
         return event
 
     def event_count(self, job_id: str) -> int:
         path = self.job_dir(job_id) / "events.jsonl"
         with self._lock:
-            return len(self._offsets(job_id, path))
+            return len(self._event_index(job_id, path).offsets)
 
-    def read_events(self, job_id: str, after_seq: int = 0, limit: Optional[int] = None) -> list[dict[str, Any]]:
-        """序號大於 `after_seq` 的事件（最多 `limit` 筆）。用位移 `seek`，不讀前面已看過的部分。"""
+    def read_events_page(
+        self, job_id: str, after_seq: int = 0, limit: Optional[int] = None
+    ) -> tuple[list[dict[str, Any]], int]:
+        """序號大於 `after_seq` 的事件（最多 `limit` 行）與「讀到的最後一行的序號」。
+
+        用位移 `seek`，不讀前面已看過的部分。無法解析的行（半行、被改壞）略過，但仍算讀過，
+        所以回傳的序號一定會往前走，輪詢的人不會因為壞行而卡在原地。
+        """
         path = self.job_dir(job_id) / "events.jsonl"
         if not path.is_file():
-            return []
+            return [], after_seq
         with self._lock:
-            offsets = self._offsets(job_id, path)
+            offsets = self._event_index(job_id, path).offsets
             if after_seq >= len(offsets):
-                return []
+                return [], after_seq
             start = offsets[after_seq]
             wanted = len(offsets) - after_seq if limit is None else min(limit, len(offsets) - after_seq)
-        events = []
+        events: list[dict[str, Any]] = []
+        consumed = 0
         with path.open("rb") as handle:
             handle.seek(start)
             for raw in handle:
                 if not raw.strip():
                     continue
-                events.append(json.loads(raw))
-                if len(events) >= wanted:
+                consumed += 1
+                try:
+                    events.append(json.loads(raw))
+                except ValueError:
+                    pass
+                if consumed >= wanted:
                     break
-        return events
+        return events, after_seq + consumed
+
+    def read_events(self, job_id: str, after_seq: int = 0, limit: Optional[int] = None) -> list[dict[str, Any]]:
+        return self.read_events_page(job_id, after_seq, limit)[0]
 
     # ---- 啟動 ----
 
