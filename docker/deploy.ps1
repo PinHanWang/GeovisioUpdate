@@ -1,6 +1,7 @@
 ﻿# GeoVisio 上傳 API：一個指令完成部署（Windows PowerShell 5.1 以上，需要 Docker Desktop）
 #
 #   .\deploy.ps1            建立並啟動（預設；可重複執行）
+#   .\deploy.ps1 rebuild    用目前的原始碼重新建置映像檔並重建容器（git pull 之後用；只能在專案內）
 #   .\deploy.ps1 status     狀態與就緒檢查
 #   .\deploy.ps1 logs       最近 100 行日誌
 #   .\deploy.ps1 key        顯示服務金鑰（Swagger 的 Authorize 要用）
@@ -179,6 +180,17 @@ switch ($Command) {
     Dc up -d --wait
     Self-Check; Show-Summary; Show-ExposedWarning
   }
+  "rebuild" {
+    # 映像檔已存在時 up 不會重新建置，git pull 之後容器仍是舊程式碼；要明確重建
+    Assert-Docker
+    if (-not (Test-Path "Dockerfile")) { Die "rebuild 只能在專案裡使用（docker 資料夾要有 Dockerfile）；部署包請換成新的部署包。" }
+    Ensure-Env; Ensure-Dirs; Assert-ContainerName
+    Say "重新建置 $Image（用目前的原始碼）"
+    & docker build -t $Image -f Dockerfile ..
+    if ($LASTEXITCODE -ne 0) { Die "建置失敗，請看上面的輸出。" }
+    Dc up -d --wait --force-recreate
+    Self-Check; Show-Summary; Show-ExposedWarning
+  }
   "status" { Assert-Docker; Dc ps; try { Invoke-Api "ready" | ConvertTo-Json -Depth 5 } catch { Say $_.Exception.Message } }
   "logs"   { Assert-Docker; Dc logs --tail 100 }
   "key"    { if (-not (Test-Path ".env")) { Die "還沒有 .env，請先執行 .\deploy.ps1" }; Get-EnvValue "SERVICE_API_KEY" }
@@ -196,5 +208,5 @@ switch ($Command) {
     else { Say "已清除容器與映像檔；資料保留在 $custom。" }
     Say ".env 與這個資料夾本身保留；要連同刪除請自己刪掉。"
   }
-  default { Die "不認得的指令：$Command（可用：up、status、logs、key、down、purge）" }
+  default { Die "不認得的指令：$Command（可用：up、rebuild、status、logs、key、down、purge）" }
 }

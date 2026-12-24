@@ -2,6 +2,7 @@
 # GeoVisio 上傳 API：一個指令完成部署（Linux、macOS、Windows 的 Git Bash）
 #
 #   ./deploy.sh            建立並啟動（預設；可重複執行）
+#   ./deploy.sh rebuild    用目前的原始碼重新建置映像檔並重建容器（git pull 之後用；只能在專案內）
 #   ./deploy.sh status     狀態與就緒檢查
 #   ./deploy.sh logs       最近 100 行日誌
 #   ./deploy.sh key        顯示服務金鑰（Swagger 的 Authorize 要用）
@@ -184,6 +185,20 @@ case "$CMD" in
     summary
     warn_exposed
     ;;
+  rebuild)
+    # 映像檔已存在時 up 不會重新建置，git pull 之後容器仍是舊程式碼；要明確重建
+    need_docker
+    [ -f Dockerfile ] || die "rebuild 只能在專案裡使用（docker/ 資料夾要有 Dockerfile）；部署包請換成新的部署包。"
+    ensure_env
+    ensure_dirs
+    check_container_name
+    say "重新建置 $IMAGE（用目前的原始碼）"
+    docker build -t "$IMAGE" -f Dockerfile .. || die "建置失敗，請看上面的輸出。"
+    dc up -d --wait --force-recreate
+    self_check
+    summary
+    warn_exposed
+    ;;
   status)
     need_docker
     dc ps
@@ -219,6 +234,6 @@ case "$CMD" in
     say ".env 與這個資料夾本身保留；要連同刪除請自己刪掉。"
     ;;
   *)
-    die "不認得的指令：$CMD（可用：up、status、logs、key、down、purge）"
+    die "不認得的指令：$CMD（可用：up、rebuild、status、logs、key、down、purge）"
     ;;
 esac
