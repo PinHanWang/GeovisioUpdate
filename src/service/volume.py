@@ -315,6 +315,12 @@ class VolumeLayout:
         給明確的錯誤而不是「找不到」。能走到這裡的專案一定尚未凍結（已凍結的已列入來源）。"""
         for path, is_dir, _ in _scan(self.prepare_root):
             if is_dir and path.name.casefold() == ref.casefold():
+                if path.is_symlink():  # 符號連結的專案資料夾一律不認（可能指向別處或兄弟專案），不要說成「尚未完成」
+                    raise ServiceError(
+                        PATH_NOT_ALLOWED,
+                        f"output/prepare/{path.name} 是符號連結，不能當作上傳來源",
+                        http_status=403,
+                    )
                 self._raise_not_frozen(path.name)
 
     def _locate_for_kind(
