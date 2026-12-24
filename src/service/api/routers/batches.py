@@ -17,6 +17,9 @@ router = APIRouter(tags=["批次與檔案"], dependencies=[Depends(require_api_k
 
 Kind = Literal["tms", "standard", "pano"]
 
+# `GET /files` 可以瀏覽的根（唯讀）。`video/` 是 360 前處理的原始影片，要看有哪些專案、檔案有沒有放對位置
+BROWSABLE = ("input", "images", "video")
+
 
 def _names(state: ServiceState, kind: str) -> list[str]:
     listed = state.volume.list_batches(kind)
@@ -65,22 +68,32 @@ async def validate(body: BatchValidateIn, state: ServiceState = Depends(get_stat
     return {"resolved": resolved.to_dict(), **report.to_dict()}
 
 
-@router.get("/files", summary="唯讀列出 input/ 與 images/ 下的資料夾")
+@router.get("/files", summary="唯讀列出 input/、images/ 與 video/ 下的資料夾")
 async def list_files(
     path: str = Query("", description="相對於 volume 根目錄，例如 input/tms；空白則列出可瀏覽的根"),
     state: ServiceState = Depends(get_state),
 ) -> dict[str, Any]:
     if not path.strip():
-        return {"path": "", "roots": ["input", "images"]}
-    last_error: Optional[ServiceError] = None
-    for root in (state.volume.input_root, state.volume.images_root):
+        return {"path": "", "roots": list(BROWSABLE)}
+    roots = {"input": state.volume.input_root, "images": state.volume.images_root, "video": state.volume.video_root}
+    resolved = None
+    errors: list[ServiceError] = []
+    for root in roots.values():
         try:
             resolved = state.volume.resolve_path(path, root)
             break
         except ServiceError as exc:
-            last_error = exc
-    else:
-        raise last_error or ServiceError(PATH_NOT_ALLOWED, "只能瀏覽 input/ 與 images/", http_status=403)
+            errors.append(exc)
+    if resolved is None:
+        # 路徑含 `..` 時 resolve_path 的訊息最具體，照原樣回；其他情況列出所有能瀏覽的位置，
+        # 不要只顯示「最後試的那一個」（原本會誤導成只能看 images/）
+        specific = next((e for e in errors if ".." in e.message), None)
+        raise specific or ServiceError(
+            PATH_NOT_ALLOWED,
+            "只能瀏覽 " + "、".join(f"{name}/" for name in BROWSABLE) + f" 之下的路徑: {path}",
+            http_status=403,
+            details={"allowed": list(BROWSABLE)},
+        )
     if not await asyncio.to_thread(resolved.exists):
         raise ServiceError(BATCH_NOT_FOUND, f"找不到: {path}", http_status=404)
     if not await asyncio.to_thread(resolved.is_dir):

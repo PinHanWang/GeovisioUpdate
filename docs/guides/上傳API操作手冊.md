@@ -465,7 +465,7 @@ video\專案A\20250527_105015_005_006.gpx          選用，只與內嵌 GPS 比
 | 看有哪些任務 | `GET /jobs`；`?status=running` 看執行中、`?status=failed` 看失敗的 |
 | 任務卡住或很慢 | `GET /jobs/{id}/events` 看有沒有新事件；`GET /jobs/{id}/logs` 看日誌；`GET /geovisio/status` 看連線 |
 | 看目前設定 | `GET /config`（機密已遮蔽） |
-| 確認檔案放對位置 | `GET /files?path=input/standard`（只能看 `input/`、`images/`） |
+| 確認檔案放對位置 | `GET /files?path=input/standard`（只能看 `input/`、`images/`、`video/`） |
 | 清理舊任務 | 任務資料不會自動清除。要整理就在主機上刪 `state\jobs\` 下舊任務的資料夾（先確認不需要再 `resume`） |
 | 更新版本 | 取得新的部署包，解開後把舊的 `.env` 與 `data` 複製過去再執行 `./deploy.sh`（見 `docker/README.md`）。任務資料在 volume，不會遺失 |
 | 同時間只會有一個寫入任務 | 其他寫入任務會排隊（`queued`），預演與驗證可以並行 |
@@ -607,7 +607,7 @@ A：預設只綁定本機（`127.0.0.1`）。要讓區網使用必須在 `docker
 | 批次與檔案 | `GET /batches` | 列出批次 |
 | | `GET /batches/{kind}/{name}` | 單一批次詳情 |
 | | `POST /batches/validate` | 預檢（唯讀，同步回傳） |
-| | `GET /files` | 唯讀瀏覽 `input/`、`images/` |
+| | `GET /files` | 唯讀瀏覽 `input/`、`images/`、`video/` |
 | 平面：交工 | `POST /tms/uploads` | 交工 CSV 上傳（預設預演） |
 | | `POST /tms/backfills` | 交工回填屬性 |
 | 平面：標準 | `POST /standard/uploads` | 標準 JSONL 上傳（預設預演） |

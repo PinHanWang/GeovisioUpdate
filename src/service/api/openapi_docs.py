@@ -337,18 +337,19 @@ ENDPOINTS: dict[tuple[str, str], EndpointDoc] = {
         },
     ),
     ("get", "/files"): EndpointDoc(
-        summary="唯讀瀏覽 input/ 與 images/",
+        summary="唯讀瀏覽 input/、images/、video/",
         description=(
-            "列出 `input/` 或 `images/` 之下某個資料夾的內容（不遞迴），用來確認檔案有沒有放對位置。\n\n"
-            "- 不給 `path`：回傳可以瀏覽的根（`input`、`images`）。\n"
-            "- 只能瀏覽 `input/` 與 `images/`。`state/`、`logs/`、含 `..` 的路徑，或符號連結指向 volume 外的路徑，一律拒絕。\n"
+            "列出 `input/`、`images/` 或 `video/` 之下某個資料夾的內容（不遞迴），用來確認檔案有沒有放對位置。"
+            "`video/` 放 360 前處理的原始影片，每個專案一個子資料夾。\n\n"
+            "- 不給 `path`：回傳可以瀏覽的根（`input`、`images`、`video`）。\n"
+            "- 只能瀏覽這三個位置。`state/`、`output/`、`logs/`、含 `..` 的路徑，或符號連結指向 volume 外的路徑，一律拒絕（`403 PATH_NOT_ALLOWED`，`details.allowed` 列出可瀏覽的位置）。\n"
             "- 最多列出 1000 筆，超過時 `truncated` 為 `true`。"
         ),
         errors=("UNAUTHORIZED", "PATH_NOT_ALLOWED", "BATCH_NOT_FOUND", "VALIDATION_ERROR"),
         ok_description="資料夾內容",
         ok_example={"path": "input/standard/批次A", "truncated": False, "entries": [
             {"name": "records.jsonl", "type": "file", "size": 482113, "modified": "2026-12-24T01:00:00+00:00"}]},
-        params={"path": "相對於 volume 根目錄的路徑，例如 `input/tms` 或 `images/standard/批次A`。空白則列出可瀏覽的根。"},
+        params={"path": "相對於 volume 根目錄的路徑，例如 `input/tms`、`images/standard/批次A` 或 `video/專案A`。空白則列出可瀏覽的根。"},
     ),
     # ---------------- C. 平面
     ("post", "/tms/uploads"): EndpointDoc(

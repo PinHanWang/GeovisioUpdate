@@ -138,11 +138,11 @@ class TestBatchEndpoints(EndpointCase):
             bad = client.post(f"{P}/batches/validate", headers=HEADERS, json={"kind": "standard", "batch": "b1", "x": 1})
             self.assertEqual(bad.status_code, 422)
 
-    def test_files_lists_only_input_and_images(self):
+    def test_files_lists_only_input_images_and_video(self):
         self.batch("tms", "b1", input_name="a.csv")
         with TestClient(self.app) as client:
             roots = client.get(f"{P}/files", headers=HEADERS).json()
-            self.assertEqual(roots["roots"], ["input", "images"])
+            self.assertEqual(roots["roots"], ["input", "images", "video"])
             listing = client.get(f"{P}/files?path=input/tms/b1", headers=HEADERS).json()
             self.assertEqual([e["name"] for e in listing["entries"]], ["a.csv"])
             self.assertEqual(listing["path"], "input/tms/b1")
@@ -153,6 +153,50 @@ class TestBatchEndpoints(EndpointCase):
                     self.assertNotEqual(response.status_code, 200)
             self.assertEqual(client.get(f"{P}/files?path=input/tms/nope", headers=HEADERS).status_code, 404)
             self.assertEqual(client.get(f"{P}/files?path=input/tms/b1/a.csv", headers=HEADERS).status_code, 422)
+
+
+    def test_files_can_browse_the_video_projects(self):
+        project = self.root / "video" / "專案A"
+        project.mkdir(parents=True)
+        (project / "a.insv").write_bytes(b"123")
+        (project / "x.mp4").write_bytes(b"12345")
+        with TestClient(self.app) as client:
+            roots = client.get(f"{P}/files?path=video", headers=HEADERS).json()
+            self.assertEqual([(e["name"], e["type"]) for e in roots["entries"]], [("專案A", "dir")])
+            listing = client.get(f"{P}/files", params={"path": "video/專案A"}, headers=HEADERS).json()
+            self.assertEqual({e["name"]: e["size"] for e in listing["entries"]}, {"a.insv": 3, "x.mp4": 5})
+            self.assertEqual(listing["path"], "video/專案A")
+
+    def test_files_error_lists_every_allowed_place_not_just_the_last_one_tried(self):
+        with TestClient(self.app) as client:
+            for bad in ("state/jobs", "output/prepare", "logs", "/etc"):
+                with self.subTest(path=bad):
+                    response = client.get(f"{P}/files", params={"path": bad}, headers=HEADERS)
+                    body = response.json()
+                    self.assertEqual((response.status_code, body["code"]), (403, "PATH_NOT_ALLOWED"))
+                    for name in ("input/", "images/", "video/"):
+                        self.assertIn(name, body["message"])
+                    self.assertEqual(body["details"]["allowed"], ["input", "images", "video"])
+            # 含 `..` 時仍然回具體的原因
+            response = client.get(f"{P}/files", params={"path": "input/../state"}, headers=HEADERS)
+            self.assertEqual(response.status_code, 403)
+            self.assertIn("..", response.json()["message"])
+
+    def test_files_does_not_follow_a_video_symlink_out_of_the_volume(self):
+        import os
+        import tempfile
+
+        (self.root / "video").mkdir()
+        with tempfile.TemporaryDirectory() as outside:
+            (Path(outside) / "secret.txt").write_text("x", encoding="utf-8")
+            try:
+                os.symlink(outside, self.root / "video" / "evil", target_is_directory=True)
+            except (OSError, NotImplementedError):
+                self.skipTest("此環境無法建立符號連結")
+            with TestClient(self.app) as client:
+                response = client.get(f"{P}/files?path=video/evil", headers=HEADERS)
+            self.assertEqual(response.status_code, 403)
+            self.assertNotIn("secret.txt", response.text)
 
 
 class TestFlatEndpoints(EndpointCase):
