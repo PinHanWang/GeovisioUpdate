@@ -12,6 +12,10 @@ raw/
 *.csv
 BrokenMarking_*.json
 
+# 部署包的產出與腳本（不屬於映像內容）
+dist/
+deploy/
+
 # 開發環境與版本控制
 .venv/
 .git/

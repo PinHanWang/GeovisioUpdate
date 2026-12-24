@@ -1,0 +1,44 @@
+# GeoVisio 上傳 API：部署包用的 compose（只用現成的映像檔，不需要原始碼）
+#
+# 不要直接用這個檔案：請執行同一個資料夾的 deploy.sh（Windows 用 deploy.ps1），
+# 它會載入映像檔、建立資料夾與 .env（含隨機金鑰）、啟動並自我檢查。
+#
+# 與專案根目錄的 docker-compose.yml 的差別：
+#   1. 只用映像檔，不 build；
+#   2. 資料都在這個資料夾旁的 ./data，不需要先設定 HOST_VOLUME_DIR；
+#   3. 以「主機使用者」的 uid 執行容器（RUN_USER，由 deploy.sh 寫入 .env），
+#      所以 ./data 底下的資料夾不需要 chown，主機上看到的檔案也屬於你自己。
+
+name: geovisio-uploader
+
+services:
+  uploader:
+    image: geovisio-uploader:${IMAGE_TAG:-V2.20.0-dev}
+    container_name: ${SERVICE_CONTAINER_NAME:-geovisio-uploader}
+    user: "${RUN_USER:-1000:1000}"
+    init: true                 # 收殘留子行程（360 與前處理以子行程執行 CLI），並正確轉送 SIGTERM
+    restart: "no"              # 不常駐：需要時才啟動
+    stop_grace_period: 60s     # 給進行中的任務時間寫入 interrupted 狀態
+    ports:
+      # 預設只發布到本機。要開放區網必須明確修改這一行，並確認金鑰夠強
+      - "127.0.0.1:${SERVICE_HOST_PORT:-8000}:8000"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      # 主機端 volume 的位置，GET /mounts 顯示給人核對（容器內無法得知）
+      SERVICE_HOST_VOLUME_LABEL: ${HOST_VOLUME_LABEL:-./data}
+    volumes:
+      - ./data:/volume
+      # 唯讀保護兩道：程式層只允許寫 state/、output/、logs/；這裡再疊 :ro 掛載
+      - ./data/input:/volume/input:ro
+      - ./data/images:/volume/images:ro
+      # 360 前處理的原始影片：放在別的磁碟時在 .env 設 HOST_VIDEO_DIR。必須是固定磁碟（抽取式磁碟掛不進容器）
+      # 掛在 /volume/video，不放在 /volume/input 之下：input 是唯讀掛載，其下不能再巢狀掛載
+      - ${HOST_VIDEO_DIR:-./data/video}:/volume/video:ro
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health', timeout=4).status == 200 else 1)"]
+      interval: 10s
+      timeout: 5s
+      start_period: 20s
+      retries: 3

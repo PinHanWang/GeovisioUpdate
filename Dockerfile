@@ -34,7 +34,10 @@ COPY config.toml ./
 COPY src ./src
 
 # 容器內固定值：volume 位置、綁定所有介面（由 compose 只發布到主機的 127.0.0.1）、埠
-ENV SERVICE_VOLUME_DIR=/volume \
+# HOME：部署包會以主機使用者的 uid 執行容器（user: 見 deploy/docker-compose.yml），該 uid 在映像內沒有家目錄，
+# 給一個任何 uid 都能寫的位置，避免 exiftool、Python 找不到可寫的 HOME
+ENV HOME=/tmp \
+    SERVICE_VOLUME_DIR=/volume \
     SERVICE_BIND_HOST=0.0.0.0 \
     SERVICE_PORT=8000 \
     PYTHONPATH=/app

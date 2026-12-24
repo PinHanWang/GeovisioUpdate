@@ -1,0 +1,67 @@
+# GeoVisio 上傳 API 部署包
+
+**三步完成：解開、執行、開 Swagger。** 這個資料夾自成一體，不需要專案原始碼、不需要連外網。
+
+```bash
+tar xzf geovisio-uploader-bundle-<版本>.tar.gz
+cd geovisio-uploader-bundle-<版本>
+./deploy.sh              # Windows：.\deploy.ps1
+```
+
+執行後它會告訴你網址與資料位置。金鑰用 `./deploy.sh key` 查看，填到 Swagger 右上角的 **Authorize**。
+
+## 它自動做了什麼
+
+1. 載入映像檔（`image/*.tar.gz`，約 1.2 GB，第一次需要一兩分鐘）。
+2. 建立 `./data` 資料夾（`input`、`images`、`video`、`state`、`output`、`logs`）。
+3. 建立 `.env`：**隨機金鑰**、不衝突的埠（預設 8000 起）、以你的使用者身分執行容器（`./data` 不需要 `chown`）。
+4. 啟動容器並等到健康，然後自我檢查（健康、就緒、`ffmpeg`）。
+
+可重複執行：已經建立的東西會沿用。
+
+## 預設是安全的
+
+第一次的 `.env` **沒有資料庫連線與 GeoVisio token**，容器沒有能力寫入正式環境：可以預演、看圖、做前處理、測試錯誤情境，但上傳與回填的真正寫入會被拒絕。要具備寫入能力，必須由你自己在 `.env` 加上 `DATABASE_URL`、`ENABLE_AUTH=true`、`GEOVISIO_API_TOKEN`，並先確認。
+
+服務只綁 `127.0.0.1`。從別台電腦用 SSH 通道連，不需要開放埠：
+
+```bash
+ssh -N -L 8000:127.0.0.1:8000 <使用者>@<這台機器的 IP>      # 埠以 .env 的 SERVICE_HOST_PORT 為準
+```
+
+## 放檔案
+
+| 要做的事 | 放哪裡 |
+|---|---|
+| 交工 CSV 上傳 | `data/input/tms/<批次>/` 與 `data/images/tms/<批次>/` |
+| 標準 JSONL 上傳 | `data/input/standard/<批次>/` 與 `data/images/standard/<批次>/` |
+| 360 上傳 | `data/input/pano/<批次>/` 與 `data/images/pano/<批次>/` |
+| 360 影片前處理 | `data/video/<專案>/`（`.insv`、`.mp4`、選用 `.gpx`）；影片在別的磁碟時在 `.env` 設 `HOST_VIDEO_DIR` |
+
+影片必須在**固定磁碟**上（相機記憶卡、隨身碟在 Windows 上掛不進容器）。操作說明見專案的 `docs/guides/上傳API操作手冊.md`，或直接看 Swagger 頁面的說明。
+
+## 指令
+
+| 指令 | 作用 |
+|---|---|
+| `./deploy.sh` | 建立並啟動（預設） |
+| `./deploy.sh status` | 狀態與就緒檢查 |
+| `./deploy.sh logs` | 最近 100 行日誌（不含金鑰） |
+| `./deploy.sh key` | 顯示服務金鑰 |
+| `./deploy.sh down` | 停止並移除容器（資料保留在 `./data`） |
+| `./deploy.sh purge` | 刪除容器、映像檔與 `./data`（要輸入 `yes`） |
+
+## 疑難排解
+
+| 現象 | 處理 |
+|---|---|
+| 說找不到 docker／連不上 Docker | 安裝並啟動 Docker；Linux 的使用者要有權限（加入 `docker` 群組，或用 `sudo`） |
+| 說已經有另一個同名容器 | 在 `.env` 加 `SERVICE_CONTAINER_NAME=其他名稱` 再執行 |
+| 埠被占用 | 預設會自動往後找空的埠；也可以在 `.env` 改 `SERVICE_HOST_PORT` 後重新執行 |
+| 就緒檢查未通過 | `./deploy.sh status` 看哪一項是 `false`；`./deploy.sh logs` 看日誌 |
+| 前處理的 `video/` 是空的 | 影片在抽取式磁碟，或沒放進 `data/video/<專案>/` 或 `HOST_VIDEO_DIR` |
+| Windows 說無法執行腳本 | `powershell -ExecutionPolicy Bypass -File .\deploy.ps1` |
+
+## 升級
+
+拿到新的部署包後，解開到新資料夾，把舊資料夾的 `data` 與 `.env` 複製過來，再執行 `./deploy.sh`。映像檔版本只看部署包裡的 `VERSION` 檔，`.env` 不用改。先對舊資料夾執行 `./deploy.sh down`（同一時間只能有一個容器用同一個名稱）。

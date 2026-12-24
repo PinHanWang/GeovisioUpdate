@@ -6,6 +6,9 @@ __pycache__/
 output/
 logs/
 data/
+dist/
+deploy/.env
+deploy/image/
 logs/
 projects/
 **/*.log
