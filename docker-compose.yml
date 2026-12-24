@@ -12,9 +12,9 @@ name: geovisio-uploader
 
 services:
   uploader:
-    image: geovisio-uploader:${IMAGE_TAG:-V2.19.0}
+    image: geovisio-uploader:${IMAGE_TAG:-V2.20.0-dev}
     build: .
-    container_name: geovisio-uploader
+    container_name: ${SERVICE_CONTAINER_NAME:-geovisio-uploader}
     init: true                 # 收殘留子行程（360 以子行程執行 CLI），並正確轉送 SIGTERM
     restart: "no"
     stop_grace_period: 60s     # 給進行中的任務時間寫入 interrupted 狀態

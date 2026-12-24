@@ -1,6 +1,6 @@
 # Docker 部署手冊（上傳 API）
 
-> 適用：上傳 API（`src/service`），映像檔 `geovisio-uploader:V2.19.0`。設計見 [上傳API服務設計](../plans/2026-12-23-上傳API服務設計.md)。
+> 適用：上傳 API（`src/service`），映像檔 `geovisio-uploader:V2.20.0-dev（開發中，尚未打標籤；V2.19.0 是前處理 API 之前的建置）`。設計見 [上傳API服務設計](../plans/2026-12-23-上傳API服務設計.md)。
 > 環境：Windows 11＋Docker Desktop（WSL2 後端，Linux 容器）。容器**不常駐**，需要上傳時才啟動。
 
 ## 1. 它是什麼
@@ -14,7 +14,7 @@
 ## 2. 每台機器的部署清單
 
 1. 安裝 Docker Desktop（WSL2 後端）。
-2. 取得映像檔：建置機執行 `docker save -o geovisio-uploader-V2.19.0.tar geovisio-uploader:V2.19.0`（約 120 MB），搬到目標機器後 `docker load -i geovisio-uploader-V2.19.0.tar`。
+2. 取得映像檔：建置機執行 `docker save -o geovisio-uploader-V2.20.0-dev.tar geovisio-uploader:V2.20.0-dev`（約 120 MB），搬到目標機器後 `docker load -i geovisio-uploader-V2.20.0-dev.tar`。
 3. 建立主機 volume 資料夾（建議放在 F 槽，例如 `F:\geovisio_volume`）。
 4. 複製 `docker-compose.yml` 與 `.env.example` 到同一個資料夾，把 `.env.example` 改名為 `.env`，填入：
    - `SERVICE_API_KEY`：自訂一組長的隨機字串。**未設定服務拒絕啟動。**
