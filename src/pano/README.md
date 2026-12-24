@@ -94,7 +94,7 @@ $env:PANO_STATE_DIR = "F:\pano_prep\upload_state"
 依據 2026-12-09 單張上傳實測（詳見 `docs/reports/360單張上傳實測報告.md`）：
 
 1. **為何方位角覆寫改採分數格式並預設開啟（`send_heading_override = true`）**：P6a 實測整數與小數格式會讓伺服器將方向存成空字串、導致 `view:azimuth` 歸零；P6c 實測改送分數字串 `f"{round(h * 10) % 3600}/10"` 搭配 `GPSImgDirectionRef=T` 後，伺服器直接採用我們的方位角，且相鄰上傳與 PATCH 皆不覆蓋。因此 `[pano] send_heading_override` 預設改為 `true`，並於每個序列最後一批結束時提供唯讀驗證（`verify_heading_at_end = true`，容差 `heading_tolerance_deg = 1.0`，只讀不 PATCH，不影響結束碼）。
-2. **為何預設不送 GPano 覆寫（`send_gpano_overrides = false`）**：實測只靠檔內嵌入的 XMP `GPano`（`ProjectionType=equirectangular`、`FullPanoWidthPixels`、`FullPanoHeightPixels`），伺服器就會正確標示為 360 全景並完成切片，無須再送表單 `override_Xmp.GPano.*`，因此預設改為 `false`（開關保留）。
+2. **為何預設不送 GPano 覆寫（`send_gpano_overrides = false`）**：實測只靠檔內嵌入的 XMP `GPano`（`ProjectionType=equirectangular`、`FullPanoWidthPixels`、`FullPanoHeightPixels`），伺服器就會正確標示為 360 全景並完成圖磚，無須再送表單 `override_Xmp.GPano.*`，因此預設改為 `false`（開關保留）。
 3. **為何強制執行上傳前中繼資料檢查（於 `create_collection` 之前）**：實測沒有任何 EXIF 與 XMP 的原始影格加上表單覆寫會導致連線被中斷（`WinError 64`），且先建序列再失敗會留下空序列。本模組於建立序列之前先以非同步批次 `exiftool -json -n`（不修改任何檔案、不阻塞事件迴圈）檢查以下項目：
    - 實際圖檔為合法 JPEG 且寬高比為 2:1；
    - 檔內具 `GPSLatitude`、`GPSLongitude` 與 `DateTimeOriginal`；

@@ -332,7 +332,7 @@ images\pano\p1\{keyname}.jpg      360 全景 JPG（長寬比 2:1，例如 7680×
 { "batch": "p1", "collection_id": "11111111-2222-3333-4444-555555555555" }
 ```
 
-序列 ID 可以從 `GET /pano/collections` 或上傳任務的日誌取得。可選：`heading_tol`（方位角容許的角度誤差，預設 1.0 度）、`tile_sample`（抽查幾張照片的切片，也就是網頁縮放瀏覽用的圖塊，是否可讀，預設 20）。
+序列 ID 可以從 `GET /pano/collections` 或上傳任務的日誌取得。可選：`heading_tol`（方位角容許的角度誤差，預設 1.0 度）、`tile_sample`（抽查幾張照片的圖磚（網頁縮放瀏覽用的小圖塊）是否可讀，預設 20）。
 
 判讀：
 

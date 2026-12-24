@@ -164,7 +164,7 @@ class TestWordingGuard(unittest.TestCase):
     SIMPLIFIED = set("这个为时开关录调点见对应实务据络线图选项态层库网务护认证览载")
     # 上列中同時也是繁體字的（例如「點」「見」不在清單內）已排除；以下是常見的大陸用語
     MAINLAND = ["默认", "默認", "服務器", "服务器", "信息", "文件夾", "接口", "調用", "日志", "登錄", "數據", "緩存", "視頻", "軟件", "支持",
-                "回顯", "嵌套", "端到端", "存活檢查"]
+                "回顯", "嵌套", "端到端", "存活檢查", "切片"]
 
     def test_spec_text_has_no_simplified_characters_or_mainland_terms(self):
         text = json.dumps(build_spec(), ensure_ascii=False)

@@ -471,7 +471,7 @@ ENDPOINTS: dict[tuple[str, str], EndpointDoc] = {
     ("post", "/pano/verify"): EndpointDoc(
         summary="360：逐張驗證伺服器上的序列",
         description=(
-            "把伺服器上某個序列的每一張照片，與你的 `records.jsonl` 逐張比對（方位角、辨識框，以及切片是否可讀；切片指網頁縮放瀏覽用的圖塊）。**只發 GET，不寫入任何資料**，所以沒有 `dry_run`，也不需要 `confirm_target`。\n\n"
+            "把伺服器上某個序列的每一張照片，與你的 `records.jsonl` 逐張比對（方位角、辨識框，以及圖磚是否可讀；圖磚指網頁縮放瀏覽用的小圖塊）。**只發 GET，不寫入任何資料**，所以沒有 `dry_run`，也不需要 `confirm_target`。\n\n"
             "`collection_id` 為必填，是伺服器上的序列 ID（UUID）。\n\n"
             "驗證**完成但有項目未通過**時，任務仍是 `succeeded`，`result.passed` 為 `false`、`result.outcome` 為 `verification_failed`，完整報告在 `result.report`；"
             "只有驗證工具本身異常結束，任務才會是 `failed`（`CLI_FAILED`）。\n\n"
@@ -483,7 +483,7 @@ ENDPOINTS: dict[tuple[str, str], EndpointDoc] = {
         params={"Idempotency-Key": IDEMPOTENCY},
         body_examples={
             "預設": {"summary": "驗證整個序列", "value": {"batch": "p1", "collection_id": "11111111-2222-3333-4444-555555555555"}},
-            "調整容許值": {"summary": "方位角容許 0.5 度、抽查 50 張切片", "value": {
+            "調整容許值": {"summary": "方位角容許 0.5 度、抽查 50 張圖磚", "value": {
                 "batch": "p1", "collection_id": "11111111-2222-3333-4444-555555555555", "heading_tol": 0.5, "tile_sample": 50}},
         },
     ),

@@ -106,4 +106,4 @@ class PanoVisibilityIn(PanoBackfillIn):
 class PanoVerifyIn(InputRef):
     collection_id: UuidStr = Field(..., description="伺服器上要驗證的序列 ID（UUID）")
     heading_tol: float = Field(1.0, ge=0, le=180, description="方位角容許的角度誤差（度，已考量 0° 與 360° 相連）")
-    tile_sample: int = Field(20, ge=0, le=500, description="抽查幾張照片的切片（網頁縮放瀏覽用的圖塊）是否可讀；0 表示不抽查")
+    tile_sample: int = Field(20, ge=0, le=500, description="抽查幾張照片的圖磚（網頁縮放瀏覽用的小圖塊）是否可讀；0 表示不抽查")
