@@ -99,7 +99,7 @@
 | `422 GUARD_REJECTED` | 360 護欄擋下；`details.guard` 指出是哪一道，訊息說明缺什麼 |
 | 預檢說 `FILES_CHANGING` | 檔案還在複製，等複製完再試 |
 | 8000 埠被占用 | `deploy.sh` 第一次會自動找空的埠；也可以在 `docker/.env` 設 `SERVICE_HOST_PORT=其他埠` 後重新執行 |
-| 想開放區網存取 | 預設只發布到 `127.0.0.1`；必須明確修改 `docker/docker-compose.yml` 的 `ports`，並確認金鑰夠強 |
+| 想開放區網存取 | 預設只發布到 `127.0.0.1`。無法用 SSH 通道時，在 `docker/.env` 明確加 `SERVICE_BIND_ADDRESS=0.0.0.0` 後重新執行 `./deploy.sh`（會顯示警告）。**開放後區網內任何人都連得到，只靠金鑰保護**：用防火牆只允許特定來源 IP、金鑰要夠長、用完在 `.env` 刪掉這一行再重新執行即可改回 |
 
 ## 7. 2026-12-23 實測紀錄（Docker Desktop 29.9、Windows 11、WSL2）
 

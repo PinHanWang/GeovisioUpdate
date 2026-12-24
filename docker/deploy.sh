@@ -32,6 +32,22 @@ dc() {
   fi
   RUN_USER="$run_user" IMAGE_TAG="$VERSION" docker compose -p "$PROJECT" "$@"
 }
+bind_address() { local a; a="$(env_get SERVICE_BIND_ADDRESS)"; printf '%s' "${a:-127.0.0.1}"; }
+
+# 服務對區網開放時提醒（預設只綁 127.0.0.1，不會顯示）
+warn_exposed() {
+  local addr
+  addr="$(bind_address)"
+  case "$addr" in
+    127.0.0.1|localhost|::1) ;;
+    *)
+      say ""
+      say "警告：服務綁定在 ${addr}，區網內的其他機器連得到埠 $(host_port)，只靠金鑰保護。"
+      say "      請用防火牆只允許特定來源 IP；測完在 .env 刪掉 SERVICE_BIND_ADDRESS 再執行 ./deploy.sh 改回只開放本機。"
+      ;;
+  esac
+}
+
 # 手動建立的 .env 可以不寫埠：compose 的預設是 8000，這裡要一致
 host_port() { local p; p="$(env_get SERVICE_HOST_PORT)"; printf '%s' "${p:-8000}"; }
 env_get() { [ -f .env ] && grep -E "^$1=" .env | head -1 | cut -d= -f2- || true; }
@@ -166,6 +182,7 @@ case "$CMD" in
     dc up -d --wait
     self_check
     summary
+    warn_exposed
     ;;
   status)
     need_docker

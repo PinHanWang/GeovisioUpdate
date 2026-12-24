@@ -20,8 +20,9 @@ services:
     restart: "no"              # 不常駐：需要時才啟動
     stop_grace_period: 60s     # 給進行中的任務時間寫入 interrupted 狀態
     ports:
-      # 預設只發布到本機。要開放區網必須明確修改這一行，並確認金鑰夠強
-      - "127.0.0.1:${SERVICE_HOST_PORT:-8000}:8000"
+      # 預設只發布到本機（127.0.0.1）。要開放區網，在 .env 明確設 SERVICE_BIND_ADDRESS=0.0.0.0（或這台機器的 IP），
+      # 並確認金鑰夠強、用防火牆限制來源 IP。deploy.sh／deploy.ps1 在開放時會顯示警告
+      - "${SERVICE_BIND_ADDRESS:-127.0.0.1}:${SERVICE_HOST_PORT:-8000}:8000"
     env_file:
       - path: .env
         required: false

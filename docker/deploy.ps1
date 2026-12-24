@@ -44,6 +44,18 @@ function Get-EnvValue($name) {
 # 手動建立的 .env 可以不寫埠：compose 的預設是 8000，這裡要一致
 function Get-Port { $p = Get-EnvValue "SERVICE_HOST_PORT"; if ($p) { return $p } else { return "8000" } }
 
+function Get-BindAddress { $a = Get-EnvValue "SERVICE_BIND_ADDRESS"; if ($a) { return $a } else { return "127.0.0.1" } }
+
+# 服務對區網開放時提醒（預設只綁 127.0.0.1，不會顯示）
+function Show-ExposedWarning {
+  $addr = Get-BindAddress
+  if (@("127.0.0.1", "localhost", "::1") -notcontains $addr) {
+    Say ""
+    Write-Host "警告：服務綁定在 $addr，區網內的其他機器連得到埠 $(Get-Port)，只靠金鑰保護。" -ForegroundColor Yellow
+    Write-Host "      請用防火牆只允許特定來源 IP；測完在 .env 刪掉 SERVICE_BIND_ADDRESS 再執行 .\deploy.ps1 改回只開放本機。" -ForegroundColor Yellow
+  }
+}
+
 function Test-PortInUse($port) {
   $listeners = [System.Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners()
   return [bool]($listeners | Where-Object { $_.Port -eq $port })
@@ -165,7 +177,7 @@ switch ($Command) {
   "up" {
     Assert-Docker; Ensure-Image; Ensure-Env; Ensure-Dirs; Assert-ContainerName
     Dc up -d --wait
-    Self-Check; Show-Summary
+    Self-Check; Show-Summary; Show-ExposedWarning
   }
   "status" { Assert-Docker; Dc ps; try { Invoke-Api "ready" | ConvertTo-Json -Depth 5 } catch { Say $_.Exception.Message } }
   "logs"   { Assert-Docker; Dc logs --tail 100 }
