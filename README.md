@@ -89,7 +89,7 @@ GeovisioUpdate/
 | **兩種輸入格式** | 交工 CSV（`tms_csv`，預設）與標準 JSONL（`standard`），由轉接器（Adapter）讀入後統一處理 |
 | **回填模式** | 替已上傳的照片補寫屬性、辨識框、方位角；智慧覆寫、重跑不重複，支援 `--dry-run` 預覽 |
 | **360 全景影像** | Insta360 全景影片前處理（`src/video`）與獨立上傳（`src/pano`）；平面與 360 兩支程式互不影響，詳見 [360 全景影像](#360-全景影像) |
-| **UploadSet 上傳模式（選用）** | 一階段上傳，請求數約降 74%；預設關閉，限制與適用情況見[上傳邏輯新舊對照](docs/guides/上傳邏輯新舊對照.md) |
+| **UploadSet 上傳模式（選用）** | 一階段上傳，請求數約降 74%；預設關閉，限制與適用情況見[平面上傳說明](docs/guides/平面上傳說明.md) |
 
 ---
 
@@ -328,7 +328,7 @@ USE_UPLOAD_SET_API=true python -m src.main
 - **只適合全新序列**。UploadSet 無法補進既有序列：序列已有部分照片在既有序列中時，程式會自動退回舊流程補齊（僅單元測試驗證，未在正式機實測）。
 - **有照片失敗時，該序列不會出現**（不呼叫 `complete`），重新執行同一個指令直到沒有失敗為止；中斷後重跑會自動接續同一個 UploadSet。
 - 相關設定：`DEFAULT_VISIBILITY`、`RELATIVE_HEADING`、`UPLOAD_SET_POLL_MIN_SECONDS`、`UPLOAD_SET_POLL_SECONDS_PER_PHOTO`（見[功能開關](#功能開關configtoml可用-env-覆蓋)）。
-- 與舊流程的完整差異、各情況的處理方式：[docs/guides/上傳邏輯新舊對照.md](docs/guides/上傳邏輯新舊對照.md)。
+- 與舊流程的完整差異、各情況的處理方式：[docs/guides/平面上傳說明.md](docs/guides/平面上傳說明.md)。
 
 ### 只上傳指定日期
 
@@ -438,7 +438,7 @@ python -m src.pano --input <JSONL> --images <JPG資料夾> --limit 100 --confirm
 1. 手上是交工 CSV → ②。
 2. 手上是 AI 辨識輸出（JSONL）的平面照片 → ①。
 3. 手上是 Insta360 全景影片 → ③。**不要**用 `src.main` 上傳 360 照片。
-4. 兩種平面格式讀檔後轉成同一種內部結構，上傳邏輯（舊流程或 UploadSet）對兩者行為相同，見 [上傳邏輯新舊對照](docs/guides/上傳邏輯新舊對照.md)。
+4. 兩種平面格式讀檔後轉成同一種內部結構，上傳邏輯（舊流程或 UploadSet）對兩者行為相同，見 [平面上傳說明](docs/guides/平面上傳說明.md)。
 
 ---
 
@@ -739,7 +739,7 @@ python -m src.tools.fill_missing_heading \
 
 ### 整體流程
 
-以下是預設的舊流程（Collection + Items）。選用的 UploadSet 模式流程不同（每序列 1 個 UploadSet、每張照片 1 次請求、最後 `complete`），見 [docs/guides/上傳邏輯新舊對照.md](docs/guides/上傳邏輯新舊對照.md)。
+以下是預設的舊流程（Collection + Items）。選用的 UploadSet 模式流程不同（每序列 1 個 UploadSet、每張照片 1 次請求、最後 `complete`），見 [docs/guides/平面上傳說明.md](docs/guides/平面上傳說明.md)。
 
 ```
 main.py
@@ -863,7 +863,7 @@ UploadSet 模式下，序列內只要有照片重試後仍上傳失敗，程式�
 - 交工案的 CSV：用預設的 `tms_csv`。
 - 其他 AI 辨識輸出或自行產生的資料：用 `standard`（JSONL）。可自訂序列、屬性、辨識框與模型名稱，時間必須帶時區。
 
-兩者的欄位差異與序列分組規則見 [docs/guides/上傳邏輯新舊對照.md](docs/guides/上傳邏輯新舊對照.md) 第四節與 `src/adapters/README.md`。
+兩者的欄位差異與序列分組規則見 [docs/guides/平面上傳說明.md](docs/guides/平面上傳說明.md) 第 8 節與 `src/adapters/README.md`。
 
 ### Q: 如何只上傳特定日期？
 
@@ -909,11 +909,13 @@ SPECIFIED_DATES=2025-08-29,2025-08-30,2025-09-01
 
 | 想知道 | 看 |
 |--------|----|
-| 舊流程與 UploadSet 的差異、各種情況怎麼處理、兩種輸入格式的區別 | [docs/guides/上傳邏輯新舊對照.md](docs/guides/上傳邏輯新舊對照.md) |
-| 舊流程每一步做什麼、設定開關、使用方式 | [docs/guides/上傳流程說明.md](docs/guides/上傳流程說明.md) |
+| 用網頁（Swagger）上傳照片，一步一步怎麼做 | [docs/guides/上傳API操作手冊.md](docs/guides/上傳API操作手冊.md) |
+| 每一支 API 實際會回什麼（真實的請求與輸出） | [docs/guides/上傳API範例教學.md](docs/guides/上傳API範例教學.md) |
+| 怎麼把上傳服務裝起來（Docker）、在測試機部署 | [docs/guides/Docker部署手冊.md](docs/guides/Docker部署手冊.md) |
+| 命令列平面上傳：每一步做什麼、舊流程與 UploadSet 的差異、兩種輸入格式 | [docs/guides/平面上傳說明.md](docs/guides/平面上傳說明.md) |
 | 兩種輸入格式的欄位規格 | [src/adapters/README.md](src/adapters/README.md) |
 | 各種上傳流程的流程圖與說明 | [docs/diagrams/README.md](docs/diagrams/README.md) |
-| 360 全景影像從匯出到上傳的完整操作 | [docs/guides/360影像上傳操作手冊.md](docs/guides/360影像上傳操作手冊.md) |
+| 命令列 360 全景：從匯出到上傳的完整操作 | [docs/guides/360影像上傳操作手冊.md](docs/guides/360影像上傳操作手冊.md) |
 | 某次正式機作業（升級、上傳、回填、實驗）的結果 | [docs/reports/](docs/reports/) |
 | 專案狀態與開發規範（給 Claude Code 與開發者） | [CLAUDE.md](CLAUDE.md) |
 
