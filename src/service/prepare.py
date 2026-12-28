@@ -162,6 +162,10 @@ def request_fingerprint(inputs: PrepareInputs, params: dict[str, Any]) -> str:
         "interval_sec": params.get("interval_sec"),
         "min_move_m": params.get("min_move_m"),
     }
+    # 影片檢查的覆蓋值只在有填時才納入指紋：沒填的請求指紋與加入這幾個欄位之前相同，既有的輸出資料夾仍可續跑
+    for key in ("expected_duration_sec", "duration_tolerance_sec", "expected_timecode"):
+        if params.get(key) is not None:
+            payload[key] = params[key]
     return hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
 
 

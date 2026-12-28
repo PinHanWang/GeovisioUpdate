@@ -141,6 +141,21 @@ class PanoPrepareIn(Strict):
     min_move_m: Optional[float] = Field(
         None, ge=0, allow_inf_nan=False, description="距離上一張不足這個公尺數就略過；不給則用模組預設"
     )
+    expected_duration_sec: Optional[float] = Field(
+        None, gt=0, le=86400, allow_inf_nan=False,
+        description=(
+            "選用：預期 `.mp4` 的總長度（秒）。不給就用這批 `.insv` 軌跡的時間跨度推算，"
+            "所以換任何影片都不必填；長度差很多（拿錯影片）仍會在抽幀前被擋下"
+        ),
+    )
+    duration_tolerance_sec: Optional[float] = Field(
+        None, gt=0, le=3600, allow_inf_nan=False,
+        description="選用：長度允許誤差（秒）。不給用 max(30 秒, 長度的 1%)",
+    )
+    expected_timecode: Optional[Annotated[str, StringConstraints(pattern=r"^\d{2}:\d{2}:\d{2}[:;]\d{2}$")]] = Field(
+        None,
+        description="選用：預期 `.mp4` 的起始 timecode（`HH:MM:SS:FF`）。不給就不檢查（timecode 無法由軌跡推算）",
+    )
     dry_run: bool = Field(True, description="預設 true：只列出將執行的步驟與前置檢查結果，不執行也不寫檔。要真正開始必須明確傳 false。")
 
 

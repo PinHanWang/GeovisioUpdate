@@ -152,6 +152,31 @@ class PrepareCase(unittest.TestCase):
         return ctx.exception
 
 
+class TestExpectedVideoValues(PrepareCase):
+    def argv(self, **overrides):
+        job = self.job(**overrides)
+        inputs = resolve_params(job.params, self.volume)
+        return build_prepare_argv(job, self.prefix, inputs, normalized_params(job.params))
+
+    def test_nothing_is_passed_when_not_given_so_the_cli_derives_it_from_the_track(self):
+        argv = self.argv()
+        self.assertFalse(any(a.startswith(("--expected-", "--duration-")) for a in argv))
+
+    def test_given_values_become_single_key_equals_value_arguments(self):
+        argv = self.argv(expected_duration_sec=3621.7, duration_tolerance_sec=5, expected_timecode="08:02:36:29")
+        self.assertIn("--expected-duration=3621.7", argv)
+        self.assertIn("--duration-tolerance=5.0", argv)
+        self.assertIn("--expected-timecode=08:02:36:29", argv)
+
+    def test_bad_values_are_rejected_by_the_execution_layer_too(self):
+        for bad in ({"expected_duration_sec": 0}, {"expected_duration_sec": -1}, {"expected_duration_sec": 90000},
+                    {"expected_duration_sec": float("inf")}, {"expected_duration_sec": "100"},
+                    {"duration_tolerance_sec": 0}, {"expected_timecode": "8:2:36"},
+                    {"expected_timecode": "--no-timecode-check"}, {"expected_timecode": 5}):
+            with self.subTest(bad=bad):
+                self.assertEqual(self.error_of(self.argv, **bad).code, VALIDATION_ERROR)
+
+
 class Recorder:
     def __init__(self):
         self.events: list[tuple[str, dict]] = []

@@ -260,6 +260,17 @@ class TestFingerprintAndFreeze(Base):
     def fp(self, **overrides):
         return prepare.request_fingerprint(self.inputs, {**self.PARAMS, **overrides})
 
+    def test_unset_video_check_values_do_not_change_the_fingerprint(self):
+        """沒填新欄位的請求，指紋要和加入這幾個欄位之前相同，既有的輸出資料夾才能續跑。"""
+        base = self.fp()
+        self.assertEqual(self.fp(expected_duration_sec=None, duration_tolerance_sec=None, expected_timecode=None), base)
+
+    def test_given_video_check_values_change_the_fingerprint(self):
+        base = self.fp()
+        for key, value in (("expected_duration_sec", 3621.7), ("duration_tolerance_sec", 5.0), ("expected_timecode", "08:02:36:29")):
+            with self.subTest(key=key):
+                self.assertNotEqual(self.fp(**{key: value}), base)
+
     def test_same_inputs_give_the_same_fingerprint_and_parameters_change_it(self):
         self.assertEqual(self.fp(), self.fp())
         for key, value in (("sequence_id", "s2"), ("sequence_title", "別的"), ("interval_sec", 2.0), ("min_move_m", 3.0)):
