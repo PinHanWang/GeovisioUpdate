@@ -448,6 +448,7 @@ video\專案A\20250527_105015_005_006.gpx          選用，只與內嵌 GPS 比
 | `409 PREPARE_OUTPUT_FROZEN` | 這個專案已凍結，不能重做。改用新的專案名稱 |
 | `409 PREPARE_PARAMS_MISMATCH` | 同一個專案名稱換了影片或參數。前處理的完成標記不記錄參數，續跑會混用舊資料，所以拒絕。改用新的專案名稱 |
 | `409 JOB_STATE_CONFLICT` | 這個專案已有進行中的前處理；`continue` 的任務不是停在方向確認的；或輸出資料夾已不在方向確認的狀態（被刪掉、重建，`details.problems` 會列出缺少什麼）。請重新開始前處理，看過新的檢查圖再確認 |
+| 任務 `failed`，`details.tail` 寫「抽幀前影片檢查失敗」「總長度不符」 | `.mp4` 的長度與 `.insv` 軌跡的時間跨度差超過 max(30 秒, 1%)：通常是少列了某個 `.insv`（一支 `.mp4` 對應多個 `.insv` 時要全部依序列入）、`.mp4` 被截短，或拿到別次錄影的檔案。補齊後用**同一個專案名稱與同一組請求**重送，會從 `extract` 繼續。要自己指定預期長度才填 `expected_duration_sec`（與 `duration_tolerance_sec`、`expected_timecode`） |
 | `409 PREPARE_PARAMS_MISMATCH`（沒有請求指紋） | 資料夾有前處理的完成標記但不是本服務產生的（例如用命令列跑到一半）。改用新的專案名稱 |
 | `422`（`sequence_id`、`sequence_title`） | `sequence_id` 不能以 `.` 或 `-` 開頭；`sequence_title` 不能以 `-` 開頭、不能含換行。`min_move_m`、`interval_sec` 不接受無限大或 NaN |
 | `422 GUARD_REJECTED`（`direction_confirmed`） | `continue` 必須明確傳 `true` |

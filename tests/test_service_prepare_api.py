@@ -132,12 +132,27 @@ class TestAuthAndValidation(PrepareApiCase):
             {"project": "../x"}, {"project": ""}, {"project": "a b"}, {"insv": []}, {"insv": ["a.insv"] * 9},
             {"sequence_id": "有中文"}, {"sequence_id": ""}, {"sequence_title": ""}, {"sequence_title": "x" * 201},
             {"interval_sec": 0}, {"interval_sec": 61}, {"min_move_m": -1},
+            {"expected_duration_sec": 0}, {"expected_duration_sec": -5}, {"expected_duration_sec": 86401},
+            {"duration_tolerance_sec": 0}, {"duration_tolerance_sec": 3601},
+            {"expected_timecode": "8:2:36"}, {"expected_timecode": "--no-timecode-check"}, {"expected_timecode": ""},
         )
         with TestClient(self.app) as client:
             for overrides in bad:
                 with self.subTest(overrides=overrides):
                     response = client.post(f"{P}/pano/prepare", json={**BODY, **overrides}, headers=HEADERS)
                     self.assertEqual(response.status_code, 422)
+
+    def test_video_check_values_are_optional_and_reach_the_job_when_given(self):
+        given = {"expected_duration_sec": 3621.7, "duration_tolerance_sec": 5, "expected_timecode": "08:02:36:29"}
+        with TestClient(self.app) as client:
+            plain = client.post(f"{P}/pano/prepare", json=BODY, headers=HEADERS)
+            self.assertEqual(plain.status_code, 202, plain.text)
+            detail = client.get(f"{P}/jobs/{plain.json()['job_id']}", headers=HEADERS).json()
+            self.assertTrue(all(detail["params"].get(key) is None for key in given))
+            response = client.post(f"{P}/pano/prepare", json={**BODY, **given}, headers={**HEADERS, "Idempotency-Key": "k-given"})
+            self.assertEqual(response.status_code, 202, response.text)
+            detail = client.get(f"{P}/jobs/{response.json()['job_id']}", headers=HEADERS).json()
+            self.assertEqual({key: detail["params"][key] for key in given}, given)
 
     def test_missing_project_and_files_are_404_with_what_is_available(self):
         with TestClient(self.app) as client:

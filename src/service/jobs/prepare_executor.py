@@ -37,8 +37,10 @@ logger = logging.getLogger(__name__)
 
 PREPARE_PARAMS = frozenset({
     "project", "insv", "mp4", "gpx", "sequence_id", "sequence_title",
-    "interval_sec", "min_move_m", "dry_run", "direction_confirmed",
+    "interval_sec", "min_move_m", "expected_duration_sec", "duration_tolerance_sec", "expected_timecode",
+    "dry_run", "direction_confirmed",
 })
+TIMECODE = re.compile(r"^\d{2}:\d{2}:\d{2}[:;]\d{2}$")
 # 前處理步驟的順序（與 src/video/prepare.py 一致）；用來整理「已完成的步驟」
 STEP_ORDER = ("telemetry", "select_frames", "extract", "geo_align", "embed_metadata", "convert_detections")
 SEQUENCE_ID = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$")  # 不可以 - 開頭
@@ -88,11 +90,17 @@ def normalized_params(params: dict[str, Any]) -> dict[str, Any]:
             VALIDATION_ERROR, "sequence_title 必須是 1 到 200 字、不含控制字元，且不能以 - 開頭", http_status=422
         )
     interval = _number(params, "interval_sec", minimum=0, maximum=60, exclusive=True)
+    timecode = params.get("expected_timecode")
+    if timecode is not None and (not isinstance(timecode, str) or TIMECODE.fullmatch(timecode) is None):
+        raise ServiceError(VALIDATION_ERROR, "expected_timecode 必須是 HH:MM:SS:FF 格式", http_status=422)
     return {
         "sequence_id": sequence_id,
         "sequence_title": title,
         "interval_sec": 1.0 if interval is None else interval,
         "min_move_m": _number(params, "min_move_m", minimum=0),
+        "expected_duration_sec": _number(params, "expected_duration_sec", minimum=0, maximum=86400, exclusive=True),
+        "duration_tolerance_sec": _number(params, "duration_tolerance_sec", minimum=0, maximum=3600, exclusive=True),
+        "expected_timecode": timecode,
     }
 
 
@@ -114,6 +122,12 @@ def build_prepare_argv(
         argv.append(f"--gpx={inputs.gpx}")
     if normalized["min_move_m"] is not None:
         argv.append(f"--min-move-m={normalized['min_move_m']}")
+    if normalized.get("expected_duration_sec") is not None:
+        argv.append(f"--expected-duration={normalized['expected_duration_sec']}")
+    if normalized.get("duration_tolerance_sec") is not None:
+        argv.append(f"--duration-tolerance={normalized['duration_tolerance_sec']}")
+    if normalized.get("expected_timecode") is not None:
+        argv.append(f"--expected-timecode={normalized['expected_timecode']}")
     if params.get("direction_confirmed"):
         argv.append("--direction-confirmed")
     if params.get("dry_run", True):

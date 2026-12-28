@@ -36,6 +36,10 @@ DEFAULT_EXPECTED_DURATION_SEC = 2347.76
 DEFAULT_DURATION_TOLERANCE_SEC = 1.0
 DEFAULT_EXPECTED_TIMECODE = "09:05:56:21"
 DEFAULT_PER_FRAME_TIMEOUT_SEC = 60.0
+# 由軌跡推算預期長度時的容許誤差：mp4 長度與 GPS 時間跨度只會差幾秒（頭尾沒有 GPS 定位），
+# 但拿錯影片會差很多（分鐘以上），所以取 max(30 秒, 跨度的 1%)
+TRACK_TOLERANCE_MIN_SEC = 30.0
+TRACK_TOLERANCE_RATIO = 0.01
 
 # 續跑用的完成紀錄：每張抽完追加一行（檔名＋簽名）。簽名變了（換影片、偏移、起點、抽幀參數）就視為未完成
 RESUME_LOG_NAME = ".extract_done.jsonl"
@@ -166,6 +170,23 @@ def parse_ffprobe_json(data: Dict[str, Any]) -> VideoProbeInfo:
         nb_frames=nb_frames,
         timecode=timecode,
     )
+
+
+def track_duration_sec(track_csv: Path) -> float:
+    """軌跡（telemetry 的 track.csv）的時間跨度（秒）：最晚與最早 utc_time 的差。
+
+    預期長度不再寫死某一支範例影片的數字，改由這批資料自己的軌跡推算；
+    拿錯影片（長度差很多）仍會被擋下。讀不到至少兩筆有效時間就拋 ValueError。
+    """
+    stamps: List[datetime.datetime] = []
+    with open(track_csv, "r", encoding="utf-8-sig", newline="") as handle:
+        for row in csv.DictReader(handle):
+            raw = (row.get("utc_time") or "").strip()
+            if raw:
+                stamps.append(parse_utc_timestamp(raw))
+    if len(stamps) < 2:
+        raise ValueError(f"軌跡檔少於兩筆有效時間，無法推算影片長度: {track_csv}")
+    return (max(stamps) - min(stamps)).total_seconds()
 
 
 def validate_mp4_before_extract(
@@ -746,10 +767,20 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         help=f"覆蓋預期影片長度秒數（預設 {DEFAULT_EXPECTED_DURATION_SEC} 秒，覆蓋會記錄於清單）",
     )
     parser.add_argument(
+        "--expected-duration-from-track",
+        default=None,
+        metavar="TRACK_CSV",
+        help=(
+            "用軌跡檔（telemetry 的 track.csv）的時間跨度當預期影片長度，不使用寫死的範例值；"
+            f"未指定 --duration-tolerance 時容許誤差取 max({TRACK_TOLERANCE_MIN_SEC:.0f} 秒, 跨度的 "
+            f"{TRACK_TOLERANCE_RATIO * 100:.0f}%%)。不能與 --expected-duration 並用"
+        ),
+    )
+    parser.add_argument(
         "--duration-tolerance",
         type=float,
-        default=DEFAULT_DURATION_TOLERANCE_SEC,
-        help=f"總長度允許誤差秒數（預設 ±{DEFAULT_DURATION_TOLERANCE_SEC} 秒）",
+        default=None,
+        help=f"總長度允許誤差秒數（預設 ±{DEFAULT_DURATION_TOLERANCE_SEC} 秒；搭配 --expected-duration-from-track 時見該參數說明）",
     )
     parser.add_argument(
         "--expected-timecode",
@@ -794,8 +825,22 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print("錯誤: 未指定 --out 且 Settings.VIDEO_PREP_OUTPUT_DIR 為空", file=sys.stderr)
         return 2
 
+    if args.expected_duration is not None and args.expected_duration_from_track:
+        print("錯誤: --expected-duration 與 --expected-duration-from-track 不能並用", file=sys.stderr)
+        return 2
     duration_overridden = args.expected_duration is not None
     expected_duration = args.expected_duration if duration_overridden else DEFAULT_EXPECTED_DURATION_SEC
+    duration_tolerance = args.duration_tolerance if args.duration_tolerance is not None else DEFAULT_DURATION_TOLERANCE_SEC
+    if args.expected_duration_from_track:
+        try:
+            expected_duration = track_duration_sec(Path(args.expected_duration_from_track))
+        except (OSError, ValueError) as exc:
+            print(f"錯誤: 無法由軌跡推算預期影片長度: {exc}", file=sys.stderr)
+            return 2
+        duration_overridden = True
+        if args.duration_tolerance is None:
+            duration_tolerance = max(TRACK_TOLERANCE_MIN_SEC, expected_duration * TRACK_TOLERANCE_RATIO)
+        print(f"預期影片長度由軌跡推算: {expected_duration:.2f} ± {duration_tolerance:.2f} 秒")
 
     timecode_overridden = (args.expected_timecode is not None) or bool(args.no_timecode_check)
     expected_timecode = args.expected_timecode if args.expected_timecode is not None else DEFAULT_EXPECTED_TIMECODE
@@ -811,7 +856,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             count=args.count,
             interval_sec=args.interval,
             expected_duration_sec=expected_duration,
-            duration_tolerance_sec=args.duration_tolerance,
+            duration_tolerance_sec=duration_tolerance,
             check_timecode=check_tc,
             expected_timecode=expected_timecode,
             per_frame_timeout_sec=args.per_frame_timeout,
