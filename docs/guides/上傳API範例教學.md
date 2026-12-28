@@ -1,27 +1,37 @@
-# 上傳 API 範例教學：用一組真實的 360 資料走完全部流程
+# 上傳 API 範例教學：跟著一組真實資料，走完每一支 API
 
-> 這份教學**用一組真實的 360 影片實際跑過**，每一支端點的輸出都是 2026-12-28 在 61.2 測試容器上實際取得的結果（長的清單與日誌已節錄，標示「略」）。
-> 完整參數與錯誤碼見 [上傳API操作手冊.md](上傳API操作手冊.md)；部署見 [Docker部署手冊.md](Docker部署手冊.md)。
+> 這份教學用**一組真正的 360 影片**，把上傳 API 從頭到尾實際跑過一遍，並記錄每一支 API 的**請求**與**真實輸出**。你可以照著做，也可以拿自己的輸出來對照。
+> 輸出是 2026-12-28 在 61.2 測試容器上取得的結果；太長的清單與日誌已經節錄，標示「略」。
+> 想先搞懂觀念，請看 [上傳API操作手冊](上傳API操作手冊.md)（含錯誤碼與 31 支 API 速查）；服務還沒裝好，請看 [Docker部署手冊](Docker部署手冊.md)。
+
+## 這份教學怎麼用
+
+| 步驟 | 做什麼 | 會不會寫入 |
+|---|---|---|
+| 第 1 到 2 步 | 確認服務狀態、看有哪些資料 | 不會（只讀） |
+| 第 3 步 | 360 前處理：把影片變成全景照片 | 只寫 `output/prepare/`，不會連線 GeoVisio |
+| 第 4 步 | 查任務、取消與接續 | 不會 |
+| 第 5 到 7 步 | 360 上傳與其他操作的**預演**、平面上傳、護欄 | 不會（預演不寫入） |
+| 第 8 步 | **真正上傳**到正式環境，並逐張驗證 | **會**，請先取得負責人同意 |
 
 ## 範例資料
 
 | 項目 | 內容 |
 |---|---|
 | 專案名稱 | `測試專案2` |
-| 原始影片 | 3 個 `.insv`（`VID_20250527_094651_00_001.insv`、`_002`、`_003`）＋ 1 支 Studio 匯出的整段 `.mp4`（`20250527_094651_001_003.mp4`，約 57 GB，3621.7 秒） |
-| 放置位置 | 61.2 的 `F:\geovisio_volume\video\測試專案2\` |
+| 原始影片 | 3 個 `.insv`（`VID_20250527_094651_00_001.insv`、`_002`、`_003`）加 1 支 Studio 匯出的整段 `.mp4`（`20250527_094651_001_003.mp4`，約 57 GB，長 3621.7 秒） |
+| 放在哪裡 | 61.2 的 `F:\geovisio_volume\video\測試專案2\` |
 | 抽幀間隔 | 1 秒，共 2309 張 |
-| 實跑耗時 | 抽幀約 38 分鐘（容器內約每張 1 秒）、嵌入中繼資料約 6 分鐘 |
+| 實際耗時 | 抽幀約 38 分鐘（容器內每張約 1 秒）、寫入中繼資料約 6 分鐘、上傳約 3 小時 |
 | 這一組的任務 | 前處理 `job_20261228T024248Z_62abe213`、確認方向 `job_20261228T033150Z_2f3b2423`、上傳預演 `job_20261228T033905Z_edd85531` |
-
-**這份教學不會真的上傳**：所有「上傳、補寫、修正、公開」都只做預演（`dry_run: true`，預設值）。要真正寫入正式庫需要你另外決定參數與取得同意，見最後一節。
+| 最後在正式環境的序列 | `7de08435-1661-4bd3-9b03-7332ad09a4d3`，標題 `__test_360_前處理測試二` |
 
 ## 怎麼呼叫
 
-三種方式，擇一：
+三種方式，選一種：
 
-1. **Swagger（最簡單）**：瀏覽器開 `http://<主機>:<埠>/docs`，右上角 **Authorize** 貼上金鑰，每支端點都有 **Try it out**。
-2. **curl**：`curl -s -H "X-API-Key: <金鑰>" "http://<主機>:<埠>/api/v1/ready"`。Windows 上網址或內容含中文時，用 Git Bash 或 PowerShell 的 `curl` 容易被編碼弄壞（會回 404 且訊息是亂碼），請改用 Swagger 或 Python。
+1. **Swagger（最簡單）**：瀏覽器開 `http://<主機>:<埠>/docs`，按右上角 **Authorize** 貼上金鑰，每一支 API 都有 **Try it out** 按鈕。
+2. **curl**：`curl -s -H "X-API-Key: <金鑰>" "http://<主機>:<埠>/api/v1/ready"`。在 Windows 上，網址或內容有中文時，Git Bash 或 PowerShell 的 `curl` 容易把中文弄壞（會回 404，訊息是亂碼），請改用 Swagger 或 Python。
 3. **Python**：
 
 ```python
@@ -35,13 +45,78 @@ def call(method, path, body=None, key="<金鑰>"):
         return r.status, json.loads(r.read())
 ```
 
-下面每一節只寫「請求」與「輸出」。**所有請求都要帶標頭 `X-API-Key`**（只有 `/health` 免金鑰），為了版面省略不重複寫。
+下面每一節只寫「請求」與「輸出」。**所有請求都要帶 `X-API-Key` 標頭**（只有 `/health` 不用），為了版面簡潔，就不重複寫了。
 
-**三個重要觀念：**
+**先記住四件事：**
 
-1. **寫入類請求一律回 `202` 與 `job_id`**，要再用 `GET /jobs/{job_id}` 查結果。
-2. **`dry_run` 預設是 `true`**，只預覽、不寫入。
-3. **`Idempotency-Key` 標頭**：同一個金鑰、同樣內容重送，會回同一個 `job_id`，不會建立第二個任務；同金鑰但內容不同回 `409`。網路逾時時可以放心重送。
+1. **會寫入的請求，一律先回 `202` 與一個 `job_id`**，工作在背景進行。你再用 `GET /jobs/{job_id}` 查結果。
+2. **`dry_run` 預設是 `true`**，也就是只預覽、不寫入。要真的做，必須自己改成 `false`。
+3. **`Idempotency-Key` 標頭是「防止重複送出」**：同一個 key、同樣的內容再送一次，會回同一個 `job_id`，不會多建一個任務；同一個 key 但內容不同，會回 `409`。網路逾時、不確定有沒有送成功時，用同一個 key 重送就好。
+4. **護欄**是系統內建的安全限制，用來擋下危險的請求（例如寫到錯的伺服器、一次傳太多張）。**請求無法放寬護欄**。**凍結**是前處理完成後，把照片與 `records.jsonl` 鎖定，之後不能再重做，避免已經上傳的資料被改掉。
+
+## 目錄
+
+- [這份教學怎麼用](#這份教學怎麼用)
+- [範例資料](#範例資料)
+- [怎麼呼叫](#怎麼呼叫)
+- [第 1 步：確認服務狀態（5 支）](#第-1-步確認服務狀態5-支)
+  - [`GET /health` 健康檢查（免金鑰）](#get-health-健康檢查免金鑰)
+  - [`GET /ready` 就緒檢查](#get-ready-就緒檢查)
+  - [`GET /config` 生效設定與護欄](#get-config-生效設定與護欄)
+  - [`GET /mounts` 掛載點與資料夾結構](#get-mounts-掛載點與資料夾結構)
+  - [`GET /geovisio/status` 連線狀態](#get-geovisiostatus-連線狀態)
+- [第 2 步：看有哪些資料（4 支）](#第-2-步看有哪些資料4-支)
+  - [`GET /files` 唯讀瀏覽（根）](#get-files-唯讀瀏覽根)
+  - [`GET /files?path=video` 看有哪些影片專案](#get-filespathvideo-看有哪些影片專案)
+  - [`GET /files?path=video/測試專案2` 看專案裡的檔案](#get-filespathvideo測試專案2-看專案裡的檔案)
+  - [`GET /files` 被拒絕的路徑](#get-files-被拒絕的路徑)
+  - [`GET /batches` 列出批次](#get-batches-列出批次)
+  - [`GET /batches/{kind}/{name}` 單一批次詳情](#get-batcheskindname-單一批次詳情)
+- [第 3 步：360 前處理（影片 → 全景照片，4 支）](#第-3-步360-前處理影片--全景照片4-支)
+  - [`POST /pano/prepare` 開始前處理（預演，預設）](#post-panoprepare-開始前處理預演預設)
+  - [真實的前處理任務（`job_20261228T024248Z_62abe213`）](#真實的前處理任務job_20261228t024248z_62abe213)
+  - [`GET /pano/prepare/{project}/direction-check` 列出方向檢查圖](#get-panoprepareprojectdirection-check-列出方向檢查圖)
+  - [`GET /pano/prepare/{project}/direction-check/{name}` 取得單張檢查圖](#get-panoprepareprojectdirection-checkname-取得單張檢查圖)
+  - [`POST /pano/prepare/{job_id}/continue` 確認方向，繼續](#post-panopreparejob_idcontinue-確認方向繼續)
+  - [`POST /pano/prepare/{job_id}/continue` 對已完成的任務再呼叫](#post-panopreparejob_idcontinue-對已完成的任務再呼叫)
+  - [`POST /pano/prepare/{job_id}/continue` 沒有確認](#post-panopreparejob_idcontinue-沒有確認)
+- [第 4 步：查任務（8 支）](#第-4-步查任務8-支)
+  - [`GET /jobs` 任務列表（由新到舊）](#get-jobs-任務列表由新到舊)
+  - [`GET /jobs/{job_id}` 任務詳情](#get-jobsjob_id-任務詳情)
+  - [`GET /jobs/{job_id}/events` 進度事件](#get-jobsjob_idevents-進度事件)
+  - [`GET /jobs/{job_id}/logs` 日誌尾端（純文字）](#get-jobsjob_idlogs-日誌尾端純文字)
+  - [`GET /jobs/{job_id}/artifacts` 列出產出檔案](#get-jobsjob_idartifacts-列出產出檔案)
+  - [`GET /jobs/{job_id}/artifacts/{name}` 下載單一產出檔案](#get-jobsjob_idartifactsname-下載單一產出檔案)
+  - [`POST /jobs/{job_id}/cancel` 取消任務](#post-jobsjob_idcancel-取消任務)
+  - [`POST /jobs/{job_id}/resume` 接續被中斷、失敗或取消的任務](#post-jobsjob_idresume-接續被中斷失敗或取消的任務)
+  - [`POST /jobs/{job_id}/cancel` 對已結束的任務](#post-jobsjob_idcancel-對已結束的任務)
+- [第 5 步：360 上傳（預演，6 支）](#第-5-步360-上傳預演6-支)
+  - [`POST /batches/validate` 預檢](#post-batchesvalidate-預檢)
+  - [`POST /pano/uploads` 360 上傳（預演）](#post-panouploads-360-上傳預演)
+  - [`POST /pano/annotate` 補寫辨識框（預演）](#post-panoannotate-補寫辨識框預演)
+  - [`POST /pano/heading` 修正方位角（預演）](#post-panoheading-修正方位角預演)
+  - [`POST /pano/visibility` 設定序列可見度（預演）](#post-panovisibility-設定序列可見度預演)
+  - [`POST /pano/verify` 逐張驗證（只發 GET）](#post-panoverify-逐張驗證只發-get)
+  - [`GET /pano/collections` 本機登記的 360 序列](#get-panocollections-本機登記的-360-序列)
+- [第 6 步：平面上傳（4 支）](#第-6-步平面上傳4-支)
+  - [`POST /tms/uploads` 交工 CSV 上傳](#post-tmsuploads-交工-csv-上傳)
+  - [`POST /tms/backfills` 交工：回填屬性](#post-tmsbackfills-交工回填屬性)
+  - [`POST /standard/uploads` 標準 JSONL 上傳](#post-standarduploads-標準-jsonl-上傳)
+  - [`POST /standard/backfills` 標準：回填屬性](#post-standardbackfills-標準回填屬性)
+- [第 7 步：真正上傳會被護欄擋下（實際輸出）](#第-7-步真正上傳會被護欄擋下實際輸出)
+  - [缺 `confirm_target`](#缺-confirm_target)
+  - [缺 `title_prefix`](#缺-title_prefix)
+  - [埠不在白名單](#埠不在白名單)
+  - [超過單次上限](#超過單次上限)
+  - [未知欄位（護欄不可由請求放寬）](#未知欄位護欄不可由請求放寬)
+- [第 8 步：真正上傳到正式環境，並逐張驗證](#第-8-步真正上傳到正式環境並逐張驗證)
+  - [8.1 先只上傳 5 張（`limit: 5`）](#81-先只上傳-5-張limit-5)
+  - [8.2 驗證這 5 張（只發 GET，不寫入）](#82-驗證這-5-張只發-get不寫入)
+  - [8.3 接續上傳其餘的照片：重送同一個請求](#83-接續上傳其餘的照片重送同一個請求)
+  - [8.4 全部傳完後，再驗證一次](#84-全部傳完後再驗證一次)
+  - [8.5 方位角有幾張不符，怎麼辦？](#85-方位角有幾張不符怎麼辦)
+  - [8.6 要把這批序列刪掉怎麼辦？](#86-要把這批序列刪掉怎麼辦)
+- [還想知道更多](#還想知道更多)
 
 
 ## 第 1 步：確認服務狀態（5 支）
@@ -123,12 +198,12 @@ GET /api/v1/config
   "app": {
     "environment": {
       "geovisio_url": "http://192.168.61.1:3000",
-      "enable_auth": false,
-      "api_token": "",
+      "enable_auth": true,
+      "api_token": "***",
       "csv_folder_path": null,
       "csv_file_path": null,
       "image_base_path": null,
-      "database_url": null,
+      "database_url": "postgresql://***:***@192.168.61.1:5446/geovisio",
       "discord_bot_token": "",
       "discord_channel_id": null
     },
@@ -348,10 +423,13 @@ GET /api/v1/geovisio/status
     "status": 200
   },
   "auth": {
-    "checked": false
+    "checked": true,
+    "valid": true,
+    "status": 200
   },
   "database": {
-    "checked": false
+    "checked": true,
+    "reachable": true
   }
 }
 ```
@@ -573,7 +651,7 @@ Idempotency-Key: tutorial-prepare-001
 
 ```json
 {
-  "job_id": "job_20261228T035048Z_a8f2936d",
+  "job_id": "job_20261228T073929Z_a5060d3b",
   "type": "pano_prepare",
   "status": "running",
   "dry_run": true,
@@ -591,7 +669,7 @@ Idempotency-Key: tutorial-prepare-001
     "output_dir": "/volume/output/prepare/測試專案2",
     "host_output_dir": "F:/geovisio_volume\\output\\prepare\\測試專案2"
   },
-  "status_url": "/api/v1/jobs/job_20261228T035048Z_a8f2936d"
+  "status_url": "/api/v1/jobs/job_20261228T073929Z_a5060d3b"
 }
 ```
 
@@ -642,7 +720,7 @@ Idempotency-Key: tutorial-prepare-001
 }
 ```
 
-這個專案已經跑完並凍結，所以 `preflight.frozen` 是 `true`。**專案已凍結時，真正執行（`dry_run: false`）會被回絕為 `409 PREPARE_OUTPUT_FROZEN`**，需要重做請改用新的專案名稱（本教學沒有實際送出這個請求，避免動到已凍結的資料）。同專案名稱換了影片或參數則回 `409 PREPARE_PARAMS_MISMATCH`。
+這個專案已經跑完前處理並凍結，所以 `preflight.frozen` 是 `true`，`preflight.request` 是 `match`（和先前的請求一樣）。**專案已凍結時，真正執行（`dry_run: false`）會被回絕為 `409 PREPARE_OUTPUT_FROZEN`**，需要重做請改用新的專案名稱（本教學沒有實際送出這個請求，避免動到已凍結的資料）。同專案名稱換了影片或參數則回 `409 PREPARE_PARAMS_MISMATCH`。
 
 ### 真實的前處理任務（`job_20261228T024248Z_62abe213`）
 
@@ -790,7 +868,7 @@ GET /api/v1/pano/prepare/測試專案2/direction-check/pair1_a_front.jpg
 
 ### `POST /pano/prepare/{job_id}/continue` 確認方向，繼續
 
-**只有你看過圖、確認「畫面中央是車頭」之後才呼叫。** 沒有任何欄位能略過這一步，`direction_confirmed` 必須明確傳 `true`。它會建立新任務，做 `embed_metadata`（把 GPS、拍攝時間、方位角與全景標記寫進每張 JPG，並產出 `records.jsonl`），最後**凍結**（記錄每個檔案的 SHA-256 到 `SHA256SUMS.txt`）。
+**只有你看過圖、確認「畫面中央是車頭」之後才呼叫。** 沒有任何欄位能略過這一步，`direction_confirmed` 必須明確傳 `true`。它會建立新任務，做 `embed_metadata`（把 GPS、拍攝時間、方位角與全景標記寫進每張 JPG，並產出 `records.jsonl`），最後**凍結**（把每個檔案的 SHA-256 檢查碼記到 `SHA256SUMS.txt`，之後檔案被改過就看得出來；凍結後不能重做）。
 
 **請求**
 
@@ -940,7 +1018,7 @@ GET /api/v1/jobs?limit=3
 {
   "items": [
     {
-      "id": "job_20261228T035048Z_a8f2936d",
+      "id": "job_20261228T073929Z_a5060d3b",
       "type": "pano_prepare",
       "status": "succeeded",
       "params": {
@@ -971,9 +1049,9 @@ GET /api/v1/jobs?limit=3
         "output_dir": "/volume/output/prepare/測試專案2",
         "host_output_dir": "F:/geovisio_volume\\output\\prepare\\測試專案2"
       },
-      "created_at": "2026-12-28T03:50:48+00:00",
-      "started_at": "2026-12-28T03:50:48+00:00",
-      "finished_at": "2026-12-28T03:50:48+00:00",
+      "created_at": "2026-12-28T07:39:29+00:00",
+      "started_at": "2026-12-28T07:39:29+00:00",
+      "finished_at": "2026-12-28T07:39:29+00:00",
       "progress": {
         "total_sequences": 0,
         "done_sequences": 0,
@@ -1036,47 +1114,13 @@ GET /api/v1/jobs?limit=3
           "[略過] embed_metadata（已完成；要重做請加 --force）",
           "[預覽] 凍結：記錄 pano_out 內 JSONL 與 JPG 的 SHA-256 → SHA256SUMS.txt"
         ],
-        "output_log": "/volume/state/jobs/job_20261228T035048Z_a8f2936d/artifacts/prepare_cli_output.log"
+        "output_log": "/volume/state/jobs/job_20261228T073929Z_a5060d3b/artifacts/prepare_cli_output.log"
       },
       "error": null,
       "resumed_from": null
     },
     {
-      "id": "job_20261228T035025Z_fb7d27ed",
-      "type": "pano_upload",
-      "status": "cancelled",
-      "params": {
-        "batch": "測試專案2",
-        "limit": 100,
-        "concurrency": 1,
-        "dry_run": true
-      },
-      "resolved": {
-        "kind": "pano",
-        "batch": "測試專案2",
-        "input": "/volume/output/prepare/測試專案2/pano_out",
-        "images": "/volume/output/prepare/測試專案2/pano_out"
-      },
-      "created_at": "2026-12-28T03:50:25+00:00",
-      "started_at": "2026-12-28T03:50:25+00:00",
-      "finished_at": "2026-12-28T03:50:25+00:00",
-      "progress": {
-        "total_sequences": 0,
-        "done_sequences": 0,
-        "failed_sequences": 0,
-        "current_sequence": null,
-        "total_pictures": null,
-        "done_pictures": null
-      },
-      "result": null,
-      "error": {
-        "code": "CANCELLED",
-        "message": "任務已被取消"
-      },
-      "resumed_from": null
-    },
-    {
-      "id": "job_20261228T034829Z_d076c569",
+      "id": "job_20261228T073828Z_75643b37",
       "type": "pano_verify",
       "status": "failed",
       "params": {
@@ -1091,9 +1135,9 @@ GET /api/v1/jobs?limit=3
         "input": "/volume/output/prepare/測試專案2/pano_out",
         "images": null
       },
-      "created_at": "2026-12-28T03:48:29+00:00",
-      "started_at": "2026-12-28T03:48:29+00:00",
-      "finished_at": "2026-12-28T03:48:30+00:00",
+      "created_at": "2026-12-28T07:38:28+00:00",
+      "started_at": "2026-12-28T07:38:28+00:00",
+      "finished_at": "2026-12-28T07:38:29+00:00",
       "progress": {
         "total_sequences": 0,
         "done_sequences": 0,
@@ -1115,9 +1159,52 @@ GET /api/v1/jobs?limit=3
         }
       },
       "resumed_from": null
+    },
+    {
+      "id": "job_20261228T073824Z_0e49e877",
+      "type": "pano_visibility",
+      "status": "succeeded",
+      "params": {
+        "batch": "測試專案2",
+        "dry_run": true,
+        "visible": "false",
+        "confirm_publish": false
+      },
+      "resolved": {
+        "kind": "pano",
+        "batch": "測試專案2",
+        "input": "/volume/output/prepare/測試專案2/pano_out",
+        "images": null
+      },
+      "created_at": "2026-12-28T07:38:24+00:00",
+      "started_at": "2026-12-28T07:38:24+00:00",
+      "finished_at": "2026-12-28T07:38:27+00:00",
+      "progress": {
+        "total_sequences": 0,
+        "done_sequences": 0,
+        "failed_sequences": 0,
+        "current_sequence": null,
+        "total_pictures": null,
+        "done_pictures": null
+      },
+      "result": {
+        "dry_run": true,
+        "exit_code": 0,
+        "tail": [
+          "…（前面 24 行略）",
+          "序列清單與寫入前完整標題保護目標（非 dry-run 須與伺服器標題完全相符）：",
+          "  1. sequence_id=test-prepare-002 | 預期完整標題='__test_360_前處理測試二' | collection_id=7de08435-1661-4bd3-9b03-7332ad09a4d3 | 註冊表=命中",
+          "--------------------------------------------------------------------------------",
+          "預定執行動作：對上述 1 個序列送 PATCH /api/collections/{cid} body={'visible': 'false'} 並 GET 確認",
+          "================================================================================"
+        ],
+        "output_log": "/volume/state/jobs/job_20261228T073824Z_0e49e877/artifacts/pano_cli_output.log"
+      },
+      "error": null,
+      "resumed_from": null
     }
   ],
-  "next_cursor": "job_20261228T034829Z_d076c569"
+  "next_cursor": "job_20261228T073824Z_0e49e877"
 }
 ```
 
@@ -1303,7 +1390,7 @@ GET /api/v1/jobs/job_20261228T033150Z_2f3b2423/artifacts/prepare_cli_output.log
 **請求**
 
 ```http
-POST /api/v1/jobs/job_20261228T035050Z_54240af4/cancel
+POST /api/v1/jobs/job_20261228T073931Z_1af970e5/cancel
 
 {}
 ```
@@ -1312,7 +1399,7 @@ POST /api/v1/jobs/job_20261228T035050Z_54240af4/cancel
 
 ```json
 {
-  "id": "job_20261228T035050Z_54240af4",
+  "id": "job_20261228T073931Z_1af970e5",
   "type": "pano_upload",
   "status": "running",
   "params": {
@@ -1327,8 +1414,8 @@ POST /api/v1/jobs/job_20261228T035050Z_54240af4/cancel
     "input": "/volume/output/prepare/測試專案2/pano_out",
     "images": "/volume/output/prepare/測試專案2/pano_out"
   },
-  "created_at": "2026-12-28T03:50:50+00:00",
-  "started_at": "2026-12-28T03:50:50+00:00",
+  "created_at": "2026-12-28T07:39:31+00:00",
+  "started_at": "2026-12-28T07:39:31+00:00",
   "finished_at": null,
   "progress": {
     "total_sequences": 0,
@@ -1355,7 +1442,7 @@ POST /api/v1/jobs/job_20261228T035050Z_54240af4/cancel
 **請求**
 
 ```http
-POST /api/v1/jobs/job_20261228T035050Z_54240af4/resume
+POST /api/v1/jobs/job_20261228T073931Z_1af970e5/resume
 Idempotency-Key: tutorial-resume
 
 {}
@@ -1365,7 +1452,7 @@ Idempotency-Key: tutorial-resume
 
 ```json
 {
-  "job_id": "job_20261228T035050Z_4f291a7f",
+  "job_id": "job_20261228T073931Z_1d98bfaa",
   "type": "pano_upload",
   "status": "running",
   "dry_run": true,
@@ -1375,7 +1462,7 @@ Idempotency-Key: tutorial-resume
     "input": "/volume/output/prepare/測試專案2/pano_out",
     "images": "/volume/output/prepare/測試專案2/pano_out"
   },
-  "status_url": "/api/v1/jobs/job_20261228T035050Z_4f291a7f"
+  "status_url": "/api/v1/jobs/job_20261228T073931Z_1d98bfaa"
 }
 ```
 
@@ -1464,7 +1551,7 @@ Idempotency-Key: tutorial-upload-dry
 
 ```json
 {
-  "job_id": "job_20261228T035102Z_19b4e61d",
+  "job_id": "job_20261228T073941Z_d13e28c8",
   "type": "pano_upload",
   "status": "running",
   "dry_run": true,
@@ -1474,7 +1561,7 @@ Idempotency-Key: tutorial-upload-dry
     "input": "/volume/output/prepare/測試專案2/pano_out",
     "images": "/volume/output/prepare/測試專案2/pano_out"
   },
-  "status_url": "/api/v1/jobs/job_20261228T035102Z_19b4e61d"
+  "status_url": "/api/v1/jobs/job_20261228T073941Z_d13e28c8"
 }
 ```
 
@@ -1488,17 +1575,17 @@ Idempotency-Key: tutorial-upload-dry
     "exit_code": 0,
     "tail": [
       "…（前面 25 行略）",
-      "  [97] keyname=20250527015128010_000000097 | 上傳前檢查: 通過 | 辨識框數量: 0 個",
-      "  [98] keyname=20250527015129011_000000098 | 上傳前檢查: 通過 | 辨識框數量: 0 個",
-      "  [99] keyname=20250527015130012_000000099 | 上傳前檢查: 通過 | 辨識框數量: 0 個",
-      "  [100] keyname=20250527015131013_000000100 | 上傳前檢查: 通過 | 辨識框數量: 0 個",
+      "  [PASS]  續傳狀態檔資料夾 (PANO_STATE_DIR): 通過 (/volume/state/pano)",
+      "  [PASS]  受保護序列與序列註冊表: 通過 | 受保護清單(前8碼)=['a581d3fe', 'f5b47c7f'] | 本次序列=test-prepare-002->7de08435-1661-4bd3-9b03-7332ad09a4d3 (註冊表命中)",
+      "--------------------------------------------------------------------------------",
+      "前 3 張預定上傳表單欄位、圖檔 2:1 尺寸檢查、上傳前中繼資料檢查與辨識框預覽（不含檔案內容與 token）：",
       "================================================================================"
     ]
   }
 }
 ```
 
-**預演的輸出裡有一段護欄檢查**，每一項標示 `[PASS]` 或 `[BLOCK]`：目標網址與埠、`--confirm-target` 確認、標題前綴、單次張數上限、並發上限、狀態資料夾、受保護序列。預演時 `[BLOCK]` 是正常的（例如還沒填 `confirm_target`）；**真正執行時任何一項 `[BLOCK]` 都會被擋下**。
+**預演的輸出裡有一段護欄檢查**，每一項標示 `[PASS]` 或 `[BLOCK]`：目標網址與埠、`--confirm-target` 確認、標題前綴、單次張數上限、並發上限、狀態資料夾、受保護序列。預演時 `[BLOCK]` 是正常的（例如還沒填 `confirm_target`）；**真正執行時任何一項 `[BLOCK]` 都會被擋下**。這份輸出是在第 8 步上傳完成**之後**重新預演的，所以「受保護序列與序列註冊表」那一行顯示「註冊表命中」：系統認得這個序列已經上傳過了。
 
 ### `POST /pano/annotate` 補寫辨識框（預演）
 
@@ -1519,7 +1606,7 @@ Idempotency-Key: tutorial-annotate
 
 ```json
 {
-  "job_id": "job_20261228T035108Z_4180c357",
+  "job_id": "job_20261228T073945Z_8ab6984f",
   "type": "pano_annotate",
   "status": "failed",
   "dry_run": true,
@@ -1529,7 +1616,7 @@ Idempotency-Key: tutorial-annotate
     "input": "/volume/output/prepare/測試專案2/pano_out",
     "images": null
   },
-  "status_url": "/api/v1/jobs/job_20261228T035108Z_4180c357"
+  "status_url": "/api/v1/jobs/job_20261228T073945Z_8ab6984f"
 }
 ```
 
@@ -1569,7 +1656,7 @@ Idempotency-Key: tutorial-heading
 
 ```json
 {
-  "job_id": "job_20261228T035109Z_eb946c48",
+  "job_id": "job_20261228T073945Z_7db108b9",
   "type": "pano_heading",
   "status": "running",
   "dry_run": true,
@@ -1579,19 +1666,19 @@ Idempotency-Key: tutorial-heading
     "input": "/volume/output/prepare/測試專案2/pano_out",
     "images": null
   },
-  "status_url": "/api/v1/jobs/job_20261228T035109Z_eb946c48"
+  "status_url": "/api/v1/jobs/job_20261228T073945Z_7db108b9"
 }
 ```
 
-任務完成，結果的 `result.dry_run` 為 `true`；預覽內容（因為還沒上傳，照片「未於狀態檔定位」，所以只列出預定的目標方位角）：
+任務完成，結果的 `result.dry_run` 為 `true`。預覽會列出每一張照片在 GeoVisio 上的 ID（`pid`）與預定修正成的目標方位角（只列前 10 張，其餘略）：
 
 ```text
-  [5] keyname=20250527014658007_000000005 | 未於狀態檔定位 | 目標 heading=60 (原始=60.0, 容差=1.0°)
-  [6] keyname=20250527014701010_000000006 | 未於狀態檔定位 | 目標 heading=60 (原始=60.0, 容差=1.0°)
-  [7] keyname=20250527014703012_000000007 | 未於狀態檔定位 | 目標 heading=60 (原始=60.0, 容差=1.0°)
-  [8] keyname=20250527014704013_000000008 | 未於狀態檔定位 | 目標 heading=60 (原始=60.0, 容差=1.0°)
-  [9] keyname=20250527014705014_000000009 | 未於狀態檔定位 | 目標 heading=60 (原始=60.0, 容差=1.0°)
-  [10] keyname=20250527014706015_000000010 | 未於狀態檔定位 | 目標 heading=60 (原始=60.0, 容差=1.0°)
+  [5] keyname=20250527014658007_000000005 | cid=7de08435-1661-4bd3-9b03-7332ad09a4d3, pid=f3f2b0f0-3d72-4cb3-9d0c-0aa6e25d35a5 | 目標 heading=60 (原始=60.0, 容差=1.0°)
+  [6] keyname=20250527014701010_000000006 | cid=7de08435-1661-4bd3-9b03-7332ad09a4d3, pid=72dddf3f-ee4a-4a54-b96e-d065bf3936e8 | 目標 heading=60 (原始=60.0, 容差=1.0°)
+  [7] keyname=20250527014703012_000000007 | cid=7de08435-1661-4bd3-9b03-7332ad09a4d3, pid=bda03010-1b04-459a-bf57-887733877760 | 目標 heading=60 (原始=60.0, 容差=1.0°)
+  [8] keyname=20250527014704013_000000008 | cid=7de08435-1661-4bd3-9b03-7332ad09a4d3, pid=2f46dcc9-838e-4fcc-b2af-cd8a78db289a | 目標 heading=60 (原始=60.0, 容差=1.0°)
+  [9] keyname=20250527014705014_000000009 | cid=7de08435-1661-4bd3-9b03-7332ad09a4d3, pid=509be4f6-ce79-4414-9092-2bb7bbed28e9 | 目標 heading=60 (原始=60.0, 容差=1.0°)
+  [10] keyname=20250527014706015_000000010 | cid=7de08435-1661-4bd3-9b03-7332ad09a4d3, pid=6d5799e5-1b8d-451d-ae64-f56672f31dd9 | 目標 heading=60 (原始=60.0, 容差=1.0°)
   ... 其餘 90 張略
 ================================================================================
 ```
@@ -1616,7 +1703,7 @@ Idempotency-Key: tutorial-visibility
 
 ```json
 {
-  "job_id": "job_20261228T035113Z_376db283",
+  "job_id": "job_20261228T073949Z_56127dcf",
   "type": "pano_visibility",
   "status": "running",
   "dry_run": true,
@@ -1626,7 +1713,7 @@ Idempotency-Key: tutorial-visibility
     "input": "/volume/output/prepare/測試專案2/pano_out",
     "images": null
   },
-  "status_url": "/api/v1/jobs/job_20261228T035113Z_376db283"
+  "status_url": "/api/v1/jobs/job_20261228T073949Z_56127dcf"
 }
 ```
 
@@ -1635,7 +1722,7 @@ Idempotency-Key: tutorial-visibility
 ```text
 --------------------------------------------------------------------------------
 序列清單與寫入前完整標題保護目標（非 dry-run 須與伺服器標題完全相符）：
-  1. sequence_id=test-prepare-002 | 預期完整標題='__test_360_前處理測試二' | collection_id=(狀態檔找不到) | 註冊表=未命中
+  1. sequence_id=test-prepare-002 | 預期完整標題='__test_360_前處理測試二' | collection_id=7de08435-1661-4bd3-9b03-7332ad09a4d3 | 註冊表=命中
 --------------------------------------------------------------------------------
 預定執行動作：對上述 1 個序列送 PATCH /api/collections/{cid} body={'visible': 'false'} 並 GET 確認
 ================================================================================
@@ -1643,7 +1730,7 @@ Idempotency-Key: tutorial-visibility
 
 ### `POST /pano/verify` 逐張驗證（只發 GET）
 
-把伺服器上某個序列的每一張照片與你的 `records.jsonl` 比對（方位角、辨識框、圖磚是否可讀）。**只發 GET，不寫入任何資料**，所以沒有 `dry_run`。`collection_id` 是伺服器上的序列 ID。這裡的序列還沒上傳，用一個不存在的 ID 示範錯誤輸出。
+把伺服器上某個序列的每一張照片與你的 `records.jsonl` 比對（方位角、辨識框、圖磚是否可讀）。**只發 GET，不寫入任何資料**，所以沒有 `dry_run`。`collection_id` 是伺服器上的序列 ID。這裡故意用一個不存在的序列 ID，示範錯誤輸出；實際驗證上傳結果的輸出，見第 8 步。
 
 **請求**
 
@@ -1661,7 +1748,7 @@ Idempotency-Key: tutorial-verify
 
 ```json
 {
-  "job_id": "job_20261228T035117Z_bc4c40a0",
+  "job_id": "job_20261228T073953Z_2c8acd37",
   "type": "pano_verify",
   "status": "running",
   "dry_run": true,
@@ -1671,7 +1758,7 @@ Idempotency-Key: tutorial-verify
     "input": "/volume/output/prepare/測試專案2/pano_out",
     "images": null
   },
-  "status_url": "/api/v1/jobs/job_20261228T035117Z_bc4c40a0"
+  "status_url": "/api/v1/jobs/job_20261228T073953Z_2c8acd37"
 }
 ```
 
@@ -1710,7 +1797,15 @@ GET /api/v1/pano/collections
 
 ```json
 {
-  "items": [],
+  "items": [
+    {
+      "collection_id": "7de08435-1661-4bd3-9b03-7332ad09a4d3",
+      "sequence_id": "test-prepare-002",
+      "title": "__test_360_前處理測試二",
+      "created_at": "2026-12-28T03:53:37.399Z",
+      "protected": false
+    }
+  ],
   "unreadable_lines": 0,
   "protected_ids": [
     "a581d3fe-7656-4dd9-a6e7-7ce04d7d2b2d",
@@ -1997,50 +2092,275 @@ POST /api/v1/pano/uploads
 }
 ```
 
-### 真正上傳的請求長什麼樣（本教學沒有執行）
+
+## 第 8 步：真正上傳到正式環境，並逐張驗證
+
+這一步**會寫入正式環境**（`http://192.168.61.1:3000`）。要先做到：容器的 `.env` 有 `GEOVISIO_API_TOKEN` 與 `ENABLE_AUTH=true`（預設的部署沒有，所以預設沒有寫入的能力）、取得負責人同意、確認這批資料可以公開。
+
+上傳的步驟是：**先上傳少量 → 驗證 → 沒問題再接續上傳全部 → 再驗證一次**。
+
+### 8.1 先只上傳 5 張（`limit: 5`）
+
+第一次真正上傳，用最小的量，萬一有問題，只要處理 5 張。`confirm_target` 必須和設定的網址一模一樣，`title_prefix` 不能是空白。
+
+**請求**
 
 ```http
 POST /api/v1/pano/uploads
-Idempotency-Key: pano-real-001
+Idempotency-Key: real-upload-limit5-001
 
 {
   "batch": "測試專案2",
   "dry_run": false,
   "confirm_target": "http://192.168.61.1:3000",
-  "title_prefix": "全景_",
+  "title_prefix": "__test_360_",
+  "limit": 5,
+  "concurrency": 1
+}
+```
+
+回 `202` 與 `job_id`（`job_20261228T035334Z_dcd94fae`），約 30 秒後，`GET /jobs/{job_id}` 的結果（節錄）：
+
+```json
+{
+  "id": "job_20261228T035334Z_dcd94fae",
+  "status": "succeeded",
+  "params": {
+    "batch": "測試專案2",
+    "title_prefix": "__test_360_",
+    "confirm_target": "http://192.168.61.1:3000",
+    "limit": 5,
+    "concurrency": 1,
+    "dry_run": false
+  },
+  "result": {
+    "dry_run": false,
+    "exit_code": 0,
+    "tail": [
+      "上傳完成: 成功=5, 狀態檔跳過=0, HTTP 409 跳過=0, 失敗=0, 辨識框已寫入=0, 辨識框已存在略過=0",
+      "序列隱藏狀態:",
+      "  - [skipped_disabled] sequence_id=test-prepare-002 | collection_id=7de08435-1661-4bd3-9b03-7332ad09a4d3 | hide_new_sequences=False，維持預設可見度"
+    ]
+  }
+}
+```
+
+日誌裡的摘要：
+
+```text
+上傳完成: 成功=5, 狀態檔跳過=0, HTTP 409 跳過=0, 失敗=0, 辨識框已寫入=0, 辨識框已存在略過=0
+```
+
+`成功=5` 表示 5 張都傳上去了。序列在 GeoVisio 的 ID，會登記在 `GET /pano/collections`（見下）。
+
+`GET /pano/collections`（上傳完成之後）：
+
+```json
+{
+  "items": [
+    {
+      "collection_id": "7de08435-1661-4bd3-9b03-7332ad09a4d3",
+      "sequence_id": "test-prepare-002",
+      "title": "__test_360_前處理測試二",
+      "created_at": "2026-12-28T03:53:37.399Z",
+      "protected": false
+    }
+  ],
+  "unreadable_lines": 0,
+  "protected_ids": [
+    "a581d3fe-7656-4dd9-a6e7-7ce04d7d2b2d",
+    "f5b47c7f-93c8-47cc-b156-be79e661e10c"
+  ]
+}
+```
+
+### 8.2 驗證這 5 張（只發 GET，不寫入）
+
+**請求**
+
+```http
+POST /api/v1/pano/verify
+Idempotency-Key: verify-real-001
+
+{
+  "batch": "測試專案2",
+  "collection_id": "7de08435-1661-4bd3-9b03-7332ad09a4d3"
+}
+```
+
+結果（`result.report`，節錄）：
+
+```json
+{
+  "passed": false,
+  "checks": {
+    "count_matches": false,
+    "no_duplicates": true,
+    "all_ready": true,
+    "all_360": true,
+    "size_7680x3840": true,
+    "heading_within_tol": true,
+    "annotation_counts_match": true,
+    "no_unmapped_items": true,
+    "tiles_ok": true
+  },
+  "expected_count": 2309,
+  "server_count": 5,
+  "collection_stats_items": 5,
+  "tiles_checked": 5,
+  "samples": {
+    "missing": [
+      "20250527014701010_000000006",
+      "20250527014703012_000000007",
+      "20250527014704013_000000008",
+      "…（共 10 筆，其餘略）"
+    ],
+    "extra": [],
+    "duplicates": []
+  },
+  "problem_counts": {
+    "missing": 2304,
+    "extra": 0,
+    "not_ready": 0,
+    "not_360": 0,
+    "wrong_size": 0,
+    "heading_mismatch": 0,
+    "annotation_mismatch": 0,
+    "unmapped_items": 0,
+    "bad_tiles": 0
+  },
+  "collection_id": "7de08435-1661-4bd3-9b03-7332ad09a4d3"
+}
+```
+
+怎麼讀這份結果：
+
+1. `passed` 是 `false`，因為 `count_matches` 是 `false`：伺服器只有 5 張，`records.jsonl` 有 2309 筆（`expected_count`）。**這只是因為我們還沒傳完。**
+2. 其他檢查（`all_ready`、`all_360`、`size_7680x3840`、`heading_within_tol`、`tiles_ok` 等）全部是 `true`，代表**已經上傳的 5 張，內容都是對的**。
+3. 任務的 `status` 是 `succeeded`：驗證有做完，不代表驗證通過。
+
+### 8.3 接續上傳其餘的照片：重送同一個請求
+
+驗證沒問題，就把 `limit` 改成 100，**重複送出同一個請求**。狀態檔記錄了已經傳完的照片，每次會接著傳下一批 100 張。**每一輪要用新的 `Idempotency-Key`**，否則會回到上一輪的任務。
+
+**請求**（每一輪只有 `Idempotency-Key` 不一樣）
+
+```http
+POST /api/v1/pano/uploads
+Idempotency-Key: real-upload-all-01
+
+{
+  "batch": "測試專案2",
+  "dry_run": false,
+  "confirm_target": "http://192.168.61.1:3000",
+  "title_prefix": "__test_360_",
   "limit": 100,
   "concurrency": 1
 }
 ```
 
-真正執行還要：容器的 `.env` 有 `GEOVISIO_API_TOKEN` 與 `ENABLE_AUTH=true`（預設的部署**沒有**，所以沒有寫入正式環境的能力）、取得負責人同意、確認這批資料可以進正式庫。2309 張要重送同一個請求約 24 次（每次最多 100 張，狀態檔會接續）。
-**建議先用 `"limit": 5` 上傳少量，再用 `POST /pano/verify` 逐張驗證，沒問題才繼續。**
-刪除序列只用 `DELETE /api/collections/{id}`，並先核對序列 ID、標題與照片數。
+實際的過程：
 
-## 速查：每支端點在哪一步
-
-| 步驟 | 端點 |
+| 項目 | 數字 |
 |---|---|
-| 1 服務狀態 | `GET /health`、`/ready`、`/config`、`/mounts`、`/geovisio/status` |
-| 2 看資料 | `GET /files`、`/batches`、`/batches/{kind}/{name}` |
-| 3 360 前處理 | `POST /pano/prepare`、`POST /pano/prepare/{job_id}/continue`、`GET /pano/prepare/{project}/direction-check`、`.../{name}` |
-| 4 查任務 | `GET /jobs`、`/jobs/{id}`、`/jobs/{id}/events`、`/jobs/{id}/logs`、`/jobs/{id}/artifacts`、`/jobs/{id}/artifacts/{name}`；`POST /jobs/{id}/cancel`、`/resume` |
-| 5 360 上傳 | `POST /batches/validate`、`/pano/uploads`、`/pano/annotate`、`/pano/heading`、`/pano/visibility`、`/pano/verify`；`GET /pano/collections` |
-| 6 平面上傳 | `POST /tms/uploads`、`/tms/backfills`、`/standard/uploads`、`/standard/backfills` |
+| 送出的請求次數 | 25 次：第一次 5 張，中間 23 次各 100 張，最後一次 4 張 |
+| 每輪（100 張）耗時 | 約 7.5 到 10 分鐘（每張約 4.5 秒） |
+| 累計 | 5 + 2300 + 4 = 2309 張 |
+| 失敗、409 | 都是 0 |
+| 整批耗時 | 約 3 小時 |
 
-## 常見錯誤碼
+**中途被打斷也沒關係**：這次中間曾經因為開發機的程式被中斷，只要重送同一個請求，就會從狀態檔記錄的地方繼續，沒有重複上傳（日誌裡的「狀態檔跳過」剛好等於前面已經上傳的張數）。
 
-| HTTP | `code` | 意思 |
-|---|---|---|
-| 401 | `UNAUTHORIZED` | 沒帶或帶錯 `X-API-Key` |
-| 403 | `PATH_NOT_ALLOWED` | 路徑不在允許的位置，或含 `..`、控制字元 |
-| 404 | `BATCH_NOT_FOUND`、`JOB_NOT_FOUND` | 找不到批次、專案或任務；訊息會列出現有的 |
-| 409 | `PREPARE_OUTPUT_FROZEN` | 專案已凍結，不能重做，改用新的專案名稱 |
-| 409 | `PREPARE_PARAMS_MISMATCH` | 同專案名稱換了影片或參數 |
-| 409 | `JOB_STATE_CONFLICT` | 任務目前的狀態不能做這件事 |
-| 409 | `IDEMPOTENCY_CONFLICT` | 同一個 `Idempotency-Key` 內容不同 |
-| 422 | `VALIDATION_ERROR` | 欄位格式或範圍不對（錯誤訊息不回顯你輸入的值） |
-| 422 | `GUARD_REJECTED` | 護欄擋下，`details.guard` 指出是哪一道 |
-| 507 | `INSUFFICIENT_DISK_SPACE` | 輸出位置剩餘空間不足 |
+最後一輪（只剩 4 張，`job_20261228T070332Z_715c8708`）的摘要：
 
-所有錯誤都是同一個格式：`{"code": ..., "message": ..., "details": {...}}`。
+```text
+上傳完成: 成功=4, 狀態檔跳過=2305, HTTP 409 跳過=0, 失敗=0, 辨識框已寫入=0, 辨識框已存在略過=0
+```
+
+`狀態檔跳過=2305` 加上 `成功=4`，就是全部 2309 張。
+
+### 8.4 全部傳完後，再驗證一次
+
+**請求**
+
+```http
+POST /api/v1/pano/verify
+Idempotency-Key: verify-real-002
+
+{
+  "batch": "測試專案2",
+  "collection_id": "7de08435-1661-4bd3-9b03-7332ad09a4d3"
+}
+```
+
+結果（`result.report`，節錄）：
+
+```json
+{
+  "passed": false,
+  "checks": {
+    "count_matches": true,
+    "no_duplicates": true,
+    "all_ready": true,
+    "all_360": true,
+    "size_7680x3840": true,
+    "heading_within_tol": false,
+    "annotation_counts_match": true,
+    "no_unmapped_items": true,
+    "tiles_ok": true
+  },
+  "expected_count": 2309,
+  "server_count": 2309,
+  "collection_stats_items": 2309,
+  "tiles_checked": 20,
+  "samples": {
+    "missing": [],
+    "extra": [],
+    "duplicates": [],
+    "heading_mismatch": [
+      "20250527022453013_000001422",
+      "20250527022514001_000001443"
+    ]
+  },
+  "problem_counts": {
+    "missing": 0,
+    "extra": 0,
+    "not_ready": 0,
+    "not_360": 0,
+    "wrong_size": 0,
+    "heading_mismatch": 2,
+    "annotation_mismatch": 0,
+    "unmapped_items": 0,
+    "bad_tiles": 0
+  },
+  "collection_id": "7de08435-1661-4bd3-9b03-7332ad09a4d3"
+}
+```
+
+怎麼讀：
+
+1. `count_matches`、`no_duplicates`、`all_ready`、`all_360`、`size_7680x3840`、`tiles_ok` 等都是 `true`：2309 張一張不少、沒有重複、全部處理完成、都是 360、尺寸正確、圖磚可以讀取（抽查 20 張）。
+2. **只有 `heading_within_tol`（方位角）是 `false`**：2309 張裡有 2 張的方位角，和 `records.jsonl` 差超過預設的 1.0 度（`samples.heading_mismatch` 列出是哪兩張）。
+
+### 8.5 方位角有幾張不符，怎麼辦？
+
+先弄清楚是「真的錯了」，還是「只是差一點點」：
+
+1. 伺服器只儲存**整數度**的方位角，所以和 `records.jsonl` 的小數，本來就可能差到 1 度。
+2. 這 2 張都在正北附近（伺服器上是 357 度與 359 度），這個位置的差一點點，容易超過門檻。
+3. 把 `heading_tol` 放寬到 2.0 度再驗證一次（請求多帶 `"heading_tol": 2.0`）：其中 1 張通過了，**只剩 1 張差超過 2 度**。
+4. 2309 張只有 1 張超過 2 度，對街景瀏覽幾乎看不出來，所以這次決定保持現狀。真的想修，可以用 `POST /pano/heading`（要 `confirm_target` 與 `title_prefix`），修完再驗證一次；但如果差異來自取整數，修了也不一定會變。
+
+### 8.6 要把這批序列刪掉怎麼辦？
+
+這個服務**沒有提供刪除功能**，是刻意的。要刪除，只能直接對 GeoVisio 送 `DELETE /api/collections/{id}`，而且要先核對序列 ID、標題與照片數，**不要只靠標題**（可能有好幾個同名的序列）。刪除之後，這個序列所有的連結都會變成 404。
+
+## 還想知道更多
+
+| 想知道 | 看哪裡 |
+|---|---|
+| 31 支 API 的速查表 | [上傳API操作手冊 第 16 節](上傳API操作手冊.md#16-附錄31-支-api-速查) |
+| 所有錯誤碼的意思與處理方式 | [上傳API操作手冊 第 13 節](上傳API操作手冊.md#13-錯誤速查) |
+| 第一次上正式環境前要檢查什麼 | [上傳API操作手冊 第 15 節](上傳API操作手冊.md#15-上線前檢查清單) |
+| 平面照片（交工 CSV、標準 JSONL）怎麼上傳 | [上傳API操作手冊 教學一與教學二](上傳API操作手冊.md#3-教學一第一次上傳標準-jsonl) |
+| 服務怎麼部署、`.env` 怎麼設定 | [Docker部署手冊](Docker部署手冊.md) |
