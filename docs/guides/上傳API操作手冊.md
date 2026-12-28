@@ -315,7 +315,7 @@ images\pano\p1\{keyname}.jpg      360 全景 JPG（長寬比 2:1，例如 7680×
 
 ### 怎麼判讀
 
-360 的任務在背景用另一個程序執行。進度看 `progress.done_pictures`／`total_pictures`，完整輸出在產出檔 `pano_cli_output.log`。任務 `failed` 而且錯誤碼是 `CLI_FAILED` 時，`error.details.tail` 是最後幾行輸出，通常已經寫明原因。
+360 的任務在背景用另一個行程執行。進度看 `progress.done_pictures`／`total_pictures`，完整輸出在產出檔 `pano_cli_output.log`。任務 `failed` 而且錯誤碼是 `CLI_FAILED` 時，`error.details.tail` 是最後幾行輸出，通常已經寫明原因。
 
 ## 8. 教學六：360 補辨識框、修方位角、設定可見度
 
@@ -564,7 +564,7 @@ curl -s -H "X-API-Key: 你的金鑰" -H "Content-Type: application/json; charset
 1. 每次送出都帶新的 `Idempotency-Key`，避免重試造成重複的任務。
 2. 每隔 3 到 5 秒查一次就夠了；也可以用 `GET /jobs/{id}/events?after=<上一筆的序號>`，只取新的事件（一次最多 1000 筆，`has_more` 是 `true` 時，立刻再取一次）。
 3. 依 `code`（錯誤碼）判斷錯誤，不要比對 `message` 的文字。
-4. 完整規格可以從 `http://localhost:8000/openapi.json` 取得，用來產生用戶端程式。
+4. 完整規格可以從 `http://localhost:8000/openapi.json` 取得，用來自動產生呼叫用的程式碼。
 5. 任務的 `status` 是小寫的英文字：`queued`、`running`、`succeeded`、`failed`、`cancelled`、`interrupted`。
 
 ## 13. 錯誤速查
@@ -592,7 +592,7 @@ curl -s -H "X-API-Key: 你的金鑰" -H "Content-Type: application/json; charset
 | `error.code` | 意思 |
 |---|---|
 | `ALL_SEQUENCES_FAILED` | 所有序列都失敗（常見：token 過期、連不到 GeoVisio）。`result` 仍然有完整的統計 |
-| `CLI_FAILED` | 360、驗證或前處理的子程序異常結束，`details.tail` 是最後幾行輸出 |
+| `CLI_FAILED` | 360、驗證或前處理的子行程異常結束，`details.tail` 是最後幾行輸出 |
 | `BATCH_NOT_FOUND` | 輸入資料夾裡沒有可以處理的檔案 |
 | `INTERNAL_ERROR` | 未預期的錯誤，請看日誌 |
 | `SERVICE_STOPPING`、`SERVICE_RESTARTED` | 服務關閉或重啟時，任務還沒做完（狀態是 `interrupted`），用 `resume` 接續 |

@@ -909,10 +909,13 @@ SPECIFIED_DATES=2025-08-29,2025-08-30,2025-09-01
 
 | 想知道 | 看 |
 |--------|----|
-| 舊流程與 UploadSet 的差異、各種情況怎麼處理、兩種輸入格式的區別 | [docs/guides/平面上傳說明.md](docs/guides/平面上傳說明.md) |
+| 用網頁（Swagger）上傳照片，一步一步怎麼做 | [docs/guides/上傳API操作手冊.md](docs/guides/上傳API操作手冊.md) |
+| 每一支 API 實際會回什麼（真實的請求與輸出） | [docs/guides/上傳API範例教學.md](docs/guides/上傳API範例教學.md) |
+| 怎麼把上傳服務裝起來（Docker）、在測試機部署 | [docs/guides/Docker部署手冊.md](docs/guides/Docker部署手冊.md) |
+| 命令列平面上傳：每一步做什麼、舊流程與 UploadSet 的差異、兩種輸入格式 | [docs/guides/平面上傳說明.md](docs/guides/平面上傳說明.md) |
 | 兩種輸入格式的欄位規格 | [src/adapters/README.md](src/adapters/README.md) |
 | 各種上傳流程的流程圖與說明 | [docs/diagrams/README.md](docs/diagrams/README.md) |
-| 360 全景影像從匯出到上傳的完整操作 | [docs/guides/360影像上傳操作手冊.md](docs/guides/360影像上傳操作手冊.md) |
+| 命令列 360 全景：從匯出到上傳的完整操作 | [docs/guides/360影像上傳操作手冊.md](docs/guides/360影像上傳操作手冊.md) |
 | 某次正式機作業（升級、上傳、回填、實驗）的結果 | [docs/reports/](docs/reports/) |
 | 專案狀態與開發規範（給 Claude Code 與開發者） | [CLAUDE.md](CLAUDE.md) |
 

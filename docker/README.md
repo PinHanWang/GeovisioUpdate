@@ -41,11 +41,13 @@ cd geovisio-uploader-bundle-<版本>
 
 第一次的 `.env` **沒有資料庫連線與 GeoVisio token**，容器沒有能力寫入正式環境：可以預演、看圖、做前處理、測試錯誤情境，但上傳與回填的真正寫入會被拒絕。要具備寫入能力，必須由你自己在 `.env` 加上 `DATABASE_URL`、`ENABLE_AUTH=true`、`GEOVISIO_API_TOKEN`，並先確認。
 
-服務只綁 `127.0.0.1`。從別台電腦用 SSH 通道連，不需要開放埠：
+服務預設只讓本機連線（`127.0.0.1`）。從別台電腦，請用 SSH 通道連，不需要開放埠：
 
 ```bash
 ssh -N -L 8000:127.0.0.1:8000 <使用者>@<這台機器的 IP>      # 埠以 .env 的 SERVICE_HOST_PORT 為準
 ```
+
+沒辦法用 SSH 通道（例如那台機器是 Windows）時，才開放區網：在 `.env` 明確加 `SERVICE_BIND_ADDRESS=0.0.0.0`，再執行 `./deploy.sh`（會顯示警告）。**開放後，區網內任何人都連得到，只靠金鑰保護**，請用防火牆限制來源 IP，用完刪掉那一行再執行一次。完整步驟（含防火牆規則與收尾）見專案的 `docs/guides/Docker部署手冊.md` 第 7 節。
 
 ## 放檔案
 
@@ -56,7 +58,7 @@ ssh -N -L 8000:127.0.0.1:8000 <使用者>@<這台機器的 IP>      # 埠以 .en
 | 360 上傳 | `data/input/pano/<批次>/` 與 `data/images/pano/<批次>/` |
 | 360 影片前處理 | `data/video/<專案>/`（`.insv`、`.mp4`、選用 `.gpx`）；影片在別的磁碟時在 `.env` 設 `HOST_VIDEO_DIR` |
 
-影片必須在**固定磁碟**上（相機記憶卡、隨身碟在 Windows 上掛不進容器）。操作說明見專案的 `docs/guides/上傳API操作手冊.md`，或直接看 Swagger 頁面的說明。
+影片必須在**固定磁碟**上（相機記憶卡、隨身碟在 Windows 上掛不進容器）。操作說明見專案的 `docs/guides/上傳API操作手冊.md`（每一支 API 的真實輸出見 `docs/guides/上傳API範例教學.md`），或直接看 Swagger 頁面的說明。
 
 ## 指令
 
