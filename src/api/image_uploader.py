@@ -40,7 +40,7 @@ try:
         ImageAlreadyExistsError,
         RetryableUploadError,
     )
-    from src.config.settings import Settings
+    from src.config.app_config import AppConfig, ConfigHolder
     from src.models.schema import (
         StandardImageRecord,
         ImageRecord,
@@ -51,7 +51,7 @@ try:
     )
 except ImportError:
     from .exceptions import ImageAlreadyExistsError, RetryableUploadError
-    from ..config.settings import Settings
+    from ..config.app_config import AppConfig, ConfigHolder
     from ..models.schema import (
         StandardImageRecord,
         ImageRecord,
@@ -204,7 +204,7 @@ memory_gc = MemoryAwareGC(
 # ========================================
 # 影像上傳與回填管理器
 # ========================================
-class ImageUploader:
+class ImageUploader(ConfigHolder):
     """
     影像上傳與屬性回填管理器
     
@@ -220,6 +220,7 @@ class ImageUploader:
         seq_handler=None,
         failure_tracker=None,
         dry_run: Optional[bool] = None,
+        config: Optional[AppConfig] = None,
     ):
         """
         初始化上傳管理器
@@ -230,7 +231,11 @@ class ImageUploader:
             resource_monitor: 資源監控器
             seq_handler: 序列批次處理器
             failure_tracker: 失敗追蹤器
+            dry_run: 是否啟用 dry-run（未指定時由設定決定）
+            config: 可選的 AppConfig 實例（未提供時即時讀取 Settings）
         """
+        self._config = config
+        cfg = self.config
         self.api_client = api_client
         # 直接使用注入的全域 Session，不再於內部自行建立
         self.session = api_client.session 
@@ -240,39 +245,39 @@ class ImageUploader:
         self.seq_handler = seq_handler
         self.failure_tracker = failure_tracker
         
-        # 從 Settings 讀取設定 (統一管理)
-        self.image_base_path = Settings.IMAGE_BASE_PATH
-        self.max_concurrent = Settings.MAX_CONCURRENT_UPLOADS
-        self.upload_timeout = Settings.UPLOAD_TIMEOUT
-        self.item_ready_timeout = Settings.ITEM_READY_TIMEOUT
+        # 從設定讀取參數（維持建構時讀一次）
+        self.image_base_path = cfg.environment.image_base_path
+        self.max_concurrent = cfg.upload.max_concurrent_uploads
+        self.upload_timeout = cfg.upload.upload_timeout
+        self.item_ready_timeout = cfg.upload.item_ready_timeout
         # 照片已上傳成功，但屬性或辨識框沒寫成功的 KeyName（不重傳照片，之後用回填模式補寫）
         self.attribute_failures: List[str] = []
         # 本次執行中，上傳曾因網路錯誤進入重試的 KeyName。伺服器可能已收下照片只是回應遺失，
         # 重試時若被判定「已存在」而跳過，屬性就沒人寫了
         self._retried_keynames: set[str] = set()
-        self.default_width = Settings.DEFAULT_IMAGE_WIDTH
-        self.default_height = Settings.DEFAULT_IMAGE_HEIGHT
+        self.default_width = cfg.upload.default_image_width
+        self.default_height = cfg.upload.default_image_height
         
         # 功能開關
-        self.enable_deduplication = Settings.ENABLE_DEDUPLICATION
-        self.enable_md5_check = Settings.ENABLE_MD5_CHECK
-        self.enable_resource_monitor = Settings.ENABLE_RESOURCE_MONITOR
-        self.enable_semantics_upload = Settings.ENABLE_SEMANTICS_UPLOAD
-        self.enable_keyname_semantic = Settings.ENABLE_KEYNAME_SEMANTIC
-        self.enable_ai_percentage_semantic = Settings.ENABLE_AI_PERCENTAGE_SEMANTIC
-        self.enable_annotations_upload = Settings.ENABLE_ANNOTATIONS_UPLOAD
-        self.enable_heading_calculation = Settings.ENABLE_HEADING_CALCULATION
-        self.overwrite_existing_semantics = Settings.OVERWRITE_EXISTING_SEMANTICS
-        self.overwrite_existing_annotations = Settings.OVERWRITE_EXISTING_ANNOTATIONS
-        self.dry_run: bool = dry_run if dry_run is not None else Settings.BACKFILL_DRY_RUN
+        self.enable_deduplication = cfg.features.enable_deduplication
+        self.enable_md5_check = cfg.features.enable_md5_check
+        self.enable_resource_monitor = cfg.features.enable_resource_monitor
+        self.enable_semantics_upload = cfg.features.enable_semantics_upload
+        self.enable_keyname_semantic = cfg.features.enable_keyname_semantic
+        self.enable_ai_percentage_semantic = cfg.features.enable_ai_percentage_semantic
+        self.enable_annotations_upload = cfg.features.enable_annotations_upload
+        self.enable_heading_calculation = cfg.features.enable_heading_calculation
+        self.overwrite_existing_semantics = cfg.features.overwrite_existing_semantics
+        self.overwrite_existing_annotations = cfg.features.overwrite_existing_annotations
+        self.dry_run: bool = dry_run if dry_run is not None else cfg.features.backfill_dry_run
         
         # 重試設定
-        self.retry_attempts = Settings.RETRY_ATTEMPTS
-        self.retry_min_wait = Settings.RETRY_MIN_WAIT
-        self.retry_max_wait = Settings.RETRY_MAX_WAIT
+        self.retry_attempts = cfg.retry.attempts
+        self.retry_min_wait = cfg.retry.min_wait
+        self.retry_max_wait = cfg.retry.max_wait
         
         # 去重失敗行為
-        self.dedup_failure_behavior = Settings.DEDUP_FAILURE_BEHAVIOR
+        self.dedup_failure_behavior = cfg.dedup.failure_behavior
 
         self.memory_gc = MemoryAwareGC(
             memory_threshold_percent=75.0,
@@ -774,7 +779,7 @@ class ImageUploader:
                 form_data.add_field("override_latitude", str(record.gps_y))
                 form_data.add_field("override_longitude", str(record.gps_x))
 
-                extra_payload = record.to_upload_set_file_payload()
+                extra_payload = record.to_upload_set_file_payload(config=self._config)
                 if "semantics" in extra_payload:
                     form_data.add_field("semantics", extra_payload["semantics"], content_type="application/json")
                 if "annotations" in extra_payload:
@@ -959,7 +964,7 @@ class ImageUploader:
         呼叫端可明確傳 False，讓特定序列（例如舊流程留下的半成品）退回 legacy 接續。
         """
         if use_upload_set is None:
-            use_upload_set = Settings.USE_UPLOAD_SET_API
+            use_upload_set = self.config.features.use_upload_set_api
         if use_upload_set:
             return await self._upload_sequence_uploadset(df)
         return await self._upload_sequence_legacy(df, collection_id)
@@ -1040,8 +1045,8 @@ class ImageUploader:
                 metadata=metadata,
                 semantics=semantics,
                 estimated_nb_files=estimated_nb_files,
-                visibility=Settings.DEFAULT_VISIBILITY,
-                relative_heading=Settings.RELATIVE_HEADING,
+                visibility=self.config.upload.default_visibility,
+                relative_heading=self.config.upload.relative_heading,
             )
             if not created or not created.get("id"):
                 logger.error("UploadSet - 建立失敗: first_keyname=%s", first_keyname)
@@ -1163,8 +1168,8 @@ class ImageUploader:
 
         # 等待上限依照片數量調整：伺服器逐張處理，大序列固定 10 分鐘不夠
         max_poll_seconds = max(
-            Settings.UPLOAD_SET_POLL_MIN_SECONDS,
-            int(len(records) * Settings.UPLOAD_SET_POLL_SECONDS_PER_PHOTO),
+            self.config.upload.upload_set_poll_min_seconds,
+            int(len(records) * self.config.upload.upload_set_poll_seconds_per_photo),
         )
         poll_interval = 5
         max_polls = max_poll_seconds // poll_interval

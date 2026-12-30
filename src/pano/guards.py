@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Optional, Sequence
 from urllib.parse import urlparse
 
-from src.config.settings import Settings
+from src.config.app_config import AppConfig
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 
@@ -82,11 +82,13 @@ class VerifiedUploadParams:
 
 def _resolve_port_tuple(
     explicit: Optional[Sequence[int]],
-    settings_attr: str,
+    field: str,
     default_ports: tuple[int, ...],
+    config: Optional[AppConfig] = None,
 ) -> tuple[int, ...]:
-    """解析埠清單（若傳入或 Settings 讀值為 None 或空清單時，fail-closed 退回預設清單）。"""
-    raw = explicit if explicit is not None else getattr(Settings, settings_attr, None)
+    """解析埠清單（若傳入或設定讀值為 None 或空清單時，fail-closed 退回預設清單）。"""
+    cfg = config or AppConfig.default()
+    raw = explicit if explicit is not None else getattr(cfg.pano, field, None)
     if not raw:
         return default_ports
     return tuple(int(p) for p in raw)
@@ -97,6 +99,7 @@ def validate_target_url(
     *,
     allowed_ports: Optional[Sequence[int]] = None,
     blocked_ports: Optional[Sequence[int]] = None,
+    config: Optional[AppConfig] = None,
 ) -> str:
     """
     以 fail-closed 規則檢查目標 GeoVisio URL，通過後回傳去掉尾端 `/` 的已驗證 `base_url`。
@@ -107,6 +110,7 @@ def validate_target_url(
     3. 埠號不得落於禁用清單 `blocked_ports`（第二層，優先擋下）
     4. 埠號必須存在於白名單 `allowed_ports`（第一層，預設僅 3000）
     """
+    cfg = config or AppConfig.default()
     if not isinstance(raw_url, str) or not raw_url.strip():
         raise TargetUrlGuardError("目標 GeoVisio URL 不可為空（請設定 TMS_GEOVISIO_URL）")
 
@@ -132,8 +136,8 @@ def validate_target_url(
             f"目標 URL 未明確指定埠號（禁止使用預設 80/443 以防經反向代理到達正式機）: {cleaned!r}"
         )
 
-    eff_blocked = _resolve_port_tuple(blocked_ports, "PANO_BLOCKED_PORTS", DEFAULT_BLOCKED_PORTS)
-    eff_allowed = _resolve_port_tuple(allowed_ports, "PANO_ALLOWED_PORTS", DEFAULT_ALLOWED_PORTS)
+    eff_blocked = _resolve_port_tuple(blocked_ports, "blocked_ports", DEFAULT_BLOCKED_PORTS, config=cfg)
+    eff_allowed = _resolve_port_tuple(allowed_ports, "allowed_ports", DEFAULT_ALLOWED_PORTS, config=cfg)
 
     if port in eff_blocked:
         raise TargetUrlGuardError(
@@ -172,9 +176,13 @@ def validate_title_prefix(title_prefix: Optional[str], *, dry_run: bool = False)
     return prefix
 
 
-def get_effective_picture_limit(max_pictures_per_run: Optional[int] = None) -> int:
+def get_effective_picture_limit(
+    max_pictures_per_run: Optional[int] = None,
+    config: Optional[AppConfig] = None,
+) -> int:
     """回傳目前有效的單次張數上限（取設定值與硬上限 `HARD_MAX_PICTURES_PER_RUN` 之較小者）。"""
-    cfg_max = Settings.PANO_MAX_PICTURES_PER_RUN if max_pictures_per_run is None else max_pictures_per_run
+    cfg = config or AppConfig.default()
+    cfg_max = cfg.pano.max_pictures_per_run if max_pictures_per_run is None else max_pictures_per_run
     if cfg_max <= 0:
         raise PictureLimitGuardError(f"單次張數上限設定無效: {cfg_max}")
     return min(HARD_MAX_PICTURES_PER_RUN, int(cfg_max))
@@ -185,6 +193,7 @@ def validate_picture_count(
     *,
     limit: Optional[int] = None,
     max_pictures_per_run: Optional[int] = None,
+    config: Optional[AppConfig] = None,
 ) -> int:
     """
     檢查本次預計處理（待處理）的張數不得超過上限（預設與硬上限均為 100），回傳本次實際執行張數。
@@ -192,7 +201,7 @@ def validate_picture_count(
     - 若給 `--limit N`：必須滿足 `1 <= N <= cap`
     - 若未給 `--limit`：`total_pictures`（待處理張數）不可超過 `cap`
     """
-    cap = get_effective_picture_limit(max_pictures_per_run)
+    cap = get_effective_picture_limit(max_pictures_per_run, config=config)
 
     if limit is not None:
         if limit <= 0:
@@ -214,9 +223,13 @@ def validate_picture_count(
     return effective
 
 
-def validate_concurrency(concurrency: Optional[int] = None) -> int:
+def validate_concurrency(
+    concurrency: Optional[int] = None,
+    config: Optional[AppConfig] = None,
+) -> int:
     """檢查並發數必須介於 1 與硬上限 2 之間（超過 2 立即中止）。"""
-    val = Settings.PANO_MAX_CONCURRENT if concurrency is None else concurrency
+    cfg = config or AppConfig.default()
+    val = cfg.pano.max_concurrent if concurrency is None else concurrency
     if isinstance(val, bool) or not isinstance(val, int):
         raise ConcurrencyGuardError(f"並發數必須為整數，目前為: {val!r}")
     if val < 1:
@@ -248,6 +261,7 @@ def validate_state_dir(state_dir: Optional[str]) -> Path:
 
 def get_protected_collection_ids(
     protected_ids: Optional[Sequence[str]] = None,
+    config: Optional[AppConfig] = None,
 ) -> tuple[str, ...]:
     """
     取得受保護的永久公開序列 ID 清單（一律正規化為小寫去空白）。
@@ -255,9 +269,10 @@ def get_protected_collection_ids(
     fail-closed：永遠將內建預設清單 `DEFAULT_PROTECTED_COLLECTION_IDS` 與設定／傳入清單
     取聯集，確保預設兩個永久公開序列 ID 即使在設定缺項、為 `None` 或空清單 `[]` 時仍永遠受保護。
     """
+    cfg = config or AppConfig.default()
     merged: list[str] = list(DEFAULT_PROTECTED_COLLECTION_IDS)
     seen: set[str] = set(merged)
-    raw = protected_ids if protected_ids is not None else getattr(Settings, "PANO_PROTECTED_COLLECTION_IDS", None)
+    raw = protected_ids if protected_ids is not None else getattr(cfg.pano, "protected_collection_ids", None)
     if raw is not None:
         for cid in raw:
             norm = str(cid).strip().lower()
@@ -269,9 +284,10 @@ def get_protected_collection_ids(
 
 def format_protected_collection_ids(
     protected_ids: Optional[Sequence[str]] = None,
+    config: Optional[AppConfig] = None,
 ) -> list[str]:
     """將受保護序列 ID 清單格式化為僅含前 8 碼的預覽清單（供護欄輸出使用）。"""
-    return [cid[:8] for cid in get_protected_collection_ids(protected_ids)]
+    return [cid[:8] for cid in get_protected_collection_ids(protected_ids, config=config)]
 
 
 def validate_not_protected_collection(
@@ -280,6 +296,7 @@ def validate_not_protected_collection(
     protected_ids: Optional[Sequence[str]] = None,
     mode: str = "",
     sequence_id: Optional[str] = None,
+    config: Optional[AppConfig] = None,
 ) -> Optional[str]:
     """
     檢查目標 `collection_id` 不得落於受保護序列清單（fail-closed，無覆蓋旗標）。
@@ -291,7 +308,7 @@ def validate_not_protected_collection(
     cleaned = str(collection_id).strip()
     if not cleaned:
         return None
-    eff_protected = get_protected_collection_ids(protected_ids)
+    eff_protected = get_protected_collection_ids(protected_ids, config=config)
     if cleaned.lower() in eff_protected:
         mode_tag = f" [{mode}]" if mode else ""
         preview = format_protected_collection_ids(eff_protected)

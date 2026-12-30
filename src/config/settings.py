@@ -310,6 +310,25 @@ class Settings:
     PANO_VERIFY_HEADING_AT_END: bool    = _env_bool("PANO_VERIFY_HEADING_AT_END",    "pano.verify_heading_at_end",   True)
     PANO_HEADING_TOLERANCE_DEG: float   = _env_float("PANO_HEADING_TOLERANCE_DEG",   "pano.heading_tolerance_deg",   1.0)
 
+    # ========================================
+    # 上傳 API 服務 (src/service/) 設定
+    # ========================================
+    # 環境特定值（.env 設定）：掛載的 volume 位置與 API 金鑰（空字串表示尚未設定，服務拒絕啟動）
+    SERVICE_VOLUME_DIR: str = os.getenv("SERVICE_VOLUME_DIR", "/volume")
+    SERVICE_API_KEY: str    = os.getenv("SERVICE_API_KEY", "")
+    # 綁定位置與埠（本機預設只綁 127.0.0.1；容器內由 compose 設成 0.0.0.0，再由 compose 只發布到主機的 127.0.0.1）
+    SERVICE_BIND_HOST: str  = os.getenv("SERVICE_BIND_HOST", "127.0.0.1")
+    SERVICE_PORT: int       = int(os.getenv("SERVICE_PORT", "8000"))
+    # 主機端 volume 的標籤（例如 F:\geovisio_volume），容器內無法得知，由 compose 傳入，供 GET /mounts 顯示給人核對
+    SERVICE_HOST_VOLUME_LABEL: str = os.getenv("SERVICE_HOST_VOLUME_LABEL", "")
+
+    # 可調校參數（config.toml [service]，可用 .env 覆蓋）
+    SERVICE_WRITE_CONCURRENCY: int = _env_int("SERVICE_WRITE_CONCURRENCY", "service.write_concurrency", 1)
+    SERVICE_READ_CONCURRENCY: int  = _env_int("SERVICE_READ_CONCURRENCY",  "service.read_concurrency",  2)
+    SERVICE_STABLE_SECONDS: float  = _env_float("SERVICE_STABLE_SECONDS",  "service.stable_seconds",    3.0)
+    # 360 前處理開始前，輸出位置至少要有的剩餘空間（GiB）。輸出約 7 GB（抽幀＋寫入中繼資料後的複本），留餘裕
+    SERVICE_PREPARE_MIN_FREE_GIB: float = _env_float("SERVICE_PREPARE_MIN_FREE_GIB", "service.prepare_min_free_gib", 15.0)
+
     # ============================================================
 
     @classmethod

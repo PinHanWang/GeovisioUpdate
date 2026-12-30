@@ -30,7 +30,7 @@ from tenacity import AsyncRetrying, retry_if_exception_type, stop_after_attempt,
 
 from src.api.exceptions import ImageAlreadyExistsError, RetryableUploadError
 from src.api.geovisio_api_client import GeoVisioAPIClient
-from src.config.settings import Settings
+from src.config.app_config import AppConfig, ConfigHolder
 from src.models.schema import SequenceBatch, StandardImageRecord
 from src.pano.guards import (
     validate_concurrency,
@@ -305,6 +305,7 @@ async def fetch_item_state(
     *,
     api_client: Optional[GeoVisioAPIClient] = None,
     timeout_sec: Optional[int] = None,
+    config: Optional[AppConfig] = None,
 ) -> ItemState:
     """
     自組 `GET {verified_base_url}/api/collections/{cid}/items/{iid}` 取得單張照片狀態。
@@ -314,6 +315,7 @@ async def fetch_item_state(
     - HTTP 102、`aiohttp.ClientError` 或 `asyncio.TimeoutError` 拋出 `ItemNotReadyError`（`ItemStateFetchError` 子類別，表示處理中可輪詢）；
       其他非 HTTP 200、JSON 解析失敗或系統例外拋出 `ItemStateFetchError`（fail-closed）。
     """
+    cfg = config or AppConfig.default()
     base = verified_base_url.strip().rstrip("/")
     url = f"{base}/api/collections/{collection_id}/items/{picture_id}"
     headers: Dict[str, str] = {}
@@ -322,7 +324,7 @@ async def fetch_item_state(
         if token:
             headers["Authorization"] = f"Bearer {token}"
 
-    timeout = ClientTimeout(total=timeout_sec if timeout_sec is not None else Settings.UPLOAD_TIMEOUT)
+    timeout = ClientTimeout(total=timeout_sec if timeout_sec is not None else cfg.upload.upload_timeout)
     try:
         async with session.get(url, headers=headers, timeout=timeout) as resp:
             if resp.status == 102:
@@ -401,6 +403,7 @@ async def hide_collection_and_verify(
     collection_id: str,
     api_client: Optional[GeoVisioAPIClient] = None,
     timeout_sec: Optional[int] = None,
+    config: Optional[AppConfig] = None,
 ) -> Tuple[bool, str]:
     """
     將新建立的序列設為隱藏並讀回確認（fail-closed）：
@@ -409,6 +412,7 @@ async def hide_collection_and_verify(
     2. 送出 `GET {verified_base_url}/api/collections/{collection_id}` 確認伺服器端已隱藏
     3. 絕不使用 `GeoVisioAPIClient.get_collection_by_id`（避免寫檔進 `output/`），日誌絕不印出 token
     """
+    cfg = config or AppConfig.default()
     base = verified_base_url.strip().rstrip("/")
     url = f"{base}/api/collections/{collection_id}"
     headers: Dict[str, str] = {}
@@ -419,7 +423,7 @@ async def hide_collection_and_verify(
 
     patch_headers = dict(headers)
     patch_headers["Content-Type"] = "application/json"
-    timeout = ClientTimeout(total=timeout_sec if timeout_sec is not None else Settings.UPLOAD_TIMEOUT)
+    timeout = ClientTimeout(total=timeout_sec if timeout_sec is not None else cfg.upload.upload_timeout)
 
     try:
         async with session.patch(
@@ -479,6 +483,7 @@ async def inspect_registry_collection_for_reuse(
     require_empty: bool = True,
     api_client: Optional[GeoVisioAPIClient] = None,
     timeout_sec: Optional[int] = None,
+    config: Optional[AppConfig] = None,
 ) -> RegistryReuseCheckResult:
     """
     在重用本機序列註冊表 `pano_collections.jsonl` 內的既有序列前執行嚴格唯讀檢查（fail-closed）：
@@ -493,7 +498,8 @@ async def inspect_registry_collection_for_reuse(
        - 當 `require_empty=True`（狀態檔沒有該序列記錄）時，`stats:items.count` 必須嚴格等於 0
     5. 本函式純唯讀，絕不送出任何 PATCH（不改變既有序列可見度）。
     """
-    validate_not_protected_collection(collection_id, mode="upload", sequence_id=sequence_id)
+    cfg = config or AppConfig.default()
+    validate_not_protected_collection(collection_id, mode="upload", sequence_id=sequence_id, config=config)
 
     base = verified_base_url.strip().rstrip("/")
     url = f"{base}/api/collections/{collection_id}"
@@ -503,7 +509,7 @@ async def inspect_registry_collection_for_reuse(
         if token:
             headers["Authorization"] = f"Bearer {token}"
 
-    timeout = ClientTimeout(total=timeout_sec if timeout_sec is not None else Settings.UPLOAD_TIMEOUT)
+    timeout = ClientTimeout(total=timeout_sec if timeout_sec is not None else cfg.upload.upload_timeout)
 
     try:
         async with session.get(url, headers=headers, timeout=timeout) as resp:
@@ -600,18 +606,23 @@ def create_pano_api_client(
     verified_base_url: str,
     session: aiohttp.ClientSession,
     auth_config: Optional[Dict[str, Any]] = None,
+    config: Optional[AppConfig] = None,
 ) -> GeoVisioAPIClient:
     """
     以已驗證的 `base_url` 建立 `GeoVisioAPIClient`，並明確傳入 `dry_run=False`。
 
     避免 `Settings.BACKFILL_DRY_RUN=True` 導致 POST/PATCH 被靜默攔截、使 `create_collection` 回 None。
+    只有在注入設定時才傳入 `config=`，維持既有測試對呼叫引數的精確斷言。
     """
-    return GeoVisioAPIClient(
-        base_url=verified_base_url,
-        session=session,
-        auth_config=auth_config,
-        dry_run=False,
-    )
+    kwargs: Dict[str, Any] = {
+        "base_url": verified_base_url,
+        "session": session,
+        "auth_config": auth_config,
+        "dry_run": False,
+    }
+    if config is not None:
+        kwargs["config"] = config
+    return GeoVisioAPIClient(**kwargs)
 
 
 @dataclass(frozen=True)
@@ -653,6 +664,7 @@ def _parse_int_tag(val: Any) -> Optional[int]:
 async def read_exiftool_metadata_batch(
     image_paths: Sequence[Path],
     exiftool_path: Optional[str] = None,
+    config: Optional[AppConfig] = None,
 ) -> Dict[Path, Dict[str, Any]]:
     """
     以非同步子行程批次呼叫 `exiftool -json -n` 讀取多張照片的必要 EXIF／XMP 標籤。
@@ -660,6 +672,7 @@ async def read_exiftool_metadata_batch(
     - 使用 `asyncio.to_thread(subprocess.run, ...)` 避免阻塞事件迴圈。
     - 純唯讀讀取，絕不修改任何檔案。
     """
+    cfg = config or AppConfig.default()
     unique_paths: List[Path] = []
     seen: set[Path] = set()
     for p in image_paths:
@@ -671,7 +684,7 @@ async def read_exiftool_metadata_batch(
     if not unique_paths:
         return {}
 
-    exe = exiftool_path or Settings.EXIFTOOL_PATH
+    exe = exiftool_path or cfg.pano.exiftool_path
     cmd: List[str] = [
         exe,
         "-json",
@@ -781,6 +794,7 @@ async def preflight_check_images(
     records: Sequence[StandardImageRecord],
     images_dir: Path,
     exiftool_path: Optional[str] = None,
+    config: Optional[AppConfig] = None,
 ) -> Dict[str, PreflightCheckResult]:
     """
     對一批待上傳記錄執行上傳前檢查（圖檔實際尺寸 2:1 ＋ 批次 exiftool 中繼資料檢查）。
@@ -788,6 +802,11 @@ async def preflight_check_images(
     - 不修改任何檔案。
     - 任一張缺少任一必要標籤或尺寸不符即標記 `ok=False` 與原因清單，不中止整批。
     """
+    eff_exiftool_path = (
+        exiftool_path
+        if exiftool_path is not None
+        else (config.pano.exiftool_path if config is not None else None)
+    )
     results: Dict[str, PreflightCheckResult] = {}
     valid_dims: List[Tuple[StandardImageRecord, Path, int, int]] = []
 
@@ -823,7 +842,7 @@ async def preflight_check_images(
     try:
         tags_map = await read_exiftool_metadata_batch(
             [item[1] for item in valid_dims],
-            exiftool_path=exiftool_path,
+            exiftool_path=eff_exiftool_path,
         )
     except Exception as exc:
         err_msg = f"exiftool 批次檢查失敗: {exc}"
@@ -910,6 +929,7 @@ def build_pano_picture_semantics(
     *,
     include_keyname: Optional[bool] = None,
     warn_annotations: bool = True,
+    config: Optional[AppConfig] = None,
 ) -> List[Dict[str, str]]:
     """
     組裝 360 照片上傳後要寫入的 semantics（比照平面格式，不呼叫 ImageUploader）。
@@ -918,6 +938,7 @@ def build_pano_picture_semantics(
     - 若 `Settings.ENABLE_KEYNAME_SEMANTIC`（或顯式參數）為真，加上 `keyname` 標籤
     - 不在此處處理 `annotations`；當 `warn_annotations=True`（例如停用辨識框寫入或單獨呼叫）時記一則警告
     """
+    cfg = config or AppConfig.default()
     if warn_annotations and record.annotations:
         logger.warning(
             "360 上傳 - 暫不處理辨識框 (annotations)，已忽略: keyname=%s (%d 筆)",
@@ -925,7 +946,7 @@ def build_pano_picture_semantics(
             len(record.annotations),
         )
 
-    use_keyname = Settings.ENABLE_KEYNAME_SEMANTIC if include_keyname is None else include_keyname
+    use_keyname = cfg.features.enable_keyname_semantic if include_keyname is None else include_keyname
     items: List[Dict[str, str]] = []
     seen: set[Tuple[str, str, str]] = set()
 
@@ -1022,7 +1043,7 @@ class PanoUploadStateStore:
             self.sequence_collections[sequence_id] = collection_id
 
 
-class PanoImageUploader:
+class PanoImageUploader(ConfigHolder):
     """單張 360 全景照片上傳器（支援 tenacity 指數退避重試與上傳後語意寫入）。"""
 
     def __init__(
@@ -1036,32 +1057,35 @@ class PanoImageUploader:
         is_blurred: Optional[bool] = None,
         write_annotations: Optional[bool] = None,
         max_annotations_per_picture: Optional[int] = None,
+        config: Optional[AppConfig] = None,
     ):
+        self._config = config
         if not isinstance(verified_base_url, str) or not verified_base_url.strip():
             raise ValueError("verified_base_url 為必填參數且不可為空（須由 guards.validate_target_url 回傳）")
+        cfg = self.config
         self.api_client = api_client
         self.session = session
         self.base_url: str = verified_base_url.strip().rstrip("/")
         self.send_gpano_overrides: bool = (
-            Settings.PANO_SEND_GPANO_OVERRIDES if send_gpano_overrides is None else send_gpano_overrides
+            cfg.pano.send_gpano_overrides if send_gpano_overrides is None else send_gpano_overrides
         )
         self.send_heading_override: bool = (
-            Settings.PANO_SEND_HEADING_OVERRIDE if send_heading_override is None else send_heading_override
+            cfg.pano.send_heading_override if send_heading_override is None else send_heading_override
         )
-        self.is_blurred: bool = Settings.PANO_IS_BLURRED if is_blurred is None else is_blurred
+        self.is_blurred: bool = cfg.pano.is_blurred if is_blurred is None else is_blurred
         self.write_annotations: bool = (
-            Settings.PANO_WRITE_ANNOTATIONS if write_annotations is None else write_annotations
+            cfg.pano.write_annotations if write_annotations is None else write_annotations
         )
         self.max_annotations_per_picture: int = (
-            Settings.PANO_MAX_ANNOTATIONS_PER_PICTURE
+            cfg.pano.max_annotations_per_picture
             if max_annotations_per_picture is None
             else int(max_annotations_per_picture)
         )
-        self.upload_timeout: int = Settings.UPLOAD_TIMEOUT
-        self.retry_attempts: int = Settings.RETRY_ATTEMPTS
-        self.retry_min_wait: int = Settings.RETRY_MIN_WAIT
-        self.retry_max_wait: int = Settings.RETRY_MAX_WAIT
-        self.item_ready_timeout: int = Settings.ITEM_READY_TIMEOUT
+        self.upload_timeout: int = cfg.upload.upload_timeout
+        self.retry_attempts: int = cfg.retry.attempts
+        self.retry_min_wait: int = cfg.retry.min_wait
+        self.retry_max_wait: int = cfg.retry.max_wait
+        self.item_ready_timeout: int = cfg.upload.item_ready_timeout
 
     async def _handle_post_response(
         self,
@@ -1281,6 +1305,7 @@ class PanoImageUploader:
             picture_id=picture_id,
             api_client=self.api_client,
             timeout_sec=self.upload_timeout,
+            config=self._config,
         )
 
     async def write_annotations_for_picture(
@@ -1470,7 +1495,12 @@ class PanoImageUploader:
 
         if not preflight_checked:
             try:
-                tags_map = await read_exiftool_metadata_batch([image_path])
+                if self._config is not None:
+                    tags_map = await read_exiftool_metadata_batch(
+                        [image_path], exiftool_path=self._config.pano.exiftool_path
+                    )
+                else:
+                    tags_map = await read_exiftool_metadata_batch([image_path])
             except Exception as exc:
                 msg = f"上傳前中繼資料檢查失敗: {exc}"
                 logger.error("360 上傳 - %s (keyname=%s)", msg, keyname)
@@ -1528,7 +1558,9 @@ class PanoImageUploader:
         # 上傳成功後寫入照片語意與辨識框（沒有 annotations 時行為與第三批完全相同）
         has_annotations = bool(record.annotations)
         need_annotations = bool(self.write_annotations and has_annotations)
-        semantics = build_pano_picture_semantics(record, warn_annotations=not self.write_annotations)
+        semantics = build_pano_picture_semantics(
+            record, warn_annotations=not self.write_annotations, config=self._config
+        )
         need_semantics = bool(semantics)
 
         attributes_written = True
@@ -1606,7 +1638,7 @@ class PanoImageUploader:
         )
 
 
-class PanoUploadRunner:
+class PanoUploadRunner(ConfigHolder):
     """360 序列上傳協調器（負責序列建立／續傳重用、Semaphore 並發控管與狀態檔持久化）。"""
 
     def __init__(
@@ -1627,14 +1659,17 @@ class PanoUploadRunner:
         heading_tolerance_deg: Optional[float] = None,
         progress_interval: int = 10,
         progress_callback: Optional[Callable[[str], None]] = None,
+        config: Optional[AppConfig] = None,
     ):
+        self._config = config
+        cfg = self.config
         self.api_client = api_client
         self.uploader = uploader
         self.state_store = state_store
         self.title_prefix = title_prefix
-        self.max_concurrent = validate_concurrency(max_concurrent)
+        self.max_concurrent = validate_concurrency(max_concurrent, config=config)
         self.hide_new_sequences: bool = (
-            Settings.PANO_HIDE_NEW_SEQUENCES if hide_new_sequences is None else bool(hide_new_sequences)
+            cfg.pano.hide_new_sequences if hide_new_sequences is None else bool(hide_new_sequences)
         )
         self.collection_registry: PanoCollectionRegistry = (
             collection_registry
@@ -1642,22 +1677,22 @@ class PanoUploadRunner:
             else PanoCollectionRegistry(self.state_store.state_dir)
         )
         self.inter_picture_delay_sec: float = float(
-            Settings.PANO_INTER_PICTURE_DELAY_SEC if inter_picture_delay_sec is None else inter_picture_delay_sec
+            cfg.pano.inter_picture_delay_sec if inter_picture_delay_sec is None else inter_picture_delay_sec
         )
         self.pause_every_n: int = int(
-            Settings.PANO_PAUSE_EVERY_N if pause_every_n is None else pause_every_n
+            cfg.pano.pause_every_n if pause_every_n is None else pause_every_n
         )
         self.pause_sec: float = float(
-            Settings.PANO_PAUSE_SEC if pause_sec is None else pause_sec
+            cfg.pano.pause_sec if pause_sec is None else pause_sec
         )
         self.max_consecutive_failures: int = int(
-            Settings.PANO_MAX_CONSECUTIVE_FAILURES if max_consecutive_failures is None else max_consecutive_failures
+            cfg.pano.max_consecutive_failures if max_consecutive_failures is None else max_consecutive_failures
         )
         self.verify_heading_at_end: bool = (
-            Settings.PANO_VERIFY_HEADING_AT_END if verify_heading_at_end is None else bool(verify_heading_at_end)
+            cfg.pano.verify_heading_at_end if verify_heading_at_end is None else bool(verify_heading_at_end)
         )
         self.heading_tolerance_deg: float = float(
-            Settings.PANO_HEADING_TOLERANCE_DEG if heading_tolerance_deg is None else heading_tolerance_deg
+            cfg.pano.heading_tolerance_deg if heading_tolerance_deg is None else heading_tolerance_deg
         )
         self.progress_interval: int = max(1, int(progress_interval))
         self.progress_callback = progress_callback
@@ -1682,7 +1717,9 @@ class PanoUploadRunner:
         """
         from src.pano.backfill import circular_heading_diff_deg
 
-        validate_not_protected_collection(collection_id, mode="verify_heading", sequence_id=sequence_id)
+        validate_not_protected_collection(
+            collection_id, mode="verify_heading", sequence_id=sequence_id, config=self._config
+        )
         ver = SequenceHeadingVerification(sequence_id=sequence_id, collection_id=collection_id)
 
         for rec in seq_records:
@@ -1843,9 +1880,9 @@ class PanoUploadRunner:
         for batch in batches:
             seq_key = batch.sequence_id
             state_cid = self.state_store.get_collection_id(seq_key)
-            validate_not_protected_collection(state_cid, mode="upload", sequence_id=seq_key)
+            validate_not_protected_collection(state_cid, mode="upload", sequence_id=seq_key, config=self._config)
             for reg_cid in self.collection_registry.get_all_collection_ids_for_sequence(seq_key):
-                validate_not_protected_collection(reg_cid, mode="upload", sequence_id=seq_key)
+                validate_not_protected_collection(reg_cid, mode="upload", sequence_id=seq_key, config=self._config)
             for rec in batch.records:
                 entry = self.state_store.get_entry(rec.keyname)
                 if entry:
@@ -1853,6 +1890,7 @@ class PanoUploadRunner:
                         str(entry.get("collection_id") or "").strip() or None,
                         mode="upload",
                         sequence_id=seq_key,
+                        config=self._config,
                     )
 
         for batch_idx, batch in enumerate(batches):
@@ -1970,7 +2008,10 @@ class PanoUploadRunner:
                 continue
 
             # 上傳前檢查必須在 create_collection 之前完成，避免全部失敗時留下空序列
-            preflight_map = await preflight_check_images(pending_records, images_dir)
+            if self._config is not None:
+                preflight_map = await preflight_check_images(pending_records, images_dir, config=self._config)
+            else:
+                preflight_map = await preflight_check_images(pending_records, images_dir)
             passed_records: List[StandardImageRecord] = []
             for rec in pending_records:
                 pf = preflight_map[rec.keyname]
@@ -2025,6 +2066,7 @@ class PanoUploadRunner:
                         require_empty=True,
                         api_client=self.api_client,
                         timeout_sec=self.uploader.upload_timeout,
+                        config=self._config,
                     )
                     if reuse_check.action == "reuse":
                         collection_id = reg_cid
@@ -2102,7 +2144,7 @@ class PanoUploadRunner:
                         _emit_progress_if_due()
                     continue
 
-                validate_not_protected_collection(collection_id, mode="upload", sequence_id=seq_key)
+                validate_not_protected_collection(collection_id, mode="upload", sequence_id=seq_key, config=self._config)
                 # 註冊表寫入（Task 2b）：create_collection 成功後、隱藏與上傳任何照片之前立即落盤
                 self.collection_registry.register_collection(
                     collection_id=collection_id,
@@ -2117,6 +2159,7 @@ class PanoUploadRunner:
                         collection_id=collection_id,
                         api_client=self.api_client,
                         timeout_sec=self.uploader.upload_timeout,
+                        config=self._config,
                     )
                     if not hide_ok:
                         logger.error(

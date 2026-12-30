@@ -17,14 +17,14 @@ from typing import Optional, Dict, Tuple
 
 # 導入設定
 try:
-    from src.config.settings import Settings
+    from src.config.app_config import AppConfig, ConfigHolder
 except ImportError:
-    from ..config.settings import Settings
+    from ..config.app_config import AppConfig, ConfigHolder
 
 logger = logging.getLogger(__name__)
 
 
-class ResourceMonitor:
+class ResourceMonitor(ConfigHolder):
     """
     簡化版資源監控器
     
@@ -38,13 +38,16 @@ class ResourceMonitor:
         warning_threshold: Optional[int] = None,
         check_interval: Optional[int] = None,
         query_cache_ttl: Optional[int] = None,
+        config: Optional[AppConfig] = None,
     ):
-        # 優先使用傳入的參數，否則從 Settings 讀取
-        self.db_url = db_url or Settings.DATABASE_URL
-        self.safe_threshold = safe_threshold or Settings.JOB_QUEUE_SAFE_THRESHOLD
-        self.warning_threshold = warning_threshold or Settings.JOB_QUEUE_WARNING_THRESHOLD
-        self.check_interval = check_interval or Settings.RESOURCE_CHECK_INTERVAL
-        self.query_cache_ttl = query_cache_ttl or Settings.RESOURCE_QUEUE_CACHE_TTL
+        self._config = config
+        cfg = self.config
+        # 優先使用傳入的參數，否則從設定讀取
+        self.db_url = db_url or cfg.environment.database_url
+        self.safe_threshold = safe_threshold or cfg.monitor.job_queue_safe_threshold
+        self.warning_threshold = warning_threshold or cfg.monitor.job_queue_warning_threshold
+        self.check_interval = check_interval or cfg.monitor.resource_check_interval
+        self.query_cache_ttl = query_cache_ttl or cfg.monitor.resource_queue_cache_ttl
         self.db_pool: Optional[asyncpg.Pool] = None
         self._owns_pool: bool = False
         self._cached_result: Optional[Tuple[bool, Dict]] = None
@@ -285,8 +288,10 @@ class ResourceMonitor:
 _resource_monitor_instance = None
 
 
-def get_resource_monitor() -> ResourceMonitor:
-    """取得全域資源監控器實例"""
+def get_resource_monitor(config: Optional[AppConfig] = None) -> ResourceMonitor:
+    """沒傳設定：回傳全域單例（行為同前）。傳了設定：回傳用該設定建立的新實例，不快取。"""
+    if config is not None:
+        return ResourceMonitor(config=config)
     global _resource_monitor_instance
     if _resource_monitor_instance is None:
         _resource_monitor_instance = ResourceMonitor()

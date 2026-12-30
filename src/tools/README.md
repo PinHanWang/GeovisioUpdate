@@ -47,7 +47,7 @@ python -m src.tools.fill_missing_heading --database-url postgresql://gvs:密碼@
 
 ### `verify_pano_sequence.py`
 
-360 上傳後，把伺服器上的序列與上傳用的標準 JSONL 逐張比對：張數、狀態、360 標記與尺寸、方位角、辨識框數、切片。**只發 GET，不寫任何資料，也不連資料庫。** 網址與 token 取自 `.env`。用法與判讀見 `docs/guides/360影像上傳操作手冊.md` 第四節 5。
+360 上傳後，把伺服器上的序列與上傳用的標準 JSONL 逐張比對：張數、狀態、360 標記與尺寸、方位角、辨識框數、圖磚。**只發 GET，不寫任何資料，也不連資料庫。** 網址與 token 取自 `.env`。用法與判讀見 `docs/guides/360影像上傳操作手冊.md` 第四節 5。
 
 ```bash
 python -m src.tools.verify_pano_sequence --collection-id <序列 ID> --jsonl <records.jsonl>

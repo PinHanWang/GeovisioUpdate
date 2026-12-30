@@ -10,7 +10,7 @@
     3. 360：pers:interior_orientation.field_of_view = 360，尺寸 7680x3840
     4. 方位角：view:azimuth 與 JSONL 的 heading 圓周差 <= --heading-tol（預設 1 度）
     5. 辨識框：每張照片的辨識框數與 JSONL 的 annotations 筆數一致
-    6. 切片：隨機抽 --tile-sample 張，GET /api/pictures/{id}/tiled/0_0.jpg 回 200
+    6. 圖磚：隨機抽 --tile-sample 張，GET /api/pictures/{id}/tiled/0_0.jpg 回 200
 
 安全：全程只發 GET，不寫任何資料；token 取自 Settings（.env），不會印出或寫進報告。
 網址同樣取自 Settings，執行時會印出，請確認指向要驗證的環境。
@@ -34,7 +34,7 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional
 
 import aiohttp
 
-from src.config.settings import Settings
+from src.config.app_config import AppConfig
 
 EXPECTED_FOV = 360
 EXPECTED_SIZE = [7680, 3840]
@@ -147,7 +147,7 @@ async def probe_tiles(
     session: aiohttp.ClientSession, base: str, headers: Dict[str, str],
     picture_ids: List[str], concurrency: int,
 ) -> Dict[str, int]:
-    """對抽樣照片 GET 0_0 切片，回傳 {picture_id: HTTP 狀態碼}；連線錯誤記為 0。"""
+    """對抽樣照片 GET 0_0 圖磚，回傳 {picture_id: HTTP 狀態碼}；連線錯誤記為 0。"""
     sem = asyncio.Semaphore(concurrency)
     result: Dict[str, int] = {}
 
@@ -201,18 +201,19 @@ def summarize(result: Dict[str, Any], tiles: Dict[str, int], server_stats_count:
     }
 
 
-async def run(args: argparse.Namespace) -> int:
+async def run(args: argparse.Namespace, config: Optional[AppConfig] = None) -> int:
+    cfg = config or AppConfig.default()
     try:
         expected = load_expected(Path(args.jsonl))
     except (OSError, ValueError, KeyError, json.JSONDecodeError) as exc:
         print(f"讀取 JSONL 失敗: {exc}", file=sys.stderr)
         return 2
 
-    base = Settings.TMS_GEOVISIO_URL.rstrip("/")
+    base = cfg.environment.geovisio_url.rstrip("/")
     print(f"驗證目標：{base}（序列 {args.collection_id}）；JSONL {len(expected)} 筆")
     headers = (
-        {"Authorization": f"Bearer {Settings.GEOVISIO_API_TOKEN}"}
-        if Settings.ENABLE_AUTH and Settings.GEOVISIO_API_TOKEN
+        {"Authorization": f"Bearer {cfg.environment.api_token}"}
+        if cfg.environment.enable_auth and cfg.environment.api_token
         else {}
     )
     timeout = aiohttp.ClientTimeout(total=120)
@@ -244,7 +245,7 @@ async def run(args: argparse.Namespace) -> int:
 
     for name, ok in report["checks"].items():
         print(f"  {'通過' if ok else '失敗'}  {name}")
-    print(f"伺服器 {report['server_count']} 張／JSONL {report['expected_count']} 筆；切片抽查 {report['tiles_checked']} 張")
+    print(f"伺服器 {report['server_count']} 張／JSONL {report['expected_count']} 筆；圖磚抽查 {report['tiles_checked']} 張")
     if not report["passed"]:
         print("問題數量：" + "、".join(f"{k}={v}" for k, v in report["problem_counts"].items() if v))
         for k, v in report["samples"].items():
@@ -256,16 +257,16 @@ async def run(args: argparse.Namespace) -> int:
     return 0 if report["passed"] else 1
 
 
-def main() -> int:
+def main(config: Optional[AppConfig] = None) -> int:
     ap = argparse.ArgumentParser(description="360 全景序列驗證工具（只發 GET）")
     ap.add_argument("--collection-id", required=True, help="伺服器上的序列 ID")
     ap.add_argument("--jsonl", required=True, help="上傳用的標準 JSONL（含 keyname、heading、annotations）")
     ap.add_argument("--heading-tol", type=float, default=1.0, help="方位角容許圓周差（度），預設 1")
-    ap.add_argument("--tile-sample", type=int, default=20, help="切片抽查張數，預設 20；0 表示不抽查")
-    ap.add_argument("--seed", type=int, default=42, help="切片抽樣的亂數種子")
-    ap.add_argument("--concurrency", type=int, default=2, help="切片查詢並發數，預設 2")
+    ap.add_argument("--tile-sample", type=int, default=20, help="圖磚抽查張數，預設 20；0 表示不抽查")
+    ap.add_argument("--seed", type=int, default=42, help="圖磚抽樣的亂數種子")
+    ap.add_argument("--concurrency", type=int, default=2, help="圖磚查詢並發數，預設 2")
     ap.add_argument("--report", help="另存 JSON 報告的路徑")
-    return asyncio.run(run(ap.parse_args()))
+    return asyncio.run(run(ap.parse_args(), config=config))
 
 
 if __name__ == "__main__":

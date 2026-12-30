@@ -1,0 +1,87 @@
+{
+  "stats": {
+    "total_csv": 1,
+    "total_dates": 1,
+    "total_sequences": 1,
+    "successful_sequences": 1,
+    "failed_sequences": 0
+  },
+  "calls": [
+    {
+      "method": "PATCH",
+      "path": "/api/collections/col-9",
+      "json": {
+        "semantics": [
+          {
+            "key": "project",
+            "value": "StandardUpload",
+            "action": "add"
+          },
+          {
+            "key": "subproject",
+            "value": "golden",
+            "action": "add"
+          },
+          {
+            "key": "transport",
+            "value": "car",
+            "action": "add"
+          },
+          {
+            "key": "capture_date",
+            "value": "2026-10-22",
+            "action": "add"
+          },
+          {
+            "key": "sequence_id",
+            "value": "0",
+            "action": "add"
+          }
+        ]
+      }
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/collections/col-9/items/pic-9",
+      "json": {
+        "semantics": [
+          {
+            "key": "keyname",
+            "value": "20261022023000000_A",
+            "action": "add"
+          },
+          {
+            "key": "speed",
+            "value": "35",
+            "action": "add"
+          },
+          {
+            "key": "ai_percentage",
+            "value": "85.5",
+            "action": "add"
+          }
+        ],
+        "heading": 0
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/collections/col-9/items/pic-9/annotations",
+      "json": {
+        "shape": [
+          768,
+          432,
+          1152,
+          648
+        ],
+        "semantics": [
+          {
+            "key": "detection_label",
+            "value": "標線人行道",
+            "action": "add"
+          }
+        ]
+      }
+    }
+  ]
+}

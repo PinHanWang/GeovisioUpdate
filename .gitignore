@@ -6,6 +6,9 @@ __pycache__/
 output/
 logs/
 data/
+dist/
+docker/.env
+docker/image/
 logs/
 projects/
 **/*.log

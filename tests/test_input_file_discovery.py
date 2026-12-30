@@ -18,6 +18,7 @@ from unittest import mock
 from src.adapters.base_adapter import BaseUploadAdapter
 from src.adapters.standard_adapter import StandardSchemaAdapter
 from src.adapters.tms_csv_adapter import TmsLegacyCsvAdapter
+from src.config.app_config import AppConfig
 from src.config.settings import Settings
 from src.upload_pipeline import GeoVisioUploadPipeline
 
@@ -107,7 +108,7 @@ class TestPipelinePassesAdapterExtensions(unittest.IsolatedAsyncioTestCase):
         with mock.patch.object(GeoVisioUploadPipeline, "validate_env"), \
                 mock.patch.object(GeoVisioUploadPipeline, "initialize_modules", new=mock.AsyncMock()), \
                 mock.patch.object(GeoVisioUploadPipeline, "_finalize", new=mock.AsyncMock()), \
-                mock.patch.object(Settings, "get_csv_files", return_value=[]) as scan:
+                mock.patch.object(AppConfig, "get_csv_files", return_value=[]) as scan:
             await pipeline.run()
         return scan
 

@@ -12,12 +12,13 @@ Hawser 代理標準 Docker Remote API:
 import asyncio
 import aiohttp
 import logging
+from typing import Optional
 
 # 導入設定
 try:
-    from src.config.settings import Settings
+    from src.config.app_config import AppConfig, ConfigHolder
 except ImportError:
-    from ..config.settings import Settings
+    from ..config.app_config import AppConfig, ConfigHolder
 
 logger = logging.getLogger(__name__)
 
@@ -25,13 +26,15 @@ logger = logging.getLogger(__name__)
 _HAWSER_PORT = 2376
 
 
-class HawserDockerMonitor:
-    def __init__(self):
+class HawserDockerMonitor(ConfigHolder):
+    def __init__(self, config: Optional[AppConfig] = None):
         """
         初始化監控器，從 Settings 讀取配置。
         """
-        # 從 Settings 讀取配置
-        self.target_ip = Settings.DOCKER_TARGET_IP
+        self._config = config
+        cfg = self.config
+        # 從設定讀取配置
+        self.target_ip = cfg.environment.docker_target_ip
         self.hawser_port = _HAWSER_PORT
         
         # Hawser 代理標準 Docker API，不需要 /v1 前綴
@@ -39,15 +42,15 @@ class HawserDockerMonitor:
         self.base_url = f"http://{self.target_ip}:{self.hawser_port}"
         
         # Discord 配置
-        self.token = Settings.DISCORD_BOT_TOKEN
-        self.channel_id = Settings.DISCORD_CHANNEL_ID
+        self.token = cfg.environment.discord_bot_token
+        self.channel_id = cfg.environment.discord_channel_id
         
         # 容器資訊
-        self.container_name = Settings.DOCKER_CONTAINER_NAME
+        self.container_name = cfg.monitor.docker_container_name
         self.service_port = "5001"
         
         # 告警閥值
-        self.mem_threshold_mb = Settings.MONITOR_MEM_THRESHOLD_MB
+        self.mem_threshold_mb = cfg.monitor.monitor_mem_threshold_mb
         
         self._stop_event = asyncio.Event()
         

@@ -1,0 +1,124 @@
+{
+  "rc": 0,
+  "api_cls_kwargs": {
+    "base_url": "http://192.168.61.1:3000",
+    "session": "<session>",
+    "auth_config": null,
+    "dry_run": false
+  },
+  "post": [
+    {
+      "args": [
+        "http://192.168.61.1:3000/api/collections/col-mock-1/items"
+      ],
+      "kwargs": {
+        "data": [
+          [
+            "position",
+            "1"
+          ],
+          [
+            "isBlurred",
+            "true"
+          ],
+          [
+            "override_capture_time",
+            "2026-01-01T00:00:01.000Z"
+          ],
+          [
+            "override_latitude",
+            "25.0"
+          ],
+          [
+            "override_longitude",
+            "121.5001"
+          ],
+          [
+            "override_Exif.GPSInfo.GPSImgDirection",
+            "904/10"
+          ],
+          [
+            "override_Exif.GPSInfo.GPSImgDirectionRef",
+            "T"
+          ],
+          [
+            "picture",
+            "<file>"
+          ]
+        ],
+        "headers": {}
+      }
+    },
+    {
+      "args": [
+        "http://192.168.61.1:3000/api/collections/col-mock-1/items"
+      ],
+      "kwargs": {
+        "data": [
+          [
+            "position",
+            "2"
+          ],
+          [
+            "isBlurred",
+            "true"
+          ],
+          [
+            "override_capture_time",
+            "2026-01-01T00:00:02.000Z"
+          ],
+          [
+            "override_latitude",
+            "25.0"
+          ],
+          [
+            "override_longitude",
+            "121.5002"
+          ],
+          [
+            "override_Exif.GPSInfo.GPSImgDirection",
+            "908/10"
+          ],
+          [
+            "override_Exif.GPSInfo.GPSImgDirectionRef",
+            "T"
+          ],
+          [
+            "picture",
+            "<file>"
+          ]
+        ],
+        "headers": {}
+      }
+    }
+  ],
+  "patch": [],
+  "get": [
+    {
+      "args": [
+        "http://192.168.61.1:3000/api/collections/col-mock-1/items/pic-mock-1"
+      ],
+      "kwargs": {
+        "headers": {}
+      }
+    },
+    {
+      "args": [
+        "http://192.168.61.1:3000/api/collections/col-mock-1/items/pic-mock-1"
+      ],
+      "kwargs": {
+        "headers": {}
+      }
+    }
+  ],
+  "create_collection": [
+    {
+      "title": "__test_360_StandardUpload [2026-01-01] Sequence: pano_20260101_080000"
+    }
+  ],
+  "update_item_metadata_calls": 2,
+  "state_files": [
+    "pano_collections.jsonl",
+    "pano_upload_state.jsonl"
+  ]
+}

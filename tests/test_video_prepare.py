@@ -42,6 +42,32 @@ class Base(unittest.TestCase):
         return p.parse_args(self.argv(*extra))
 
 
+class ExtractExpectationTests(Base):
+    """影片檢查的預期值：預設由軌跡推算，不再沿用 extract 寫死的範例值。"""
+
+    def extract_cmd(self, *extra):
+        step = [s for s in p.build_steps(self.args(*extra)) if s.name == "extract"][0]
+        return step.args
+
+    def test_default_derives_duration_from_the_track_and_skips_the_timecode_check(self):
+        cmd = self.extract_cmd()
+        self.assertIn("--expected-duration-from-track", cmd)
+        self.assertEqual(Path(cmd[cmd.index("--expected-duration-from-track") + 1]), self.out / "track.csv")
+        self.assertIn("--no-timecode-check", cmd)
+        for flag in ("--expected-duration", "--expected-timecode", "--duration-tolerance"):
+            self.assertNotIn(flag, cmd)
+
+    def test_explicit_values_are_forwarded_and_replace_the_derived_ones(self):
+        cmd = self.extract_cmd(
+            "--expected-duration", "3621.7", "--duration-tolerance", "5", "--expected-timecode", "08:02:36:29",
+        )
+        self.assertEqual(cmd[cmd.index("--expected-duration") + 1], "3621.7")
+        self.assertEqual(cmd[cmd.index("--duration-tolerance") + 1], "5.0")
+        self.assertEqual(cmd[cmd.index("--expected-timecode") + 1], "08:02:36:29")
+        self.assertNotIn("--expected-duration-from-track", cmd)
+        self.assertNotIn("--no-timecode-check", cmd)
+
+
 class FakeRunner:
     """記錄被呼叫的指令；可指定某一步回傳失敗，並模擬各模組的產出檔。"""
 
@@ -125,6 +151,16 @@ class ContractTests(Base):
             ).stdout
             for flag in {a for a in st.args if a.startswith("--")}:
                 self.assertIn(flag, helptext, f"{module} 的 --help 找不到 {flag}")
+
+    def test_force_is_passed_to_extract_only_when_requested(self):
+        """抽幀預設會續跑，所以 prepare --force（全部重做）要讓抽幀也忽略既有紀錄；沒給 --force 時不能多傳。"""
+        def extract_args(*extra):
+            return next(st for st in p.build_steps(self.args(*extra)) if st.name == "extract").args
+
+        self.assertNotIn("--force", extract_args())
+        self.assertIn("--force", extract_args("--force"))
+        others = [st for st in p.build_steps(self.args("--force")) if st.name != "extract"]
+        self.assertTrue(all("--force" not in st.args for st in others))
 
 
 class RunPipelineTests(Base):

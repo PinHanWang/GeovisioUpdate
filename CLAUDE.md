@@ -110,6 +110,13 @@ src/
 
 [src/config/settings.py](src/config/settings.py) 的 `Settings` 為 class 層級屬性（非實例）。所有環境變數在 module 載入時一次性由 `os.getenv()` 讀取。其他模組一律引用 `Settings.屬性名稱`，**不得自行呼叫 `os.getenv()`**。
 
+平面上傳路徑（`upload_pipeline`、`api/`、`optimization/`、`adapters/`、`monitoring/`、`models/schema`）已改為可注入 [`AppConfig`](src/config/app_config.py)（不可變的設定快照，`AppConfig.default()` 每次即時讀 `Settings`，不快取）：
+
+- 這些類別繼承 `ConfigHolder`，建構子有選用的 `config` 參數，內部一律用 `self.config.群組.欄位`；沒注入時行為與直接讀 `Settings` 相同。
+- 新程式碼優先收 `config: AppConfig`，不要新增 `Settings.X` 引用。`Settings.X` 對應的 `config.群組.欄位` 查 `SETTINGS_MAP`。
+- `src/main.py`、`src/pano`、`src/video`、`src/tools` 尚未遷移，仍用 `Settings`。
+- 新增設定屬性時，同步加進 `AppConfig`（`SETTINGS_MAP` 與對應 dataclass 欄位），否則 `tests/test_app_config.py` 的完整性測試會失敗。
+
 ### 認證機制
 
 GeoVisio 使用**內部 HS256 JWT token**（非 Keycloak OAuth）。Token 需在 GeoVisio API Docker 容器內執行 `_generate_jwt_token()` 產生，存入 `.env` 的 `GEOVISIO_API_TOKEN`。設定 `ENABLE_AUTH=true` 即可啟用。詳細的三步驟產生流程請參考 README.md。
@@ -145,10 +152,30 @@ GeoVisio 使用**內部 HS256 JWT token**（非 Keycloak OAuth）。Token 需在
 - **已完成**：批次上傳、斷點續傳、去重（KeyName + MD5）、資源監控（Job Queue 節流）、多 CSV 匯入、Docker 容器監控、設定分層（`.env` 僅保留環境特定值，可調校參數移至 `config.toml`）、Adapter 拆分（`tms_csv`／`standard`）、回填模式與 `--dry-run`、續傳前內容檢查（不重用混有別批資料的 Collection）
 - **正式環境**：61.1 已升級到 GeoVisio 2.16.0（tag `V2.16.1`）；第 6 期已上傳；破損標線辨識框、`keyname`／`speed`／`heading` 已回填（見 `docs/reports/正式環境*報告.md`、`docs/reports/破損標線辨識框回填評估.md`）
 - **360 全景影像（V2.17.0，已併入 `main`）**：前處理與獨立上傳已完成，整段 `005_006(1).mp4` 共 1276 張已上傳並通過逐張驗證；待辦（辨識結果的正式模型名稱與其餘辨識框、Insta360 SDK）見 `docs/guides/360影像上傳操作手冊.md` 第八節；`V2.18.0` 已新增逐張驗證腳本 `src.tools.verify_pano_sequence` 與一鍵前處理 `src.video.prepare`
-- **UploadSet 已併入 main**（`9c07981`，旗標 `USE_UPLOAD_SET_API` 預設 `false`）：正式機實測請求數降約 74%、時間縮短一成多到近四成。新舊對照見 `docs/guides/上傳邏輯新舊對照.md`、實驗見 `docs/reports/UploadSet正式機實驗報告.md`、程式審查見 `docs/reports/UploadSet程式審查報告.md`（目前在未合併的 `feature/broken-eval-sampling` 分支；無高風險；輪詢逾時後重跑會重傳一次，伺服器依檔案內容判重（回 409），不會產生重複照片，只可能殘留空的 UploadSet，見 `docs/guides/上傳邏輯新舊對照.md` 第 11 項）
+- **UploadSet 已併入 main**（`9c07981`，旗標 `USE_UPLOAD_SET_API` 預設 `false`）：正式機實測請求數降約 74%、時間縮短一成多到近四成。新舊對照見 `docs/guides/平面上傳說明.md`、實驗見 `docs/reports/UploadSet正式機實驗報告.md`、程式審查見 `docs/reports/UploadSet程式審查報告.md`（目前在未合併的 `feature/broken-eval-sampling` 分支；無高風險；輪詢逾時後重跑會重傳一次，伺服器依檔案內容判重（回 409），不會產生重複照片，只可能殘留空的 UploadSet，見 `docs/guides/平面上傳說明.md` 第 7.3 節表中第 11 項）
+- **360 前處理 API 與上傳 API 服務（已實作，全部在 `integration/upload-api-service`，尚未合併 main 與打標籤；各階段分支已於 2026-12-24 清理，提交都在此分支內）**：階段 1（volume、設定、映像檔）、階段 2（任務、4 支端點、Swagger 說明）、階段 3（文件與容器內驗證）與兩輪程式審查（效能、正確性與安全）都已完成；**2026-12-28 已在 61.2 實測**（報告見 `docs/reports/2026-12-28-61.2測試容器實測報告.md`）：容器內抽幀約每張 1 秒、約 1 小時的影片 2309 張前處理約 45 分鐘、正式上傳每張約 4.5 秒（2309 張約 3 小時），已真實上傳並逐張驗證（8/9 項通過，方位角 2 張因整數化差 1 到 2 度）；單個 `ffmpeg` 與 `telemetry` 的容器內記憶體尖峰尚未量測。實測修正的缺陷：`/files` 可瀏覽 `video/`、路徑含 NUL 回 403、前處理的預期影片長度改由軌跡推算（舊的預設值是第一批樣本的常數，換影片必失敗）。文件已整合：`docs/guides/` 只剩 5 份現行文件，`技術架構分析`、`Panoramax平台能力調查` 移到 `docs/reference/`。計畫見 `docs/plans/2026-12-24-360前處理API實作計畫.md`。`extract` 已支援中途續跑（`feature/extract-resume` 已帶入）。
 - **待合併分支（2026-12-23）**：`feature/broken-eval-sampling`（破損標線實驗工具，手冊 `docs/guides/破損標線辨識實驗流程.md`），等新模型評估後合併。合併後把工具補進上方「工具程式」與模組結構
 - **未做**：UploadSet 預設啟用（半成品退回舊流程、超過 73 張、JSONL 上傳模式皆未在正式機實測）；`/api/pictures/{id}` 直達路由與 `/api/jobs/stats`（收益未驗證，決定不做）；依決定未回填的欄位（原始辨識框、AI 信心度、項次、舊序列的序列屬性）
 - **已知問題**：2.16.0 逐筆寫入約 0.2% 會 `Server disconnected`（重跑補上）；標題 `{專案} Date: {日期}; Sequence ID: {n}` 不保證唯一，同日多檔會重複，續傳靠內容檢查；713 張 CSV 照片不在正式庫
+
+## 上傳 API 服務（`src/service`，Docker 部署）
+
+把上傳做成 FastAPI 後端（Swagger 在 `/docs`），容器不常駐、需要時才啟動。完整設計見 `docs/plans/2026-12-23-上傳API服務設計.md`，部署見 `docs/guides/Docker部署手冊.md`。
+
+```bash
+cd docker && ./deploy.sh           # 一鍵：載入或建置映像檔、產生 docker/.env（含隨機金鑰）、啟動並自我檢查；設定範本 docker/.env.example
+python -m src.service              # 容器內的啟動指令；本機沒有 /volume 掛載點會拒絕啟動
+```
+
+- **結構：** `src/service/{service_config,errors,volume,batches}.py`（volume 路徑解析、批次預檢）、`jobs/`（任務模型、原子持久化、排程、進度、九種執行函式）、`api/`（FastAPI 31 個端點，`/api/v1`）。與 `src/api/`（GeoVisio 客戶端）不同。
+- **任務設定走 `AppConfig`**（見上方「Settings 使用規範」）：執行函式用 `with_overrides` 組任務專用設定，**不改寫 `Settings`**；`LOCKED_FIELDS`（埠白名單等護欄）不可覆寫。
+- **平面任務在進程內 asyncio 執行；360 與驗證任務用子行程執行既有 CLI**（護欄邏輯只有 `src/pano/guards.py` 一份），服務以環境變數 `PANO_STATE_DIR` 固定狀態資料夾為 `/volume/state/pano`，請求無法指定。
+- **預設保守：** 寫入請求一律回 `202` 與 `job_id`；`dry_run` 預設 `true`；平面預演（`plan_only`）只產出計畫、不送任何寫入請求；請求模型 `extra="forbid"`，沒有任何參數能放寬護欄。
+- **效能設計（`JobStore`／`JobManager`／路由）：** 任務列表、冪等金鑰、同專案進行中查詢都走記憶體索引（`_index.json` 存檔，重新啟動只讀一個檔；最久每 5 秒對照一次資料夾名稱）；事件用位元組位移 `seek`（`GET .../events` 有 `limit` 與 `has_more`）；日誌尾端從檔尾往回讀；提交（`submit_async`）與所有檔案 I/O 都在執行緒內做，不阻塞事件迴圈；結束的任務移出記憶體（`get` 會從磁碟載入）；掃描一律 `scandir`，不逐項 `stat`（掛載資料夾每次約 6 ms）；`run_cli` 分塊讀取並在任何例外時終止子行程。**新增會被列表或輪詢呼叫的端點時，不要在 `async def` 裡直接做檔案 I/O，也不要呼叫會讀全部 `job.json` 的函式。** 審查與量測見 `docs/reports/2026-12-24-程式審查與效能優化報告.md`。
+- **360 前處理 API（`pano_prepare`，第十種任務）：** `POST /pano/prepare` 與 `.../continue`、兩支看方向檢查圖的 `GET`。以子行程執行 `src.video.prepare`；原始影片在唯讀的 `video/<專案>/`（`HOST_VIDEO_DIR`），輸出固定在 `output/prepare/<專案>/`。**凍結（有 `SHA256SUMS.txt`）後才可當 `pano` 批次來源**，凍結後不能重做；輸入檔或參數與先前不同就拒絕（`prepare_request.json` 指紋，因為 `prepare` 的完成標記不記參數）。方向確認只能走 `continue`，沒有任何欄位能略過。實作層設計見 `docs/plans/2026-12-24-360前處理API實作計畫.md`。
+- 新增 `Settings` 屬性時要同步更新 `AppConfig`（`SETTINGS_MAP`），或明列為 `UNMAPPED_SETTINGS`（服務設定 `SERVICE_*` 與 `src/video` 設定屬於後者）。
+- **一鍵部署：** `docker/`（`Dockerfile`／`docker-compose.yml`／`deploy.sh`／`deploy.ps1`／`make-bundle.sh`／`.env.example`）。**所有容器相關檔案與部署後的 `.env`、`data/` 都在 `docker/`，專案根目錄沒有**（根目錄的 `.env` 與 `.env.example` 是 CLI 用的，不是容器的）；服務預設只綁 `127.0.0.1`，要開放區網必須在 `docker/.env` 明確設 `SERVICE_BIND_ADDRESS`（腳本會警告）；建置：`docker build -f docker/Dockerfile .`（建置內容是整個專案，忽略規則在 `docker/Dockerfile.dockerignore`）。部署包自成一體（映像檔壓縮檔＋compose＋腳本），一個指令完成載入映像檔、建 `./data`、產生含隨機金鑰的 `.env`（第一次不含資料庫與 token，沒有寫入正式環境的能力）、啟動與自我檢查；在 Linux 以主機使用者的 uid 執行容器（`RUN_USER`），`./data` 不需要 chown；沒有壓縮檔但有 `Dockerfile` 時自動建置。映像檔版本只看 `VERSION` 檔。**`deploy.ps1` 必須是 UTF-8 含 BOM**（Windows PowerShell 5.1 會把沒有 BOM 的檔案當 ANSI 讀）；PowerShell 5.1 對原生指令的雙引號與 stderr 有怪行為，會失敗的原生指令一律走 `Test-Native`。
+- 測試 API 需要 `httpx`。Windows 上有 3 個測試跳過（符號連結、區分大小寫），在 Linux 容器內會執行：`docker run --rm -w /tmp -v "<專案>/tests:/app/tests:ro" --entrypoint sh geovisio-uploader:V2.20.0-dev -c 'pip install -q --user pytest httpx && python -m pytest /app/tests/test_service_*.py --rootdir=/app'`。
 
 ## 360 全景影像規範
 
@@ -174,6 +201,8 @@ GeoVisio 使用**內部 HS256 JWT token**（非 Keycloak OAuth）。Token 需在
 
 ## 環境陷阱
 
+- **Docker Desktop 無法掛載「抽取式」磁碟**（Windows 視為 Removable，例如 `H:`）：掛進容器是空資料夾。視為固定的（`F:`、`E:`，即使是 USB 外接碟）可以。
+- **不要在唯讀掛載之下再巢狀掛載**：`/volume/input` 是唯讀，其下再掛 `video` 會啟動失敗（`mkdirat ... read-only file system`），所以影片掛在與 `input/` 平行的 `/volume/video`。
 - `geovisio` MCP 工具連 `:5445`，正式庫是 `:5446`，查詢會逾時。改用 `asyncpg` + `Settings.DATABASE_URL`，並先 `SET default_transaction_read_only = on`（唯讀模式不允許建暫存表，在 Python 內計算）
 - 本機 4 個既有測試失敗與程式變更無關：`.env` 的 `ENABLE_AI_PERCENTAGE_SEMANTIC=false` 與測試預期的預設值不符（`test_semantics_scope_flags` 1 個、`test_standard_upload_and_backfill` 3 個）
 - Windows 下 Python 輸出中文要加 `PYTHONIOENCODING=utf-8`，否則主控台顯示亂碼

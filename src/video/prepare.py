@@ -92,8 +92,22 @@ def build_steps(args: argparse.Namespace) -> List[Step]:
         "--mp4", args.mp4, "--start-json", _s(out / "start_time.json"),
         "--frame-numbers-file", _s(out / "frame_numbers.txt"), "--out", _s(out / "frames"),
     ]
+    # 影片檢查的預期值：沒指定長度就用這批軌跡自己的時間跨度（不使用 extract 寫死的範例值）；
+    # timecode 無法由軌跡推算，沒指定就不檢查（覆蓋會記在 manifest 的 validation_overrides）
+    if args.expected_duration is not None:
+        ext += ["--expected-duration", str(args.expected_duration)]
+    else:
+        ext += ["--expected-duration-from-track", _s(out / "track.csv")]
+    if args.duration_tolerance is not None:
+        ext += ["--duration-tolerance", str(args.duration_tolerance)]
+    if args.expected_timecode:
+        ext += ["--expected-timecode", args.expected_timecode]
+    else:
+        ext.append("--no-timecode-check")
     if args.seq_start is not None:
         ext += ["--seq-start", str(args.seq_start)]
+    if args.force:
+        ext.append("--force")  # 抽幀預設會續跑；--force 要全部重做時也得讓抽幀忽略既有紀錄
     steps.append(Step("extract", ext, ["frames/manifest.csv"]))
 
     steps.append(Step(
@@ -168,9 +182,13 @@ def freeze(out: Path) -> Path:
     if not any(p.suffix.lower() == ".jsonl" for p in files):
         raise FileNotFoundError(f"{pano} 內沒有 JSONL，無法凍結")
     sums = out / "SHA256SUMS.txt"
-    with open(sums, "w", encoding="utf-8", newline="\n") as f:
+    # 先寫暫存檔、全部雜湊完再改名：SHA256SUMS.txt 的「存在」就是「已凍結」的唯一訊號，
+    # 雜湊要花一分鐘以上，中途被終止不能留下寫到一半的檔案（否則整個專案會被永久視為已凍結）
+    partial = out / ".SHA256SUMS.txt.partial"
+    with open(partial, "w", encoding="utf-8", newline="\n") as f:
         for p in files:
             f.write(f"{file_sha256(p)}  pano_out/{p.name}\n")
+    os.replace(partial, sums)
     return sums
 
 
@@ -260,6 +278,9 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     ap.add_argument("--min-move-m", type=float, help="距離上一張不足此公尺數就跳過；未指定用模組預設")
     ap.add_argument("--mandatory-frames-file", help="必須納入的影格編號檔（每行一個）")
     ap.add_argument("--seq-start", type=int, help="抽幀檔名的起始序號（分段抽幀時用）")
+    ap.add_argument("--expected-duration", type=float, help="預期 mp4 長度（秒）；不給就用軌跡的時間跨度推算")
+    ap.add_argument("--duration-tolerance", type=float, help="長度允許誤差（秒）；不給用 max(30 秒, 長度的 1%%)")
+    ap.add_argument("--expected-timecode", help="預期 mp4 起始 timecode（HH:MM:SS:FF）；不給就不檢查")
     ap.add_argument("--detections", help="選用：辨識結果 JSONL；需與 --class-map、--frame-offset、--model-name 一起給")
     ap.add_argument("--class-map")
     ap.add_argument("--frame-offset", type=int)

@@ -26,7 +26,7 @@ Panoramax 是法國 IGN 和 OSM-France 主導的開源街景平台。GeoVisio �
 | **上傳（新）** | `POST /api/upload_sets` → `POST /api/upload_sets/{id}/files` → `POST .../complete` | 官方推薦的上傳方式。伺服器端自動切 sequence、去重、排序，支援平行上傳 |
 | **上傳（舊）** | `POST /api/collections`、`POST /api/collections/{cid}/items` | **本專案目前用的方式**，官方已標為 legacy |
 | 瀏覽/查詢 | `GET /api/collections`、`/items`、`/api/search`（GET/POST）、`/api/pictures/{id}` | STAC 查詢，支援 bbox、datetime、CQL2 filter |
-| 影像衍生檔 | `/api/pictures/{id}/thumb.jpg`、`sd.jpg`、`hd.jpg`、`tiled/{col}_{row}.jpg` | 縮圖、標準畫質、高畫質、360° 切片 |
+| 影像衍生檔 | `/api/pictures/{id}/thumb.jpg`、`sd.jpg`、`hd.jpg`、`tiled/{col}_{row}.jpg` | 縮圖、標準畫質、高畫質、360° 圖磚 |
 | 地圖 | `/api/map/{z}/{x}/{y}.mvt`、`/api/map/style.json`、`/api/users/{id}/map/...` | **向量圖磚**（可直接接 MapLibre/QGIS），也有個別使用者的圖磚 |
 | 編輯 | `PATCH /api/collections/{cid}`、`PATCH .../items/{iid}`、`PATCH /api/pictures/{iid}` | 修改 metadata、可見性、semantics |
 | 語意標註 | `POST/PATCH/DELETE .../items/{iid}/annotations`、`/api/annotations/{id}` | 在照片上框選物件並加上標籤 |
